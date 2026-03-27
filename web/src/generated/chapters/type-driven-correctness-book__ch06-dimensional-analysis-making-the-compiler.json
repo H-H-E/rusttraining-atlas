@@ -1,0 +1,253 @@
+{
+  "bookSlug": "type-driven-correctness-book",
+  "bookTitle": "Type-Driven Correctness in Rust",
+  "chapterId": "type-driven-correctness-book:ch06-dimensional-analysis-making-the-compiler",
+  "chapterSlug": "ch06-dimensional-analysis-making-the-compiler",
+  "codeLanguages": [
+    "c",
+    "mermaid"
+  ],
+  "content": "# Dimensional Analysis — Making the Compiler Check Your Units 🟢\n\n> **What you'll learn:** How newtype wrappers and the `uom` crate turn the compiler into a unit-checking engine, preventing the class of bug that destroyed a $328M spacecraft.\n>\n> **Cross-references:** [ch02](ch02-typed-command-interfaces-request-determi.md) (typed commands use these types), [ch07](ch07-validated-boundaries-parse-dont-validate.md) (validated boundaries), [ch10](ch10-putting-it-all-together-a-complete-diagn.md) (integration)\n\n## The Mars Climate Orbiter\n\nIn 1999, NASA's Mars Climate Orbiter was lost because one team sent thrust data in\n**pound-force seconds** while the navigation team expected **newton-seconds**. The\nspacecraft entered the atmosphere at 57 km instead of 226 km and disintegrated.\nCost: $327.6 million.\n\nThe root cause: **both values were `double`**. The compiler couldn't distinguish them.\n\nThis same class of bug lurks in every hardware diagnostic that deals with physical\nquantities:\n\n```c\n// C — all doubles, no unit checking\ndouble read_temperature(int sensor_id);   // Celsius? Fahrenheit? Kelvin?\ndouble read_voltage(int channel);          // Volts? Millivolts?\ndouble read_fan_speed(int fan_id);         // RPM? Radians per second?\n\n// Bug: comparing Celsius to Fahrenheit\nif (read_temperature(0) > read_temperature(1)) { ... }  // units might differ!\n```\n\n## Newtypes for Physical Quantities\n\nThe simplest correct-by-construction approach: **wrap each unit in its own type**.\n\n```rust,ignore\nuse std::fmt;\n\n/// Temperature in degrees Celsius.\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Celsius(pub f64);\n\n/// Temperature in degrees Fahrenheit.\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Fahrenheit(pub f64);\n\n/// Voltage in volts.\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Volts(pub f64);\n\n/// Voltage in millivolts.\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Millivolts(pub f64);\n\n/// Fan speed in RPM.\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Rpm(pub f64);\n\n// Conversions are explicit:\nimpl From<Celsius> for Fahrenheit {\n    fn from(c: Celsius) -> Self {\n        Fahrenheit(c.0 * 9.0 / 5.0 + 32.0)\n    }\n}\n\nimpl From<Fahrenheit> for Celsius {\n    fn from(f: Fahrenheit) -> Self {\n        Celsius((f.0 - 32.0) * 5.0 / 9.0)\n    }\n}\n\nimpl From<Volts> for Millivolts {\n    fn from(v: Volts) -> Self {\n        Millivolts(v.0 * 1000.0)\n    }\n}\n\nimpl From<Millivolts> for Volts {\n    fn from(mv: Millivolts) -> Self {\n        Volts(mv.0 / 1000.0)\n    }\n}\n\nimpl fmt::Display for Celsius {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"{:.1}°C\", self.0)\n    }\n}\n\nimpl fmt::Display for Rpm {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"{:.0} RPM\", self.0)\n    }\n}\n```\n\nNow the compiler catches unit mismatches:\n\n```rust,ignore\n# #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\n# pub struct Celsius(pub f64);\n# #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\n# pub struct Volts(pub f64);\n\nfn check_thermal_limit(temp: Celsius, limit: Celsius) -> bool {\n    temp > limit  // ✅ same units — compiles\n}\n\n// fn bad_comparison(temp: Celsius, voltage: Volts) -> bool {\n//     temp > voltage  // ❌ ERROR: mismatched types — Celsius vs Volts\n// }\n```\n\n**Zero runtime cost** — newtypes compile down to raw `f64` values. The wrapper is\npurely a type-level concept.\n\n## Newtype Macro for Hardware Quantities\n\nWriting newtypes by hand gets repetitive. A macro eliminates the boilerplate:\n\n```rust,ignore\n/// Generate a newtype for a physical quantity.\nmacro_rules! quantity {\n    ($Name:ident, $unit:expr) => {\n        #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\n        pub struct $Name(pub f64);\n\n        impl $Name {\n            pub fn new(value: f64) -> Self { $Name(value) }\n            pub fn value(self) -> f64 { self.0 }\n        }\n\n        impl std::fmt::Display for $Name {\n            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n                write!(f, \"{:.2} {}\", self.0, $unit)\n            }\n        }\n\n        impl std::ops::Add for $Name {\n            type Output = Self;\n            fn add(self, rhs: Self) -> Self { $Name(self.0 + rhs.0) }\n        }\n\n        impl std::ops::Sub for $Name {\n            type Output = Self;\n            fn sub(self, rhs: Self) -> Self { $Name(self.0 - rhs.0) }\n        }\n    };\n}\n\n// Usage:\nquantity!(Celsius, \"°C\");\nquantity!(Fahrenheit, \"°F\");\nquantity!(Volts, \"V\");\nquantity!(Millivolts, \"mV\");\nquantity!(Rpm, \"RPM\");\nquantity!(Watts, \"W\");\nquantity!(Amperes, \"A\");\nquantity!(Pascals, \"Pa\");\nquantity!(Hertz, \"Hz\");\nquantity!(Bytes, \"B\");\n```\n\nEach line generates a complete type with Display, Add, Sub, and comparison operators.\n**All at zero runtime cost.**\n\n> **Physics caveat:** The macro generates `Add` for *all* quantities, including\n> `Celsius`. Adding absolute temperatures (`25°C + 30°C = 55°C`) is not\n> physically meaningful — you'd need a separate `TemperatureDelta` type for\n> differences. The `uom` crate (shown later) handles this correctly. For\n> simple sensor diagnostics where you only compare and display, you can omit\n> `Add`/`Sub` from temperature types and keep them for quantities where\n> addition makes sense (Watts, Volts, Bytes). If you need delta arithmetic,\n> define a `CelsiusDelta(f64)` newtype with `impl Add<CelsiusDelta> for Celsius`.\n\n## Applied Example: Sensor Pipeline\n\nA typical diagnostic reads raw ADC values, converts them to physical units, and\ncompares against thresholds. With dimensional types, each step is type-checked:\n\n```rust,ignore\n# macro_rules! quantity {\n#     ($Name:ident, $unit:expr) => {\n#         #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\n#         pub struct $Name(pub f64);\n#         impl $Name {\n#             pub fn new(value: f64) -> Self { $Name(value) }\n#             pub fn value(self) -> f64 { self.0 }\n#         }\n#         impl std::fmt::Display for $Name {\n#             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n#                 write!(f, \"{:.2} {}\", self.0, $unit)\n#             }\n#         }\n#     };\n# }\n# quantity!(Celsius, \"°C\");\n# quantity!(Volts, \"V\");\n# quantity!(Rpm, \"RPM\");\n\n/// Raw ADC reading — not yet a physical quantity.\n#[derive(Debug, Clone, Copy)]\npub struct AdcReading {\n    pub channel: u8,\n    pub raw: u16,   // 12-bit ADC value (0–4095)\n}\n\n/// Calibration coefficients for converting ADC → physical unit.\npub struct TemperatureCalibration {\n    pub offset: f64,\n    pub scale: f64,   // °C per ADC count\n}\n\npub struct VoltageCalibration {\n    pub reference_mv: f64,\n    pub divider_ratio: f64,\n}\n\nimpl TemperatureCalibration {\n    /// Convert raw ADC → Celsius. The return type guarantees the output is Celsius.\n    pub fn convert(&self, adc: AdcReading) -> Celsius {\n        Celsius::new(adc.raw as f64 * self.scale + self.offset)\n    }\n}\n\nimpl VoltageCalibration {\n    /// Convert raw ADC → Volts. The return type guarantees the output is Volts.\n    pub fn convert(&self, adc: AdcReading) -> Volts {\n        Volts::new(adc.raw as f64 * self.reference_mv / 4096.0 / self.divider_ratio / 1000.0)\n    }\n}\n\n/// Threshold check — only compiles if units match.\npub struct Threshold<T: PartialOrd> {\n    pub warning: T,\n    pub critical: T,\n}\n\n#[derive(Debug, PartialEq)]\npub enum ThresholdResult {\n    Normal,\n    Warning,\n    Critical,\n}\n\nimpl<T: PartialOrd> Threshold<T> {\n    pub fn check(&self, value: &T) -> ThresholdResult {\n        if *value >= self.critical {\n            ThresholdResult::Critical\n        } else if *value >= self.warning {\n            ThresholdResult::Warning\n        } else {\n            ThresholdResult::Normal\n        }\n    }\n}\n\nfn sensor_pipeline_example() {\n    let temp_cal = TemperatureCalibration { offset: -50.0, scale: 0.0625 };\n    let temp_threshold = Threshold {\n        warning: Celsius::new(85.0),\n        critical: Celsius::new(100.0),\n    };\n\n    let adc = AdcReading { channel: 0, raw: 2048 };\n    let temp: Celsius = temp_cal.convert(adc);\n\n    let result = temp_threshold.check(&temp);\n    println!(\"Temperature: {temp}, Status: {result:?}\");\n\n    // This won't compile — can't check a Celsius reading against a Volts threshold:\n    // let volt_threshold = Threshold {\n    //     warning: Volts::new(11.4),\n    //     critical: Volts::new(10.8),\n    // };\n    // volt_threshold.check(&temp);  // ❌ ERROR: expected &Volts, found &Celsius\n}\n```\n\nThe **entire pipeline** is statically type-checked:\n- ADC readings are raw counts (not units)\n- Calibration produces typed quantities (Celsius, Volts)\n- Thresholds are generic over the quantity type\n- Comparing Celsius against Volts is a **compile error**\n\n## The uom Crate\n\nFor production use, the [`uom`](https://crates.io/crates/uom) crate provides\na comprehensive dimensional analysis system with hundreds of units, automatic\nconversion, and zero runtime overhead:\n\n```rust,ignore\n// Cargo.toml: uom = { version = \"0.36\", features = [\"f64\"] }\n//\n// use uom::si::f64::*;\n// use uom::si::thermodynamic_temperature::degree_celsius;\n// use uom::si::electric_potential::volt;\n// use uom::si::power::watt;\n//\n// let temp = ThermodynamicTemperature::new::<degree_celsius>(85.0);\n// let voltage = ElectricPotential::new::<volt>(12.0);\n// let power = Power::new::<watt>(250.0);\n//\n// // temp + voltage;  // ❌ compile error — can't add temperature to voltage\n// // power > temp;    // ❌ compile error — can't compare power to temperature\n```\n\nUse `uom` when you need automatic derived-unit support (e.g., Watts = Volts × Amperes).\nUse hand-rolled newtypes when you need only simple quantities without derived-unit\narithmetic.\n\n### When to Use Dimensional Types\n\n| Scenario | Recommendation |\n|----------|---------------|\n| Sensor readings (temp, voltage, fan) | ✅ Always — prevents unit confusion |\n| Threshold comparisons | ✅ Always — generic `Threshold<T>` |\n| Cross-subsystem data exchange | ✅ Always — enforce contracts at API boundaries |\n| Internal calculations (same unit throughout) | ⚠️ Optional — less bug-prone |\n| String/display formatting | ❌ Use Display impl on the quantity type |\n\n## Sensor Pipeline Type Flow\n\n```mermaid\nflowchart LR\n    RAW[\"raw: &[u8]\"] -->|parse| C[\"Celsius(f64)\"]\n    RAW -->|parse| R[\"Rpm(u32)\"]\n    RAW -->|parse| V[\"Volts(f64)\"]\n    C -->|threshold check| TC[\"Threshold<Celsius>\"]\n    R -->|threshold check| TR[\"Threshold<Rpm>\"]\n    C -.->|\"C + R\"| ERR[\"❌ mismatched types\"]\n    style RAW fill:#e1f5fe,color:#000\n    style C fill:#c8e6c9,color:#000\n    style R fill:#fff3e0,color:#000\n    style V fill:#e8eaf6,color:#000\n    style TC fill:#c8e6c9,color:#000\n    style TR fill:#fff3e0,color:#000\n    style ERR fill:#ffcdd2,color:#000\n```\n\n## Exercise: Power Budget Calculator\n\nCreate `Watts(f64)` and `Amperes(f64)` newtypes. Implement:\n- `Watts::from_vi(volts: Volts, amps: Amperes) -> Watts` (P = V × I)\n- A `PowerBudget` that tracks total watts and rejects additions that exceed a configured limit.\n- Attempting `Watts + Celsius` should be a compile error.\n\n<details>\n<summary>Solution</summary>\n\n```rust,ignore\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Watts(pub f64);\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Amperes(pub f64);\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Volts(pub f64);\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Celsius(pub f64);\n\nimpl Watts {\n    pub fn from_vi(volts: Volts, amps: Amperes) -> Self {\n        Watts(volts.0 * amps.0)\n    }\n}\n\nimpl std::ops::Add for Watts {\n    type Output = Watts;\n    fn add(self, rhs: Watts) -> Watts {\n        Watts(self.0 + rhs.0)\n    }\n}\n\npub struct PowerBudget {\n    total: Watts,\n    limit: Watts,\n}\n\nimpl PowerBudget {\n    pub fn new(limit: Watts) -> Self {\n        PowerBudget { total: Watts(0.0), limit }\n    }\n    pub fn add(&mut self, w: Watts) -> Result<(), String> {\n        let new_total = Watts(self.total.0 + w.0);\n        if new_total > self.limit {\n            return Err(format!(\"budget exceeded: {:?} > {:?}\", new_total, self.limit));\n        }\n        self.total = new_total;\n        Ok(())\n    }\n}\n\n// ❌ Compile error: Watts + Celsius → \"mismatched types\"\n// let bad = Watts(100.0) + Celsius(50.0);\n```\n\n</details>\n\n## Key Takeaways\n\n1. **Newtypes prevent unit confusion at zero cost** — `Celsius` and `Rpm` are both `f64` inside, but the compiler treats them as different types.\n2. **The Mars Climate Orbiter bug is impossible** — passing `Pounds` where `Newtons` is expected is a compile error.\n3. **`quantity!` macro reduces boilerplate** — stamp out Display, arithmetic, and threshold logic for each unit.\n4. **`uom` crate handles derived units** — use it when you need `Watts = Volts × Amperes` automatically.\n5. **Threshold is generic over the quantity** — `Threshold<Celsius>` can't accidentally compare to `Threshold<Rpm>`.\n\n---\n\n",
+  "contentPlain": "Dimensional Analysis — Making the Compiler Check Your Units 🟢 What you'll learn: How newtype wrappers and the uom crate turn the compiler into a unit-checking engine, preventing the class of bug that destroyed a $328M spacecraft. Cross-references: ch02 (typed commands use these types), ch07 (validated boundaries), ch10 (integration) The Mars Climate Orbiter In 1999, NASA's Mars Climate Orbiter was lost because one team sent thrust data in pound-force seconds while the navigation team expected newton-seconds. The spacecraft entered the atmosphere at 57 km instead of 226 km and disintegrated. Cost: $327.6 million. The root cause: both values were double. The compiler couldn't distinguish them. This same class of bug lurks in every hardware diagnostic that deals with physical quantities: Newtypes for Physical Quantities The simplest correct-by-construction approach: wrap each unit in its own type. Now the compiler catches unit mismatches: Zero runtime cost — newtypes compile down to raw f64 values. The wrapper is purely a type-level concept. Newtype Macro for Hardware Quantities Writing newtypes by hand gets repetitive. A macro eliminates the boilerplate: Each line generates a complete type with Display, Add, Sub, and comparison operators. All at zero runtime cost. Physics caveat: The macro generates Add for all quantities, including Celsius. Adding absolute temperatures (25°C + 30°C = 55°C) is not physically meaningful — you'd need a separate TemperatureDelta type for differences. The uom crate (shown later) handles this correctly. For simple sensor diagnostics where you only compare and display, you can omit Add/Sub from temperature types and keep them for quantities where addition makes sense (Watts, Volts, Bytes). If you need delta arithmetic, define a CelsiusDelta(f64) newtype with impl Add for Celsius. Applied Example: Sensor Pipeline A typical diagnostic reads raw ADC values, converts them to physical units, and compares against thresholds. With dimensional types, each step is type-checked: The entire pipeline is statically type-checked: - ADC readings are raw counts (not units) - Calibration produces typed quantities (Celsius, Volts) - Thresholds are generic over the quantity type - Comparing Celsius against Volts is a compile error The uom Crate For production use, the uom crate provides a comprehensive dimensional analysis system with hundreds of units, automatic conversion, and zero runtime overhead: Use uom when you need automatic derived-unit support (e.g., Watts = Volts × Amperes). Use hand-rolled newtypes when you need only simple quantities without derived-unit arithmetic. When to Use Dimensional Types | Scenario | Recommendation | |----------|---------------| | Sensor readings (temp, voltage, fan) | ✅ Always — prevents unit confusion | | Threshold comparisons | ✅ Always — generic Threshold | | Cross-subsystem data exchange | ✅ Always — enforce contracts at API boundaries | | Internal calculations (same unit throughout) | ⚠️ Optional — less bug-prone | | String/display formatting | ❌ Use Display impl on the quantity type | Sensor Pipeline Type Flow Exercise: Power Budget Calculator Create Watts(f64) and Amperes(f64) newtypes. Implement: - Watts::fromvi(volts: Volts, amps: Amperes) -> Watts (P = V × I) - A PowerBudget that tracks total watts and rejects additions that exceed a configured limit. - Attempting Watts + Celsius should be a compile error. Solution Key Takeaways 1. Newtypes prevent unit confusion at zero cost — Celsius and Rpm are both f64 inside, but the compiler treats them as different types. 2. The Mars Climate Orbiter bug is impossible — passing Pounds where Newtons is expected is a compile error. 3. quantity! macro reduces boilerplate — stamp out Display, arithmetic, and threshold logic for each unit. 4. uom crate handles derived units — use it when you need Watts = Volts × Amperes automatically. 5. Threshold is generic over the quantity — Threshold can't accidentally compare to Threshold . ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://crates.io/crates/uom"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "dimensional-analysis--making-the-compiler-check-your-units-",
+      "text": "Dimensional Analysis — Making the Compiler Check Your Units 🟢"
+    },
+    {
+      "depth": 2,
+      "slug": "the-mars-climate-orbiter",
+      "text": "The Mars Climate Orbiter"
+    },
+    {
+      "depth": 2,
+      "slug": "newtypes-for-physical-quantities",
+      "text": "Newtypes for Physical Quantities"
+    },
+    {
+      "depth": 1,
+      "slug": "derivedebug-clone-copy-partialeq-partialord",
+      "text": "#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-celsiuspub-f64",
+      "text": "pub struct Celsius(pub f64);"
+    },
+    {
+      "depth": 1,
+      "slug": "derivedebug-clone-copy-partialeq-partialord-1",
+      "text": "#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-voltspub-f64",
+      "text": "pub struct Volts(pub f64);"
+    },
+    {
+      "depth": 2,
+      "slug": "newtype-macro-for-hardware-quantities",
+      "text": "Newtype Macro for Hardware Quantities"
+    },
+    {
+      "depth": 2,
+      "slug": "applied-example-sensor-pipeline",
+      "text": "Applied Example: Sensor Pipeline"
+    },
+    {
+      "depth": 1,
+      "slug": "macro_rules-quantity-",
+      "text": "macro_rules! quantity {"
+    },
+    {
+      "depth": 1,
+      "slug": "nameident-unitexpr--",
+      "text": "($Name:ident, $unit:expr) => {"
+    },
+    {
+      "depth": 1,
+      "slug": "derivedebug-clone-copy-partialeq-partialord-2",
+      "text": "#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-namepub-f64",
+      "text": "pub struct $Name(pub f64);"
+    },
+    {
+      "depth": 1,
+      "slug": "impl-name-",
+      "text": "impl $Name {"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-fn-newvalue-f64---self--namevalue-",
+      "text": "pub fn new(value: f64) -> Self { $Name(value) }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-fn-valueself---f64--self0-",
+      "text": "pub fn value(self) -> f64 { self.0 }"
+    },
+    {
+      "depth": 1,
+      "slug": "",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "impl-stdfmtdisplay-for-name-",
+      "text": "impl std::fmt::Display for $Name {"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-fmtself-f-mut-stdfmtformatter_---stdfmtresult-",
+      "text": "fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {"
+    },
+    {
+      "depth": 1,
+      "slug": "writef-2--self0-unit",
+      "text": "write!(f, \"{:.2} {}\", self.0, $unit)"
+    },
+    {
+      "depth": 1,
+      "slug": "-1",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "-2",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "-3",
+      "text": "};"
+    },
+    {
+      "depth": 1,
+      "slug": "-4",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "quantitycelsius-c",
+      "text": "quantity!(Celsius, \"°C\");"
+    },
+    {
+      "depth": 1,
+      "slug": "quantityvolts-v",
+      "text": "quantity!(Volts, \"V\");"
+    },
+    {
+      "depth": 1,
+      "slug": "quantityrpm-rpm",
+      "text": "quantity!(Rpm, \"RPM\");"
+    },
+    {
+      "depth": 2,
+      "slug": "the-uom-crate",
+      "text": "The uom Crate"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-dimensional-types",
+      "text": "When to Use Dimensional Types"
+    },
+    {
+      "depth": 2,
+      "slug": "sensor-pipeline-type-flow",
+      "text": "Sensor Pipeline Type Flow"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-power-budget-calculator",
+      "text": "Exercise: Power Budget Calculator"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/type-driven-correctness-book/ch02-typed-command-interfaces-request-determi",
+    "/books/type-driven-correctness-book/ch07-validated-boundaries-parse-dont-validate",
+    "/books/type-driven-correctness-book/ch10-putting-it-all-together-a-complete-diagn"
+  ],
+  "mermaidCount": 1,
+  "order": 7,
+  "partTitle": "Part II — Core Patterns",
+  "pathSlug": "correctness",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-mars-climate-orbiter",
+      "text": "The Mars Climate Orbiter"
+    },
+    {
+      "depth": 2,
+      "slug": "newtypes-for-physical-quantities",
+      "text": "Newtypes for Physical Quantities"
+    },
+    {
+      "depth": 2,
+      "slug": "newtype-macro-for-hardware-quantities",
+      "text": "Newtype Macro for Hardware Quantities"
+    },
+    {
+      "depth": 2,
+      "slug": "applied-example-sensor-pipeline",
+      "text": "Applied Example: Sensor Pipeline"
+    },
+    {
+      "depth": 2,
+      "slug": "the-uom-crate",
+      "text": "The uom Crate"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-dimensional-types",
+      "text": "When to Use Dimensional Types"
+    },
+    {
+      "depth": 2,
+      "slug": "sensor-pipeline-type-flow",
+      "text": "Sensor Pipeline Type Flow"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-power-budget-calculator",
+      "text": "Exercise: Power Budget Calculator"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "type-driven-correctness-book/src/ch06-dimensional-analysis-making-the-compiler.md",
+  "summaryLabel": "6. Dimensional Analysis — Making the Compiler Check Your Units",
+  "title": "Dimensional Analysis — Making the Compiler Check Your Units",
+  "titleRaw": "Dimensional Analysis — Making the Compiler Check Your Units 🟢",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 614
+}

@@ -1,0 +1,181 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch16-3-rust-tooling-ecosystem",
+  "chapterSlug": "ch16-3-rust-tooling-ecosystem",
+  "codeLanguages": [
+    "bash",
+    "rust",
+    "toml"
+  ],
+  "content": "## Essential Rust Tooling for C# Developers\n\n> **What you'll learn:** Rust's development tools mapped to their C# equivalents — Clippy (Roslyn analyzers),\n> rustfmt (dotnet format), cargo doc (XML docs), cargo watch (dotnet watch), and VS Code extensions.\n>\n> **Difficulty:** 🟢 Beginner\n\n### Tool Comparison\n\n| C# Tool | Rust Equivalent | Install | Purpose |\n|---------|----------------|---------|---------|\n| Roslyn analyzers | **Clippy** | `rustup component add clippy` | Lint + style suggestions |\n| `dotnet format` | **rustfmt** | `rustup component add rustfmt` | Auto-formatting |\n| XML doc comments | **`cargo doc`** | Built-in | Generate HTML docs |\n| OmniSharp / Roslyn | **rust-analyzer** | VS Code extension | IDE support |\n| `dotnet watch` | **cargo-watch** | `cargo install cargo-watch` | Auto-rebuild on save |\n| — | **cargo-expand** | `cargo install cargo-expand` | See macro expansion |\n| `dotnet audit` | **cargo-audit** | `cargo install cargo-audit` | Security vulnerability scan |\n\n### Clippy: Your Automated Code Reviewer\n```bash\n# Run Clippy on your project\ncargo clippy\n\n# Treat warnings as errors (CI/CD)\ncargo clippy -- -D warnings\n\n# Auto-fix suggestions\ncargo clippy --fix\n```\n\n```rust\n// Clippy catches hundreds of anti-patterns:\n\n// Before Clippy:\nif x == true { }           // warning: equality check with bool\nlet _ = vec.len() == 0;    // warning: use .is_empty() instead\nfor i in 0..vec.len() { }  // warning: use .iter().enumerate()\n\n// After Clippy suggestions:\nif x { }\nlet _ = vec.is_empty();\nfor (i, item) in vec.iter().enumerate() { }\n```\n\n### rustfmt: Consistent Formatting\n```bash\n# Format all files\ncargo fmt\n\n# Check formatting without changing (CI/CD)\ncargo fmt -- --check\n```\n\n```toml\n# rustfmt.toml — customize formatting (like .editorconfig)\nmax_width = 100\ntab_spaces = 4\nuse_field_init_shorthand = true\n```\n\n### cargo doc: Documentation Generation\n```bash\n# Generate and open docs (including dependencies)\ncargo doc --open\n\n# Run documentation tests\ncargo test --doc\n```\n\n```rust\n/// Calculate the area of a circle.\n///\n/// # Arguments\n/// * `radius` - The radius of the circle (must be non-negative)\n///\n/// # Examples\n/// ```\n/// let area = my_crate::circle_area(5.0);\n/// assert!((area - 78.54).abs() < 0.01);\n/// ```\n///\n/// # Panics\n/// Panics if `radius` is negative.\npub fn circle_area(radius: f64) -> f64 {\n    assert!(radius >= 0.0, \"radius must be non-negative\");\n    std::f64::consts::PI * radius * radius\n}\n// The code in /// ``` blocks is compiled and run during `cargo test`!\n```\n\n### cargo watch: Auto-Rebuild\n```bash\n# Rebuild on file changes (like dotnet watch)\ncargo watch -x check          # Type-check only (fastest)\ncargo watch -x test           # Run tests on save\ncargo watch -x 'run -- args'  # Run program on save\ncargo watch -x clippy         # Lint on save\n```\n\n### cargo expand: See What Macros Generate\n```bash\n# See the expanded output of derive macros\ncargo expand --lib            # Expand lib.rs\ncargo expand module_name      # Expand specific module\n```\n\n### Recommended VS Code Extensions\n\n| Extension | Purpose |\n|-----------|---------|\n| **rust-analyzer** | Code completion, inline errors, refactoring |\n| **CodeLLDB** | Debugger (like Visual Studio debugger) |\n| **Even Better TOML** | Cargo.toml syntax highlighting |\n| **crates** | Show latest crate versions in Cargo.toml |\n| **Error Lens** | Inline error/warning display |\n\n***\n\nFor deeper exploration of advanced topics mentioned in this guide, see the companion training documents:\n\n- **[Rust Patterns](../../rust-patterns-book/src/SUMMARY.md)** — Pin projections, custom allocators, arena patterns, lock-free data structures, and advanced unsafe patterns\n- **[Async Rust Training](../../async-book/src/SUMMARY.md)** — Deep dive into tokio, async cancellation safety, stream processing, and production async architectures\n- **[Rust Training for C++ Developers](../../c-cpp-book/src/SUMMARY.md)** — Useful if your team also has C++ experience; covers move semantics mapping, RAII differences, and template vs generics\n- **[Rust Training for C Developers](../../c-cpp-book/src/SUMMARY.md)** — Relevant for interop scenarios; covers FFI patterns, embedded Rust debugging, and `no_std` programming",
+  "contentPlain": "Essential Rust Tooling for C# Developers What you'll learn: Rust's development tools mapped to their C# equivalents — Clippy (Roslyn analyzers), rustfmt (dotnet format), cargo doc (XML docs), cargo watch (dotnet watch), and VS Code extensions. Difficulty: 🟢 Beginner Tool Comparison | C# Tool | Rust Equivalent | Install | Purpose | |---------|----------------|---------|---------| | Roslyn analyzers | Clippy | rustup component add clippy | Lint + style suggestions | | dotnet format | rustfmt | rustup component add rustfmt | Auto-formatting | | XML doc comments | cargo doc | Built-in | Generate HTML docs | | OmniSharp / Roslyn | rust-analyzer | VS Code extension | IDE support | | dotnet watch | cargo-watch | cargo install cargo-watch | Auto-rebuild on save | | — | cargo-expand | cargo install cargo-expand | See macro expansion | | dotnet audit | cargo-audit | cargo install cargo-audit | Security vulnerability scan | Clippy: Your Automated Code Reviewer rustfmt: Consistent Formatting cargo doc: Documentation Generation /// let area = mycrate::circlearea(5.0); /// assert!((area - 78.54).abs() < 0.01); /// blocks is compiled and run during cargo test! bash Rebuild on file changes (like dotnet watch) cargo watch -x check # Type-check only (fastest) cargo watch -x test # Run tests on save cargo watch -x 'run -- args' # Run program on save cargo watch -x clippy # Lint on save bash See the expanded output of derive macros cargo expand --lib # Expand lib.rs cargo expand modulename # Expand specific module `` Recommended VS Code Extensions | Extension | Purpose | |-----------|---------| | rust-analyzer | Code completion, inline errors, refactoring | | CodeLLDB | Debugger (like Visual Studio debugger) | | Even Better TOML | Cargo.toml syntax highlighting | | crates | Show latest crate versions in Cargo.toml | | Error Lens | Inline error/warning display | For deeper exploration of advanced topics mentioned in this guide, see the companion training documents: - Rust Patterns — Pin projections, custom allocators, arena patterns, lock-free data structures, and advanced unsafe patterns - Async Rust Training — Deep dive into tokio, async cancellation safety, stream processing, and production async architectures - Rust Training for C++ Developers — Useful if your team also has C++ experience; covers move semantics mapping, RAII differences, and template vs generics - Rust Training for C Developers — Relevant for interop scenarios; covers FFI patterns, embedded Rust debugging, and nostd` programming",
+  "contentType": "chapter",
+  "crossBookRoutes": [
+    "/books/rust-patterns-book",
+    "/books/async-book",
+    "/books/c-cpp-book"
+  ],
+  "depth": 0,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "essential-rust-tooling-for-c-developers",
+      "text": "Essential Rust Tooling for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "tool-comparison",
+      "text": "Tool Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "clippy-your-automated-code-reviewer",
+      "text": "Clippy: Your Automated Code Reviewer"
+    },
+    {
+      "depth": 1,
+      "slug": "run-clippy-on-your-project",
+      "text": "Run Clippy on your project"
+    },
+    {
+      "depth": 1,
+      "slug": "treat-warnings-as-errors-cicd",
+      "text": "Treat warnings as errors (CI/CD)"
+    },
+    {
+      "depth": 1,
+      "slug": "auto-fix-suggestions",
+      "text": "Auto-fix suggestions"
+    },
+    {
+      "depth": 3,
+      "slug": "rustfmt-consistent-formatting",
+      "text": "rustfmt: Consistent Formatting"
+    },
+    {
+      "depth": 1,
+      "slug": "format-all-files",
+      "text": "Format all files"
+    },
+    {
+      "depth": 1,
+      "slug": "check-formatting-without-changing-cicd",
+      "text": "Check formatting without changing (CI/CD)"
+    },
+    {
+      "depth": 1,
+      "slug": "rustfmttoml--customize-formatting-like-editorconfig",
+      "text": "rustfmt.toml — customize formatting (like .editorconfig)"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-doc-documentation-generation",
+      "text": "cargo doc: Documentation Generation"
+    },
+    {
+      "depth": 1,
+      "slug": "generate-and-open-docs-including-dependencies",
+      "text": "Generate and open docs (including dependencies)"
+    },
+    {
+      "depth": 1,
+      "slug": "run-documentation-tests",
+      "text": "Run documentation tests"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-watch-auto-rebuild",
+      "text": "cargo watch: Auto-Rebuild"
+    },
+    {
+      "depth": 1,
+      "slug": "rebuild-on-file-changes-like-dotnet-watch",
+      "text": "Rebuild on file changes (like dotnet watch)"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-expand-see-what-macros-generate",
+      "text": "cargo expand: See What Macros Generate"
+    },
+    {
+      "depth": 1,
+      "slug": "see-the-expanded-output-of-derive-macros",
+      "text": "See the expanded output of derive macros"
+    },
+    {
+      "depth": 3,
+      "slug": "recommended-vs-code-extensions",
+      "text": "Recommended VS Code Extensions"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book",
+    "/books/async-book",
+    "/books/c-cpp-book"
+  ],
+  "mermaidCount": 0,
+  "order": 37,
+  "partTitle": "Part III — Migration & Best Practices",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 2,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "essential-rust-tooling-for-c-developers",
+      "text": "Essential Rust Tooling for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "tool-comparison",
+      "text": "Tool Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "clippy-your-automated-code-reviewer",
+      "text": "Clippy: Your Automated Code Reviewer"
+    },
+    {
+      "depth": 3,
+      "slug": "rustfmt-consistent-formatting",
+      "text": "rustfmt: Consistent Formatting"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-doc-documentation-generation",
+      "text": "cargo doc: Documentation Generation"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-watch-auto-rebuild",
+      "text": "cargo watch: Auto-Rebuild"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-expand-see-what-macros-generate",
+      "text": "cargo expand: See What Macros Generate"
+    },
+    {
+      "depth": 3,
+      "slug": "recommended-vs-code-extensions",
+      "text": "Recommended VS Code Extensions"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "csharp-book/src/ch16-3-rust-tooling-ecosystem.md",
+  "summaryLabel": "Rust Tooling Ecosystem",
+  "title": "Essential Rust Tooling for C# Developers",
+  "titleRaw": "Essential Rust Tooling for C# Developers",
+  "totalCodeBlockCount": 16,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 399
+}

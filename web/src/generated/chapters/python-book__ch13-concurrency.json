@@ -1,0 +1,285 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch13-concurrency",
+  "chapterSlug": "ch13-concurrency",
+  "codeLanguages": [
+    "mermaid",
+    "python",
+    "rust"
+  ],
+  "content": "## No GIL: True Parallelism\n\n> **What you'll learn:** Why the GIL limits Python concurrency, Rust's `Send`/`Sync` traits for compile-time thread safety,\n> `Arc<Mutex<T>>` vs Python `threading.Lock`, channels vs `queue.Queue`, and async/await differences.\n>\n> **Difficulty:** 🔴 Advanced\n\nThe GIL (Global Interpreter Lock) is Python's biggest limitation for CPU-bound work.\nRust has no GIL — threads run truly in parallel, and the type system prevents data races\nat compile time.\n\n```mermaid\ngantt\n    title CPU-bound Work: Python GIL vs Rust Threads\n    dateFormat X\n    axisFormat %s\n    section Python (GIL)\n        Thread 1 :a1, 0, 4\n        Thread 2 :a2, 4, 8\n        Thread 3 :a3, 8, 12\n        Thread 4 :a4, 12, 16\n    section Rust (no GIL)\n        Thread 1 :b1, 0, 4\n        Thread 2 :b2, 0, 4\n        Thread 3 :b3, 0, 4\n        Thread 4 :b4, 0, 4\n```\n\n> **Key insight**: Python threads run sequentially for CPU work (GIL serializes them). Rust threads run truly in parallel — 4 threads = ~4x speedup.\n>\n> 📌 **Prerequisite**: Make sure you're comfortable with [Ch. 7 — Ownership and Borrowing](ch07-ownership-and-borrowing.md) before tackling this chapter. `Arc`, `Mutex`, and move closures all build on ownership concepts.\n\n### Python's GIL Problem\n```python\n# Python — threads don't help for CPU-bound work\nimport threading\nimport time\n\ncounter = 0\n\ndef increment(n):\n    global counter\n    for _ in range(n):\n        counter += 1  # NOT thread-safe! But GIL \"protects\" simple operations\n\nthreads = [threading.Thread(target=increment, args=(1_000_000,)) for _ in range(4)]\nstart = time.perf_counter()\nfor t in threads:\n    t.start()\nfor t in threads:\n    t.join()\nelapsed = time.perf_counter() - start\n\nprint(f\"Counter: {counter}\")    # Might not be 4,000,000!\nprint(f\"Time: {elapsed:.2f}s\")  # About the SAME as single-threaded (GIL)\n\n# For true parallelism, Python requires multiprocessing:\nfrom multiprocessing import Pool\nwith Pool(4) as pool:\n    results = pool.map(cpu_work, data)  # Separate processes, pickle overhead\n```\n\n### Rust — True Parallelism, Compile-Time Safety\n```rust\nuse std::sync::atomic::{AtomicI64, Ordering};\nuse std::sync::Arc;\nuse std::thread;\n\nfn main() {\n    let counter = Arc::new(AtomicI64::new(0));\n\n    let handles: Vec<_> = (0..4).map(|_| {\n        let counter = Arc::clone(&counter);\n        thread::spawn(move || {\n            for _ in 0..1_000_000 {\n                counter.fetch_add(1, Ordering::Relaxed);\n            }\n        })\n    }).collect();\n\n    for h in handles {\n        h.join().unwrap();\n    }\n\n    println!(\"Counter: {}\", counter.load(Ordering::Relaxed)); // Always 4,000,000\n    // Runs on ALL cores — true parallelism, no GIL\n}\n```\n\n***\n\n## Thread Safety: Type System Guarantees\n\n### Python — Runtime Errors\n```python\n# Python — data races caught at runtime (or not at all)\nimport threading\n\nshared_list = []\n\ndef append_items(items):\n    for item in items:\n        shared_list.append(item)  # \"Thread-safe\" due to GIL for append\n        # But complex operations are NOT safe:\n        # if item not in shared_list:\n        #     shared_list.append(item)  # RACE CONDITION!\n\n# Using Lock for safety:\nlock = threading.Lock()\ndef safe_append(items):\n    for item in items:\n        with lock:\n            if item not in shared_list:\n                shared_list.append(item)\n# Forgetting the lock? No compiler warning. Bug discovered in production.\n```\n\n### Rust — Compile-Time Errors\n```rust\nuse std::sync::{Arc, Mutex};\nuse std::thread;\n\nfn main() {\n    // Trying to share a Vec across threads without protection:\n    // let shared = vec![];\n    // thread::spawn(move || shared.push(1));\n    // ❌ Compile error: Vec is not Send/Sync without protection\n\n    // With Mutex (Rust's equivalent of threading.Lock):\n    let shared = Arc::new(Mutex::new(Vec::new()));\n\n    let handles: Vec<_> = (0..4).map(|i| {\n        let shared = Arc::clone(&shared);\n        thread::spawn(move || {\n            let mut data = shared.lock().unwrap(); // Lock is REQUIRED to access\n            data.push(i);\n            // Lock is automatically released when `data` goes out of scope\n            // No \"forgetting to unlock\" — RAII guarantees it\n        })\n    }).collect();\n\n    for h in handles {\n        h.join().unwrap();\n    }\n\n    println!(\"{:?}\", shared.lock().unwrap()); // [0, 1, 2, 3] (order may vary)\n}\n```\n\n### Send and Sync Traits\n```rust\n// Rust uses two marker traits to enforce thread safety:\n\n// Send — \"this type can be transferred to another thread\"\n// Most types are Send. Rc<T> is NOT (use Arc<T> for threads).\n\n// Sync — \"this type can be referenced from multiple threads\"\n// Most types are Sync. Cell<T>/RefCell<T> are NOT (use Mutex<T>).\n\n// The compiler checks these automatically:\n// thread::spawn(move || { ... })\n//   ↑ The closure's captures must be Send\n//   ↑ Shared references must be Sync\n//   ↑ If they're not → compile error\n\n// Python has no equivalent. Thread safety bugs are discovered at runtime.\n// Rust catches them at compile time. This is \"fearless concurrency.\"\n```\n\n### Concurrency Primitives Comparison\n\n| Python | Rust | Purpose |\n|--------|------|---------|\n| `threading.Lock()` | `Mutex<T>` | Mutual exclusion |\n| `threading.RLock()` | `Mutex<T>` (no reentrant) | Reentrant lock (use differently) |\n| `threading.RWLock` (N/A) | `RwLock<T>` | Multiple readers OR one writer |\n| `threading.Event()` | `Condvar` | Condition variable |\n| `queue.Queue()` | `mpsc::channel()` | Thread-safe channel |\n| `multiprocessing.Pool` | `rayon::ThreadPool` | Thread pool |\n| `concurrent.futures` | `rayon` / `tokio::spawn` | Task-based parallelism |\n| `threading.local()` | `thread_local!` | Thread-local storage |\n| N/A | `Atomic*` types | Lock-free counters and flags |\n\n### Mutex Poisoning\n\nIf a thread **panics** while holding a `Mutex`, the lock becomes *poisoned*. Python has no equivalent — if a thread crashes holding a `threading.Lock()`, the lock stays stuck.\n\n```rust\nuse std::sync::{Arc, Mutex};\nuse std::thread;\n\nlet data = Arc::new(Mutex::new(vec![1, 2, 3]));\nlet data2 = Arc::clone(&data);\n\nlet _ = thread::spawn(move || {\n    let mut guard = data2.lock().unwrap();\n    guard.push(4);\n    panic!(\"oops!\");  // Lock is now poisoned\n}).join();\n\n// Subsequent lock attempts return Err(PoisonError)\nmatch data.lock() {\n    Ok(guard) => println!(\"Data: {guard:?}\"),\n    Err(poisoned) => {\n        println!(\"Lock was poisoned! Recovering...\");\n        let guard = poisoned.into_inner();\n        println!(\"Recovered: {guard:?}\");  // [1, 2, 3, 4]\n    }\n}\n```\n\n### Atomic Ordering (brief note)\n\nThe `Ordering` parameter on atomic operations controls memory visibility guarantees:\n\n| Ordering | When to use |\n|----------|-------------|\n| `Relaxed` | Simple counters where ordering doesn't matter |\n| `Acquire`/`Release` | Producer-consumer: writer uses `Release`, reader uses `Acquire` |\n| `SeqCst` | When in doubt — strictest ordering, most intuitive |\n\nPython's `threading` module hides these details behind the GIL. In Rust, you choose explicitly — use `SeqCst` until profiling shows you need something weaker.\n\n***\n\n## async/await Comparison\n\nPython and Rust both have `async`/`await` syntax, but they work very differently\nunder the hood.\n\n### Python async/await\n```python\n# Python — asyncio for concurrent I/O\nimport asyncio\nimport aiohttp\n\nasync def fetch_url(session, url):\n    async with session.get(url) as resp:\n        return await resp.text()\n\nasync def main():\n    urls = [\"https://example.com\", \"https://httpbin.org/get\"]\n\n    async with aiohttp.ClientSession() as session:\n        tasks = [fetch_url(session, url) for url in urls]\n        results = await asyncio.gather(*tasks)\n\n    for url, result in zip(urls, results):\n        print(f\"{url}: {len(result)} bytes\")\n\nasyncio.run(main())\n\n# Python async is single-threaded (still GIL)!\n# It only helps with I/O-bound work (waiting for network/disk).\n# CPU-bound work in async still blocks the event loop.\n```\n\n### Rust async/await\n```rust\n// Rust — tokio for concurrent I/O (and CPU parallelism!)\nuse reqwest;\nuse tokio;\n\nasync fn fetch_url(url: &str) -> Result<String, reqwest::Error> {\n    reqwest::get(url).await?.text().await\n}\n\n#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let urls = vec![\"https://example.com\", \"https://httpbin.org/get\"];\n\n    let tasks: Vec<_> = urls.iter()\n        .map(|url| tokio::spawn(fetch_url(url)))  // No GIL limitation\n        .collect();                                 // Can use all CPU cores\n\n    let results = futures::future::join_all(tasks).await;\n\n    for (url, result) in urls.iter().zip(results) {\n        match result {\n            Ok(Ok(body)) => println!(\"{url}: {} bytes\", body.len()),\n            Ok(Err(e)) => println!(\"{url}: error {e}\"),\n            Err(e) => println!(\"{url}: task failed {e}\"),\n        }\n    }\n\n    Ok(())\n}\n```\n\n### Key Differences\n\n| Aspect | Python asyncio | Rust tokio |\n|--------|---------------|------------|\n| GIL | Still applies | No GIL |\n| CPU parallelism | ❌ Single-threaded | ✅ Multi-threaded |\n| Runtime | Built-in (asyncio) | External crate (tokio) |\n| Ecosystem | aiohttp, asyncpg, etc. | reqwest, sqlx, etc. |\n| Performance | Good for I/O | Excellent for I/O AND CPU |\n| Error handling | Exceptions | `Result<T, E>` |\n| Cancellation | `task.cancel()` | Drop the future |\n| Color problem | Sync ↔ async boundary | Same issue exists |\n\n### Simple Parallelism with Rayon\n```python\n# Python — multiprocessing for CPU parallelism\nfrom multiprocessing import Pool\n\ndef process_item(item):\n    return heavy_computation(item)\n\nwith Pool(8) as pool:\n    results = pool.map(process_item, items)\n```\n\n```rust\n// Rust — rayon for effortless CPU parallelism (one line change!)\nuse rayon::prelude::*;\n\n// Sequential:\nlet results: Vec<_> = items.iter().map(|item| heavy_computation(item)).collect();\n\n// Parallel (change .iter() to .par_iter() — that's it!):\nlet results: Vec<_> = items.par_iter().map(|item| heavy_computation(item)).collect();\n\n// No pickle, no process overhead, no serialization.\n// Rayon automatically distributes work across cores.\n```\n\n---\n\n## 💼 Case Study: Parallel Image Processing Pipeline\n\nA data science team processes 50,000 satellite images nightly. Their Python pipeline uses `multiprocessing.Pool`:\n\n```python\n# Python — multiprocessing for CPU-bound image work\nimport multiprocessing\nfrom PIL import Image\nimport numpy as np\n\ndef process_image(path: str) -> dict:\n    img = np.array(Image.open(path))\n    # CPU-intensive: histogram equalization, edge detection, classification\n    histogram = np.histogram(img, bins=256)[0]\n    edges = detect_edges(img)       # ~200ms per image\n    label = classify(edges)          # ~100ms per image\n    return {\"path\": path, \"label\": label, \"edge_count\": len(edges)}\n\n# Problem: each subprocess copies the full Python interpreter\n# Memory: 50MB per worker × 16 workers = 800MB overhead\n# Startup: 2-3 seconds to fork and pickle arguments\nwith multiprocessing.Pool(16) as pool:\n    results = pool.map(process_image, image_paths)  # ~4.5 hours for 50k images\n```\n\n**Pain points**: 800MB memory overhead from forking, pickle serialization of arguments/results, GIL prevents using threads, error handling is opaque (exceptions in workers are hard to debug).\n\n```rust\nuse rayon::prelude::*;\nuse image::GenericImageView;\n\nstruct ImageResult {\n    path: String,\n    label: String,\n    edge_count: usize,\n}\n\nfn process_image(path: &str) -> Result<ImageResult, image::ImageError> {\n    let img = image::open(path)?;\n    let histogram = compute_histogram(&img);       // ~50ms (no numpy overhead)\n    let edges = detect_edges(&img);                // ~40ms (SIMD-optimized)\n    let label = classify(&edges);                  // ~20ms\n    Ok(ImageResult {\n        path: path.to_string(),\n        label,\n        edge_count: edges.len(),\n    })\n}\n\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n    let paths: Vec<String> = load_image_paths()?;\n\n    // Rayon automatically uses all CPU cores — no forking, no pickle, no GIL\n    let results: Vec<ImageResult> = paths\n        .par_iter()                                // Parallel iterator\n        .filter_map(|p| process_image(p).ok())     // Skip errors gracefully\n        .collect();                                // Collect in parallel\n\n    println!(\"Processed {} images\", results.len());\n    Ok(())\n}\n// 50k images in ~35 minutes (vs 4.5 hours in Python)\n// Memory: ~50MB total (shared threads, no forking)\n```\n\n**Results**:\n| Metric | Python (multiprocessing) | Rust (rayon) |\n|--------|------------------------|--------------|\n| Time (50k images) | ~4.5 hours | ~35 minutes |\n| Memory overhead | 800MB (16 workers) | ~50MB (shared) |\n| Error handling | Opaque pickle errors | `Result<T, E>` at every step |\n| Startup cost | 2–3s (fork + pickle) | None (threads) |\n\n> **Key lesson**: For CPU-bound parallel work, Rust's threads + rayon replace Python's `multiprocessing` with zero serialization overhead, shared memory, and compile-time safety.\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Thread-Safe Counter</strong> (click to expand)</summary>\n\n**Challenge**: In Python, you might use `threading.Lock` to protect a shared counter. Translate this to Rust: spawn 10 threads, each incrementing a shared counter 1000 times. Print the final value (should be 10000). Use `Arc<Mutex<u64>>`.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::sync::{Arc, Mutex};\nuse std::thread;\n\nfn main() {\n    let counter = Arc::new(Mutex::new(0u64));\n    let mut handles = vec![];\n\n    for _ in 0..10 {\n        let counter = Arc::clone(&counter);\n        handles.push(thread::spawn(move || {\n            for _ in 0..1000 {\n                let mut num = counter.lock().unwrap();\n                *num += 1;\n            }\n        }));\n    }\n\n    for handle in handles {\n        handle.join().unwrap();\n    }\n\n    println!(\"Final count: {}\", *counter.lock().unwrap());\n}\n```\n\n**Key takeaway**: `Arc<Mutex<T>>` is Rust's equivalent of Python's `lock = threading.Lock()` + shared variable — but Rust *won't compile* if you forget the `Arc` or `Mutex`. Python happily runs a racy program and gives you wrong answers silently.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "No GIL: True Parallelism What you'll learn: Why the GIL limits Python concurrency, Rust's Send/Sync traits for compile-time thread safety, Arc > vs Python threading.Lock, channels vs queue.Queue, and async/await differences. Difficulty: 🔴 Advanced The GIL (Global Interpreter Lock) is Python's biggest limitation for CPU-bound work. Rust has no GIL — threads run truly in parallel, and the type system prevents data races at compile time. Key insight: Python threads run sequentially for CPU work (GIL serializes them). Rust threads run truly in parallel — 4 threads = 4x speedup. 📌 Prerequisite: Make sure you're comfortable with Ch. 7 — Ownership and Borrowing before tackling this chapter. Arc, Mutex, and move closures all build on ownership concepts. Python's GIL Problem Rust — True Parallelism, Compile-Time Safety Thread Safety: Type System Guarantees Python — Runtime Errors Rust — Compile-Time Errors Send and Sync Traits Concurrency Primitives Comparison | Python | Rust | Purpose | |--------|------|---------| | threading.Lock() | Mutex | Mutual exclusion | | threading.RLock() | Mutex (no reentrant) | Reentrant lock (use differently) | | threading.RWLock (N/A) | RwLock | Multiple readers OR one writer | | threading.Event() | Condvar | Condition variable | | queue.Queue() | mpsc::channel() | Thread-safe channel | | multiprocessing.Pool | rayon::ThreadPool | Thread pool | | concurrent.futures | rayon / tokio::spawn | Task-based parallelism | | threading.local() | threadlocal! | Thread-local storage | | N/A | Atomic types | Lock-free counters and flags | Mutex Poisoning If a thread panics while holding a Mutex, the lock becomes poisoned. Python has no equivalent — if a thread crashes holding a threading.Lock(), the lock stays stuck. Atomic Ordering (brief note) The Ordering parameter on atomic operations controls memory visibility guarantees: | Ordering | When to use | |----------|-------------| | Relaxed | Simple counters where ordering doesn't matter | | Acquire/Release | Producer-consumer: writer uses Release, reader uses Acquire | | SeqCst | When in doubt — strictest ordering, most intuitive | Python's threading module hides these details behind the GIL. In Rust, you choose explicitly — use SeqCst until profiling shows you need something weaker. async/await Comparison Python and Rust both have async/await syntax, but they work very differently under the hood. Python async/await Rust async/await Key Differences | Aspect | Python asyncio | Rust tokio | |--------|---------------|------------| | GIL | Still applies | No GIL | | CPU parallelism | ❌ Single-threaded | ✅ Multi-threaded | | Runtime | Built-in (asyncio) | External crate (tokio) | | Ecosystem | aiohttp, asyncpg, etc. | reqwest, sqlx, etc. | | Performance | Good for I/O | Excellent for I/O AND CPU | | Error handling | Exceptions | Result | | Cancellation | task.cancel() | Drop the future | | Color problem | Sync ↔ async boundary | Same issue exists | Simple Parallelism with Rayon --- 💼 Case Study: Parallel Image Processing Pipeline A data science team processes 50,000 satellite images nightly. Their Python pipeline uses multiprocessing.Pool: Pain points: 800MB memory overhead from forking, pickle serialization of arguments/results, GIL prevents using threads, error handling is opaque (exceptions in workers are hard to debug). Results: | Metric | Python (multiprocessing) | Rust (rayon) | |--------|------------------------|--------------| | Time (50k images) | 4.5 hours | 35 minutes | | Memory overhead | 800MB (16 workers) | 50MB (shared) | | Error handling | Opaque pickle errors | Result at every step | | Startup cost | 2–3s (fork + pickle) | None (threads) | Key lesson: For CPU-bound parallel work, Rust's threads + rayon replace Python's multiprocessing with zero serialization overhead, shared memory, and compile-time safety. --- Exercises 🏋️ Exercise: Thread-Safe Counter (click to expand) Challenge: In Python, you might use threading.Lock to protect a shared counter. Translate this to Rust: spawn 10 threads, each incrementing a shared counter 1000 times. Print the final value (should be 10000). Use Arc >. 🔑 Solution Key takeaway: Arc > is Rust's equivalent of Python's lock = threading.Lock() + shared variable — but Rust won't compile if you forget the Arc or Mutex. Python happily runs a racy program and gives you wrong answers silently.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "advanced",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "no-gil-true-parallelism",
+      "text": "No GIL: True Parallelism"
+    },
+    {
+      "depth": 3,
+      "slug": "pythons-gil-problem",
+      "text": "Python's GIL Problem"
+    },
+    {
+      "depth": 1,
+      "slug": "python--threads-dont-help-for-cpu-bound-work",
+      "text": "Python — threads don't help for CPU-bound work"
+    },
+    {
+      "depth": 1,
+      "slug": "for-true-parallelism-python-requires-multiprocessing",
+      "text": "For true parallelism, Python requires multiprocessing:"
+    },
+    {
+      "depth": 3,
+      "slug": "rust--true-parallelism-compile-time-safety",
+      "text": "Rust — True Parallelism, Compile-Time Safety"
+    },
+    {
+      "depth": 2,
+      "slug": "thread-safety-type-system-guarantees",
+      "text": "Thread Safety: Type System Guarantees"
+    },
+    {
+      "depth": 3,
+      "slug": "python--runtime-errors",
+      "text": "Python — Runtime Errors"
+    },
+    {
+      "depth": 1,
+      "slug": "python--data-races-caught-at-runtime-or-not-at-all",
+      "text": "Python — data races caught at runtime (or not at all)"
+    },
+    {
+      "depth": 1,
+      "slug": "using-lock-for-safety",
+      "text": "Using Lock for safety:"
+    },
+    {
+      "depth": 1,
+      "slug": "forgetting-the-lock-no-compiler-warning-bug-discovered-in-production",
+      "text": "Forgetting the lock? No compiler warning. Bug discovered in production."
+    },
+    {
+      "depth": 3,
+      "slug": "rust--compile-time-errors",
+      "text": "Rust — Compile-Time Errors"
+    },
+    {
+      "depth": 3,
+      "slug": "send-and-sync-traits",
+      "text": "Send and Sync Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "concurrency-primitives-comparison",
+      "text": "Concurrency Primitives Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "mutex-poisoning",
+      "text": "Mutex Poisoning"
+    },
+    {
+      "depth": 3,
+      "slug": "atomic-ordering-brief-note",
+      "text": "Atomic Ordering (brief note)"
+    },
+    {
+      "depth": 2,
+      "slug": "asyncawait-comparison",
+      "text": "async/await Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "python-asyncawait",
+      "text": "Python async/await"
+    },
+    {
+      "depth": 1,
+      "slug": "python--asyncio-for-concurrent-io",
+      "text": "Python — asyncio for concurrent I/O"
+    },
+    {
+      "depth": 1,
+      "slug": "python-async-is-single-threaded-still-gil",
+      "text": "Python async is single-threaded (still GIL)!"
+    },
+    {
+      "depth": 1,
+      "slug": "it-only-helps-with-io-bound-work-waiting-for-networkdisk",
+      "text": "It only helps with I/O-bound work (waiting for network/disk)."
+    },
+    {
+      "depth": 1,
+      "slug": "cpu-bound-work-in-async-still-blocks-the-event-loop",
+      "text": "CPU-bound work in async still blocks the event loop."
+    },
+    {
+      "depth": 3,
+      "slug": "rust-asyncawait",
+      "text": "Rust async/await"
+    },
+    {
+      "depth": 3,
+      "slug": "key-differences",
+      "text": "Key Differences"
+    },
+    {
+      "depth": 3,
+      "slug": "simple-parallelism-with-rayon",
+      "text": "Simple Parallelism with Rayon"
+    },
+    {
+      "depth": 1,
+      "slug": "python--multiprocessing-for-cpu-parallelism",
+      "text": "Python — multiprocessing for CPU parallelism"
+    },
+    {
+      "depth": 2,
+      "slug": "-case-study-parallel-image-processing-pipeline",
+      "text": "💼 Case Study: Parallel Image Processing Pipeline"
+    },
+    {
+      "depth": 1,
+      "slug": "python--multiprocessing-for-cpu-bound-image-work",
+      "text": "Python — multiprocessing for CPU-bound image work"
+    },
+    {
+      "depth": 1,
+      "slug": "problem-each-subprocess-copies-the-full-python-interpreter",
+      "text": "Problem: each subprocess copies the full Python interpreter"
+    },
+    {
+      "depth": 1,
+      "slug": "memory-50mb-per-worker--16-workers--800mb-overhead",
+      "text": "Memory: 50MB per worker × 16 workers = 800MB overhead"
+    },
+    {
+      "depth": 1,
+      "slug": "startup-2-3-seconds-to-fork-and-pickle-arguments",
+      "text": "Startup: 2-3 seconds to fork and pickle arguments"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [
+    "/books/python-book/ch07-ownership-and-borrowing"
+  ],
+  "mermaidCount": 1,
+  "order": 14,
+  "partTitle": "Part III — Advanced Topics & Migration",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 8,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "no-gil-true-parallelism",
+      "text": "No GIL: True Parallelism"
+    },
+    {
+      "depth": 3,
+      "slug": "pythons-gil-problem",
+      "text": "Python's GIL Problem"
+    },
+    {
+      "depth": 3,
+      "slug": "rust--true-parallelism-compile-time-safety",
+      "text": "Rust — True Parallelism, Compile-Time Safety"
+    },
+    {
+      "depth": 2,
+      "slug": "thread-safety-type-system-guarantees",
+      "text": "Thread Safety: Type System Guarantees"
+    },
+    {
+      "depth": 3,
+      "slug": "python--runtime-errors",
+      "text": "Python — Runtime Errors"
+    },
+    {
+      "depth": 3,
+      "slug": "rust--compile-time-errors",
+      "text": "Rust — Compile-Time Errors"
+    },
+    {
+      "depth": 3,
+      "slug": "send-and-sync-traits",
+      "text": "Send and Sync Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "concurrency-primitives-comparison",
+      "text": "Concurrency Primitives Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "mutex-poisoning",
+      "text": "Mutex Poisoning"
+    },
+    {
+      "depth": 3,
+      "slug": "atomic-ordering-brief-note",
+      "text": "Atomic Ordering (brief note)"
+    },
+    {
+      "depth": 2,
+      "slug": "asyncawait-comparison",
+      "text": "async/await Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "python-asyncawait",
+      "text": "Python async/await"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-asyncawait",
+      "text": "Rust async/await"
+    },
+    {
+      "depth": 3,
+      "slug": "key-differences",
+      "text": "Key Differences"
+    },
+    {
+      "depth": 3,
+      "slug": "simple-parallelism-with-rayon",
+      "text": "Simple Parallelism with Rayon"
+    },
+    {
+      "depth": 2,
+      "slug": "-case-study-parallel-image-processing-pipeline",
+      "text": "💼 Case Study: Parallel Image Processing Pipeline"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch13-concurrency.md",
+  "summaryLabel": "13. Concurrency",
+  "title": "No GIL: True Parallelism",
+  "titleRaw": "No GIL: True Parallelism",
+  "totalCodeBlockCount": 28,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 682
+}

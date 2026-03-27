@@ -1,0 +1,529 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch15-crate-architecture-and-api-design",
+  "chapterSlug": "ch15-crate-architecture-and-api-design",
+  "codeLanguages": [
+    "text",
+    "rust",
+    "toml",
+    "bash"
+  ],
+  "content": "# 14. Crate Architecture and API Design 🟡\n\n> **What you'll learn:**\n> - Module layout conventions and re-export strategies\n> - The public API design checklist for polished crates\n> - Ergonomic parameter patterns: `impl Into`, `AsRef`, `Cow`\n> - \"Parse, don't validate\" with `TryFrom` and validated types\n> - Feature flags, conditional compilation, and workspace organization\n\n## Module Layout Conventions\n\n```text\nmy_crate/\n├── Cargo.toml\n├── src/\n│   ├── lib.rs          # Crate root — re-exports and public API\n│   ├── config.rs       # Feature module\n│   ├── parser/         # Complex module with sub-modules\n│   │   ├── mod.rs      # or parser.rs at parent level (Rust 2018+)\n│   │   ├── lexer.rs\n│   │   └── ast.rs\n│   ├── error.rs        # Error types\n│   └── utils.rs        # Internal helpers (pub(crate))\n├── tests/\n│   └── integration.rs  # Integration tests\n├── benches/\n│   └── perf.rs         # Benchmarks\n└── examples/\n    └── basic.rs        # cargo run --example basic\n```\n\n```rust\n// lib.rs — curate your public API with re-exports:\nmod config;\nmod error;\nmod parser;\nmod utils;\n\n// Re-export what users need:\npub use config::Config;\npub use error::Error;\npub use parser::Parser;\n\n// Public types are at the crate root — users write:\n// use my_crate::Config;\n// NOT: use my_crate::config::Config;\n```\n\n**Visibility modifiers**:\n\n| Modifier | Visible To |\n|----------|-----------|\n| `pub` | Everyone |\n| `pub(crate)` | This crate only |\n| `pub(super)` | Parent module |\n| `pub(in path)` | Specific ancestor module |\n| (none) | Current module and its children |\n\n### Public API Design Checklist\n\n1. **Accept references, return owned** — `fn process(input: &str) -> String`\n2. **Use `impl Trait` for parameters** — `fn read(r: impl Read)` instead of `fn read<R: Read>(r: R)` for cleaner signatures\n3. **Return `Result`, not `panic!`** — let callers decide how to handle errors\n4. **Implement standard traits** — `Debug`, `Display`, `Clone`, `Default`, `From`/`Into`\n5. **Make invalid states unrepresentable** — use type states and newtypes\n6. **Follow the builder pattern for complex configuration** — with type-state if fields are required\n7. **Seal traits you don't want users to implement** — `pub trait Sealed: private::Sealed {}`\n8. **Mark types and functions `#[must_use]`** — prevents silent discard of important `Result`s, guards, or values. Apply to any type where ignoring the return value is almost certainly a bug:\n   ```rust\n   #[must_use = \"dropping the guard immediately releases the lock\"]\n   pub struct LockGuard<'a, T> { /* ... */ }\n\n   #[must_use]\n   pub fn validate(input: &str) -> Result<ValidInput, ValidationError> { /* ... */ }\n   ```\n\n```rust\n// Sealed trait pattern — users can use but not implement:\nmod private {\n    pub trait Sealed {}\n}\n\npub trait DatabaseDriver: private::Sealed {\n    fn connect(&self, url: &str) -> Connection;\n}\n\n// Only types in THIS crate can implement Sealed → only we can implement DatabaseDriver\npub struct PostgresDriver;\nimpl private::Sealed for PostgresDriver {}\nimpl DatabaseDriver for PostgresDriver {\n    fn connect(&self, url: &str) -> Connection { /* ... */ }\n}\n```\n\n> **`#[non_exhaustive]`** — mark public enums and structs so that adding variants\n> or fields is not a breaking change. Downstream crates must use a wildcard arm\n> (`_ =>`) in match statements, and cannot construct the type with struct literal\n> syntax:\n> ```rust\n> #[non_exhaustive]\n> pub enum DiagError {\n>     Timeout,\n>     HardwareFault,\n>     // Adding a new variant in a future release is NOT a semver break.\n> }\n> ```\n\n### Ergonomic Parameter Patterns — `impl Into`, `AsRef`, `Cow`\n\nOne of Rust's most impactful API patterns is accepting the **most general type** in\nfunction parameters, so callers don't need repetitive `.to_string()`, `&*s`, or `.as_ref()`\nat every call site. This is the Rust-specific version of \"be liberal in what you accept.\"\n\n#### `impl Into<T>` — Accept Anything Convertible\n\n```rust\n// ❌ Friction: callers must convert manually\nfn connect(host: String, port: u16) -> Connection {\n    // ...\n}\nconnect(\"localhost\".to_string(), 5432);  // Annoying .to_string()\nconnect(hostname.clone(), 5432);          // Unnecessary clone if we already have String\n\n// ✅ Ergonomic: accept anything that converts to String\nfn connect(host: impl Into<String>, port: u16) -> Connection {\n    let host = host.into();  // Convert once, inside the function\n    // ...\n}\nconnect(\"localhost\", 5432);     // &str — zero friction\nconnect(hostname, 5432);        // String — moved, no clone\nconnect(arc_str, 5432);         // Arc<str> if From is implemented\n```\n\nThis works because Rust's `From`/`Into` trait pair provides blanket conversions.\nWhen you accept `impl Into<T>`, you're saying: \"give me anything that knows how to\nbecome a `T`.\"\n\n#### `AsRef<T>` — Borrow as a Reference\n\n`AsRef<T>` is the borrowing counterpart to `Into<T>`. Use it when you only need\nto *read* the data, not take ownership:\n\n```rust\nuse std::path::Path;\n\n// ❌ Forces callers to convert to &Path\nfn file_exists(path: &Path) -> bool {\n    path.exists()\n}\nfile_exists(Path::new(\"/tmp/test.txt\"));  // Awkward\n\n// ✅ Accept anything that can behave as a &Path\nfn file_exists(path: impl AsRef<Path>) -> bool {\n    path.as_ref().exists()\n}\nfile_exists(\"/tmp/test.txt\");                    // &str ✅\nfile_exists(String::from(\"/tmp/test.txt\"));      // String ✅\nfile_exists(Path::new(\"/tmp/test.txt\"));         // &Path ✅\nfile_exists(PathBuf::from(\"/tmp/test.txt\"));     // PathBuf ✅\n\n// Same pattern for string-like parameters:\nfn log_message(msg: impl AsRef<str>) {\n    println!(\"[LOG] {}\", msg.as_ref());\n}\nlog_message(\"hello\");                    // &str ✅\nlog_message(String::from(\"hello\"));      // String ✅\n```\n\n#### `Cow<T>` — Clone on Write\n\n`Cow<'a, T>` (Clone on Write) delays allocation until mutation is needed.\nIt holds either a borrowed `&T` or an owned `T::Owned`. This is perfect when\nmost calls don't need to modify the data:\n\n```rust\nuse std::borrow::Cow;\n\n/// Normalizes a diagnostic message — only allocates if changes are needed.\nfn normalize_message(msg: &str) -> Cow<'_, str> {\n    if msg.contains('\\t') || msg.contains('\\r') {\n        // Must allocate — we need to modify the content\n        Cow::Owned(msg.replace('\\t', \"    \").replace('\\r', \"\"))\n    } else {\n        // No allocation — just borrow the original\n        Cow::Borrowed(msg)\n    }\n}\n\n// Most messages pass through without allocation:\nlet clean = normalize_message(\"All tests passed\");          // Borrowed — free\nlet fixed = normalize_message(\"Error:\\tfailed\\r\\n\");        // Owned — allocated\n\n// Cow<str> implements Deref<Target=str>, so it works like &str:\nprintln!(\"{}\", clean);\nprintln!(\"{}\", fixed.to_uppercase());\n```\n\n#### Quick Reference: Which to Use\n\n```text\nDo you need ownership of the data inside the function?\n├── YES → impl Into<T>\n│         \"Give me anything that can become a T\"\n└── NO  → Do you only need to read it?\n     ├── YES → impl AsRef<T> or &T\n     │         \"Give me anything I can borrow as a &T\"\n     └── MAYBE (might need to modify sometimes?)\n          └── Cow<'_, T>\n              \"Borrow if possible, clone only when you must\"\n```\n\n| Pattern | Ownership | Allocation | When to use |\n|---------|-----------|------------|-------------|\n| `&str` | Borrowed | Never | Simple string params |\n| `impl AsRef<str>` | Borrowed | Never | Accept String, &str, etc. — read only |\n| `impl Into<String>` | Owned | On conversion | Accept &str, String — will store/own |\n| `Cow<'_, str>` | Either | Only if modified | Processing that usually doesn't modify |\n| `&[u8]` / `impl AsRef<[u8]>` | Borrowed | Never | Byte-oriented APIs |\n\n> **`Borrow<T>` vs `AsRef<T>`**: Both provide `&T`, but `Borrow<T>` additionally\n> guarantees that `Eq`, `Ord`, and `Hash` are **consistent** between the original\n> and borrowed form. This is why `HashMap<String, V>::get()` accepts `&Q where String: Borrow<Q>` — not `AsRef`. Use `Borrow` when the borrowed form is used\n> as a lookup key; use `AsRef` for general \"give me a reference\" parameters.\n\n#### Composing Conversions in APIs\n\n```rust\n/// A well-designed diagnostic API using ergonomic parameters:\npub struct DiagRunner {\n    name: String,\n    config_path: PathBuf,\n    results: HashMap<String, TestResult>,\n}\n\nimpl DiagRunner {\n    /// Accept any string-like type for name, any path-like type for config.\n    pub fn new(\n        name: impl Into<String>,\n        config_path: impl Into<PathBuf>,\n    ) -> Self {\n        DiagRunner {\n            name: name.into(),\n            config_path: config_path.into(),\n        }\n    }\n\n    /// Accept any AsRef<str> for read-only lookup.\n    pub fn get_result(&self, test_name: impl AsRef<str>) -> Option<&TestResult> {\n        self.results.get(test_name.as_ref())\n    }\n}\n\n// All of these work with zero caller friction:\nlet runner = DiagRunner::new(\"GPU Diag\", \"/etc/diag_tool/config.json\");\nlet runner = DiagRunner::new(format!(\"Diag-{}\", node_id), config_path);\nlet runner = DiagRunner::new(name_string, path_buf);\n```\n\n***\n\n## Case Study: Designing a Public Crate API — Before & After\n\nA real-world example of evolving a stringly-typed internal API into an ergonomic, type-safe public API. Consider a configuration parser crate:\n\n**Before** (stringly-typed, easy to misuse):\n\n```rust\n// ❌ All parameters are strings — no compile-time validation\npub fn parse_config(path: &str, format: &str, strict: bool) -> Result<Config, String> {\n    // What formats are valid? \"json\"? \"JSON\"? \"Json\"?\n    // Is path a file path or URL?\n    // What does \"strict\" even mean?\n    todo!()\n}\n```\n\n**After** (type-safe, self-documenting):\n\n```rust\nuse std::path::Path;\n\n/// Supported configuration formats.\n#[derive(Debug, Clone, Copy)]\n#[non_exhaustive]  // Adding formats won't break downstream\npub enum Format {\n    Json,\n    Toml,\n    Yaml,\n}\n\n/// Controls parsing strictness.\n#[derive(Debug, Clone, Copy, Default)]\npub enum Strictness {\n    /// Reject unknown fields (default for libraries)\n    #[default]\n    Strict,\n    /// Ignore unknown fields (useful for forward-compatible configs)\n    Lenient,\n}\n\npub fn parse_config(\n    path: &Path,          // Type-enforced: must be a filesystem path\n    format: Format,       // Enum: impossible to pass invalid format\n    strictness: Strictness,  // Named alternatives, not a bare bool\n) -> Result<Config, ConfigError> {\n    todo!()\n}\n```\n\n**What improved**:\n\n| Aspect | Before | After |\n|--------|--------|-------|\n| Format validation | Runtime string comparison | Compile-time enum |\n| Path type | Raw `&str` (could be anything) | `&Path` (filesystem-specific) |\n| Strictness | Mystery `bool` | Self-documenting enum |\n| Error type | `String` (opaque) | `ConfigError` (structured) |\n| Extensibility | Breaking changes | `#[non_exhaustive]` |\n\n> **Rule of thumb**: If you find yourself writing a `match` on string values,\n> consider replacing the parameter with an enum. If a parameter is a boolean\n> that isn't obvious from context, use a two-variant enum instead.\n\n***\n\n### Parse Don't Validate — `TryFrom` and Validated Types\n\n\"Parse, don't validate\" is a principle that says: **don't check data and then pass\naround the raw unchecked form — instead, parse it into a type that can only exist\nif the data is valid.** Rust's `TryFrom` trait is the standard tool for this.\n\n#### The Problem: Validation Without Enforcement\n\n```rust\n// ❌ Validate-then-use: nothing prevents using an invalid value after the check\nfn process_port(port: u16) {\n    if port == 0 || port > 65535 {\n        panic!(\"Invalid port\");           // We checked, but...\n    }\n    start_server(port);                    // What if someone calls start_server(0) directly?\n}\n\n// ❌ Stringly-typed: an email is just a String — any garbage gets through\nfn send_email(to: String, body: String) {\n    // Is `to` actually a valid email? We don't know.\n    // Someone could pass \"not-an-email\" and we only find out at the SMTP server.\n}\n```\n\n#### The Solution: Parse Into Validated Newtypes with `TryFrom`\n\n```rust\nuse std::convert::TryFrom;\nuse std::fmt;\n\n/// A validated TCP port number (1–65535).\n/// If you have a `Port`, it is guaranteed valid.\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct Port(u16);\n\nimpl TryFrom<u16> for Port {\n    type Error = PortError;\n\n    fn try_from(value: u16) -> Result<Self, Self::Error> {\n        if value == 0 {\n            Err(PortError::Zero)\n        } else {\n            Ok(Port(value))\n        }\n    }\n}\n\nimpl Port {\n    pub fn get(&self) -> u16 { self.0 }\n}\n\n#[derive(Debug)]\npub enum PortError {\n    Zero,\n    InvalidFormat,\n}\n\nimpl fmt::Display for PortError {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        match self {\n            PortError::Zero => write!(f, \"port must be non-zero\"),\n            PortError::InvalidFormat => write!(f, \"invalid port format\"),\n        }\n    }\n}\n\nimpl std::error::Error for PortError {}\n\n// Now the type system enforces validity:\nfn start_server(port: Port) {\n    // No validation needed — Port can only be constructed via TryFrom,\n    // which already verified it's valid.\n    println!(\"Listening on port {}\", port.get());\n}\n\n// Usage:\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n    let port = Port::try_from(8080)?;   // ✅ Validated once at the boundary\n    start_server(port);                  // No re-validation anywhere downstream\n\n    let bad = Port::try_from(0);         // ❌ Err(PortError::Zero)\n    Ok(())\n}\n```\n\n#### Real-World Example: Validated IPMI Address\n\n```rust\n/// A validated IPMI slave address (0x20–0xFE, even only).\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct IpmiAddr(u8);\n\n#[derive(Debug)]\npub enum IpmiAddrError {\n    Odd(u8),\n    OutOfRange(u8),\n}\n\nimpl fmt::Display for IpmiAddrError {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        match self {\n            IpmiAddrError::Odd(v) => write!(f, \"IPMI address 0x{v:02X} must be even\"),\n            IpmiAddrError::OutOfRange(v) => {\n                write!(f, \"IPMI address 0x{v:02X} out of range (0x20..=0xFE)\")\n            }\n        }\n    }\n}\n\nimpl TryFrom<u8> for IpmiAddr {\n    type Error = IpmiAddrError;\n\n    fn try_from(value: u8) -> Result<Self, Self::Error> {\n        if value % 2 != 0 {\n            Err(IpmiAddrError::Odd(value))\n        } else if value < 0x20 || value > 0xFE {\n            Err(IpmiAddrError::OutOfRange(value))\n        } else {\n            Ok(IpmiAddr(value))\n        }\n    }\n}\n\nimpl IpmiAddr {\n    pub fn get(&self) -> u8 { self.0 }\n}\n\n// Downstream code never needs to re-check:\nfn send_ipmi_command(addr: IpmiAddr, cmd: u8, data: &[u8]) -> Result<Vec<u8>, IpmiError> {\n    // addr.get() is guaranteed to be a valid, even IPMI address\n    raw_ipmi_send(addr.get(), cmd, data)\n}\n```\n\n#### Parsing Strings with `FromStr`\n\nFor types that are commonly parsed from text (CLI args, config files), implement `FromStr`:\n\n```rust\nuse std::str::FromStr;\n\nimpl FromStr for Port {\n    type Err = PortError;\n\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        let n: u16 = s.parse().map_err(|_| PortError::InvalidFormat)?;\n        Port::try_from(n)\n    }\n}\n\n// Now works with .parse():\nlet port: Port = \"8080\".parse()?;   // Validates in one step\n\n// And with clap CLI parsing:\n// #[derive(Parser)]\n// struct Args {\n//     #[arg(short, long)]\n//     port: Port,   // clap calls FromStr automatically\n// }\n```\n\n#### `TryFrom` Chain for Complex Validation\n\n```rust\n// Stub types for this example — in production these would be in\n// separate modules with their own TryFrom implementations.\n```\n\n```rust\n# struct Hostname(String);\n# impl TryFrom<String> for Hostname {\n#     type Error = String;\n#     fn try_from(s: String) -> Result<Self, String> { Ok(Hostname(s)) }\n# }\n# struct Timeout(u64);\n# impl TryFrom<u64> for Timeout {\n#     type Error = String;\n#     fn try_from(ms: u64) -> Result<Self, String> {\n#         if ms == 0 { Err(\"timeout must be > 0\".into()) } else { Ok(Timeout(ms)) }\n#     }\n# }\n# struct RawConfig { host: String, port: u16, timeout_ms: u64 }\n# #[derive(Debug)]\n# enum ConfigError {\n#     InvalidHost(String),\n#     InvalidPort(PortError),\n#     InvalidTimeout(String),\n# }\n# impl From<std::io::Error> for ConfigError {\n#     fn from(e: std::io::Error) -> Self { ConfigError::InvalidHost(e.to_string()) }\n# }\n# impl From<serde_json::Error> for ConfigError {\n#     fn from(e: serde_json::Error) -> Self { ConfigError::InvalidHost(e.to_string()) }\n# }\n/// A validated configuration that can only exist if all fields are valid.\npub struct ValidConfig {\n    pub host: Hostname,\n    pub port: Port,\n    pub timeout_ms: Timeout,\n}\n\nimpl TryFrom<RawConfig> for ValidConfig {\n    type Error = ConfigError;\n\n    fn try_from(raw: RawConfig) -> Result<Self, Self::Error> {\n        Ok(ValidConfig {\n            host: Hostname::try_from(raw.host)\n                .map_err(ConfigError::InvalidHost)?,\n            port: Port::try_from(raw.port)\n                .map_err(ConfigError::InvalidPort)?,\n            timeout_ms: Timeout::try_from(raw.timeout_ms)\n                .map_err(ConfigError::InvalidTimeout)?,\n        })\n    }\n}\n\n// Parse once at the boundary, use the validated type everywhere:\nfn load_config(path: &str) -> Result<ValidConfig, ConfigError> {\n    let raw: RawConfig = serde_json::from_str(&std::fs::read_to_string(path)?)?;\n    ValidConfig::try_from(raw)  // All validation happens here\n}\n```\n\n#### Summary: Validate vs Parse\n\n| Approach | Data checked? | Compiler enforces validity? | Re-validation needed? |\n|----------|:---:|:---:|:---:|\n| Runtime checks (if/assert) | ✅ | ❌ | Every function boundary |\n| Validated newtype + `TryFrom` | ✅ | ✅ | Never — type is proof |\n\nThe rule: **parse at the boundary, use validated types everywhere inside.**\nRaw strings, integers, and byte slices enter your system, get parsed into\nvalidated types via `TryFrom`/`FromStr`, and from that point forward the type\nsystem guarantees they're valid.\n\n### Feature Flags and Conditional Compilation\n\n```toml\n```\n\n# Cargo.toml\n[features]\ndefault = [\"json\"]          # Enabled by default\njson = [\"dep:serde_json\"]   # Enables JSON support\nxml = [\"dep:quick-xml\"]     # Enables XML support\nfull = [\"json\", \"xml\"]      # Meta-feature: enables all\n\n[dependencies]\nserde = \"1\"\nserde_json = { version = \"1\", optional = true }\nquick-xml = { version = \"0.31\", optional = true }\n\n```rust\n// Conditional compilation based on features:\n#[cfg(feature = \"json\")]\npub fn to_json<T: serde::Serialize>(value: &T) -> String {\n    serde_json::to_string(value).unwrap()\n}\n\n#[cfg(feature = \"xml\")]\npub fn to_xml<T: serde::Serialize>(value: &T) -> String {\n    quick_xml::se::to_string(value).unwrap()\n}\n\n// Compile error if a required feature isn't enabled:\n#[cfg(not(any(feature = \"json\", feature = \"xml\")))]\ncompile_error!(\"At least one format feature (json, xml) must be enabled\");\n```\n\n**Best practices**:\n- Keep `default` features minimal — users can opt in\n- Use `dep:` syntax (Rust 1.60+) for optional dependencies to avoid creating implicit features\n- Document features in your README and crate-level docs\n\n### Workspace Organization\n\nFor large projects, use a Cargo workspace to share dependencies and build artifacts:\n\n```toml\n```\n\n# Root Cargo.toml\n[workspace]\nmembers = [\n    \"core\",         # Shared types and traits\n    \"parser\",       # Parsing library\n    \"server\",       # Binary — the main application\n    \"client\",       # Client library\n    \"cli\",          # CLI binary\n]\n\n# Shared dependency versions:\n[workspace.dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\ntokio = { version = \"1\", features = [\"full\"] }\ntracing = \"0.1\"\n\n# In each member's Cargo.toml:\n# [dependencies]\n# serde = { workspace = true }\n\n```rust\n\n**Benefits**:\n```\n\n- Single `Cargo.lock` — all crates use the same dependency versions\n- `cargo test --workspace` runs all tests\n- Shared build cache — compiling one crate benefits all\n- Clean dependency boundaries between components\n\n### `.cargo/config.toml`: Project-Level Configuration\n\nThe `.cargo/config.toml` file (at the workspace root or in `$HOME/.cargo/`)\ncustomizes Cargo behavior without modifying `Cargo.toml`:\n\n```toml\n```\n\n# .cargo/config.toml\n\n# Default target for this workspace\n[build]\ntarget = \"x86_64-unknown-linux-gnu\"\n\n# Custom runner — e.g., run via QEMU for cross-compiled binaries\n[target.aarch64-unknown-linux-gnu]\nrunner = \"qemu-aarch64-static\"\nlinker = \"aarch64-linux-gnu-gcc\"\n\n# Cargo aliases — custom shortcut commands\n[alias]\nxt = \"test --workspace --release\"        # cargo xt = run all tests in release\nci = \"clippy --workspace -- -D warnings\" # cargo ci = lint with errors on warnings\ncov = \"llvm-cov --workspace\"             # cargo cov = coverage (requires cargo-llvm-cov)\n\n# Environment variables for build scripts\n[env]\nIPMI_LIB_PATH = \"/usr/lib/bmc\"\n\n# Use a custom registry (for internal packages)\n# [registries.internal]\n# index = \"https://gitlab.internal/crates/index\"\n\n```rust\n\nCommon configuration patterns:\n\n```\n\n| Setting | Purpose | Example |\n|---------|---------|---------|\n| `[build] target` | Default compilation target | `x86_64-unknown-linux-musl` for static builds |\n| `[target.X] runner` | How to run the binary | `\"qemu-aarch64-static\"` for cross-compiled |\n| `[target.X] linker` | Which linker to use | `\"aarch64-linux-gnu-gcc\"` |\n| `[alias]` | Custom `cargo` subcommands | `xt = \"test --workspace\"` |\n| `[env]` | Build-time environment variables | Library paths, feature toggles |\n| `[net] offline` | Prevent network access | `true` for air-gapped builds |\n\n### Compile-Time Environment Variables: `env!()` and `option_env!()`\n\nRust can embed environment variables into the binary at compile time — useful for\nversion strings, build metadata, and configuration:\n\n```rust\n// env!() — panics at compile time if the variable is missing\nconst VERSION: &str = env!(\"CARGO_PKG_VERSION\"); // \"0.1.0\" from Cargo.toml\nconst PKG_NAME: &str = env!(\"CARGO_PKG_NAME\");   // Crate name from Cargo.toml\n\n// option_env!() — returns Option<&str>, doesn't panic if missing\nconst BUILD_SHA: Option<&str> = option_env!(\"GIT_SHA\");\nconst BUILD_TIME: Option<&str> = option_env!(\"BUILD_TIMESTAMP\");\n\nfn print_version() {\n    println!(\"{PKG_NAME} v{VERSION}\");\n    if let Some(sha) = BUILD_SHA {\n        println!(\"  commit: {sha}\");\n    }\n    if let Some(time) = BUILD_TIME {\n        println!(\"  built:  {time}\");\n    }\n}\n```\n\nCargo automatically sets many useful environment variables:\n\n| Variable | Value | Use case |\n|----------|-------|----------|\n| `CARGO_PKG_VERSION` | `\"1.2.3\"` | Version reporting |\n| `CARGO_PKG_NAME` | `\"diag_tool\"` | Binary identification |\n| `CARGO_PKG_AUTHORS` | From `Cargo.toml` | About/help text |\n| `CARGO_MANIFEST_DIR` | Absolute path to `Cargo.toml` | Locating test data files |\n| `OUT_DIR` | Build output directory | `build.rs` code generation target |\n| `TARGET` | Target triple | Platform-specific logic in `build.rs` |\n\nYou can set custom env vars from `build.rs`:\n```rust\n// build.rs\nfn main() {\n    println!(\"cargo::rustc-env=GIT_SHA={}\", git_sha());\n    println!(\"cargo::rustc-env=BUILD_TIMESTAMP={}\", timestamp());\n}\n```\n\n### `cfg_attr`: Conditional Attributes\n\n`cfg_attr` applies an attribute **only when** a condition is true. This is more\ntargeted than `#[cfg()]`, which includes/excludes entire items:\n\n```rust\n// Derive Serialize only when the \"serde\" feature is enabled:\n#[cfg_attr(feature = \"serde\", derive(serde::Serialize, serde::Deserialize))]\n#[derive(Debug, Clone)]\npub struct DiagResult {\n    pub fc: u32,\n    pub passed: bool,\n    pub message: String,\n}\n// Without \"serde\" feature: no serde dependency needed at all\n// With \"serde\" feature: DiagResult is serializable\n\n// Conditional attribute for testing:\n#[cfg_attr(test, derive(PartialEq))]  // Only derive PartialEq in test builds\npub struct LargeStruct { /* ... */ }\n\n// Platform-specific function attributes:\n#[cfg_attr(target_os = \"linux\", link_name = \"ioctl\")]\n#[cfg_attr(target_os = \"freebsd\", link_name = \"__ioctl\")]\nextern \"C\" fn platform_ioctl(fd: i32, request: u64) -> i32;\n```\n\n| Pattern | What it does |\n|---------|-------------|\n| `#[cfg(feature = \"x\")]` | Include/exclude the entire item |\n| `#[cfg_attr(feature = \"x\", derive(Foo))]` | Add `derive(Foo)` only when feature \"x\" is on |\n| `#[cfg_attr(test, allow(unused))]` | Suppress warnings only in test builds |\n| `#[cfg_attr(doc, doc = \"...\")]` | Documentation visible only in `cargo doc` |\n\n### `cargo deny` and `cargo audit`: Supply-Chain Security\n\n```bash\n```\n\n# Install security audit tools\ncargo install cargo-deny\ncargo install cargo-audit\n\n# Check for known vulnerabilities in dependencies\ncargo audit\n\n# Comprehensive checks: licenses, bans, advisories, sources\ncargo deny check\n\n```rust\n\nConfigure `cargo deny` with a `deny.toml` at the workspace root:\n\n```\n\n```toml\n```\n\n# deny.toml\n[advisories]\nvulnerability = \"deny\"      # Fail on known vulnerabilities\nunmaintained = \"warn\"        # Warn on unmaintained crates\n\n[licenses]\nallow = [\"MIT\", \"Apache-2.0\", \"BSD-2-Clause\", \"BSD-3-Clause\"]\ndeny = [\"GPL-3.0\"]          # Reject copyleft licenses\n\n[bans]\nmultiple-versions = \"warn\"  # Warn if multiple versions of same crate\ndeny = [\n\n```rust\n    { name = \"openssl\" },   # Force use of rustls instead\n]\n\n[sources]\nallow-git = []              # No git dependencies in production\n```\n\n| Tool | Purpose | When to run |\n|------|---------|-------------|\n| `cargo audit` | Check for known CVEs in dependencies | CI pipeline, pre-release |\n| `cargo deny check` | Licenses, bans, advisories, sources | CI pipeline |\n| `cargo deny check licenses` | License compliance only | Before open-sourcing |\n| `cargo deny check bans` | Prevent specific crates | Enforce architecture decisions |\n\n### Doc Tests: Tests Inside Documentation\n\nRust doc comments (`///`) can contain code blocks that are **compiled and run as tests**:\n\n```rust\n/// Parses a diagnostic fault code from a string.\n///\n/// # Examples\n///\n/// ```\n/// use my_crate::parse_fc;\n///\n/// let fc = parse_fc(\"FC:12345\").unwrap();\n/// assert_eq!(fc, 12345);\n/// ```\n///\n/// Invalid input returns an error:\n///\n/// ```\n/// use my_crate::parse_fc;\n///\n/// assert!(parse_fc(\"not-a-fc\").is_err());\n/// ```\npub fn parse_fc(input: &str) -> Result<u32, ParseError> {\n    input.strip_prefix(\"FC:\")\n        .ok_or(ParseError::MissingPrefix)?\n        .parse()\n        .map_err(ParseError::InvalidNumber)\n}\n```\n\n```bash\ncargo test --doc  # Run only doc tests\ncargo test        # Runs unit + integration + doc tests\n```\n\n**Module-level documentation** uses `//!` at the top of a file:\n\n```rust\n//! # Diagnostic Framework\n//!\n//! This crate provides the core diagnostic execution engine.\n//! It supports running diagnostic tests, collecting results,\n//! and reporting to the BMC via IPMI.\n//!\n//! ## Quick Start\n//!\n//! ```no_run\n//! use diag_framework::Framework;\n//!\n//! let mut fw = Framework::new(\"config.json\")?;\n//! fw.run_all_tests()?;\n//! ```\n```\n\n### Benchmarking with Criterion\n\n> **Full coverage**: See the [Benchmarking with criterion](ch13-testing-and-benchmarking-patterns.md#benchmarking-with-criterion)\n> section in Chapter 13 (Testing and Benchmarking Patterns) for complete\n> `criterion` setup, API examples, and a comparison table vs `cargo bench`.\n> Below is a quick-reference for architecture-specific usage.\n\nWhen benchmarking your crate's public API, place benchmarks in `benches/` and\nkeep them focused on the hot path — typically parsers, serializers, or\nvalidation boundaries:\n\n```bash\ncargo bench                  # Run all benchmarks\ncargo bench -- parse_config  # Run specific benchmark\n# Results in target/criterion/ with HTML reports\n```\n\n> **Key Takeaways — Architecture & API Design**\n> - Accept the most general type (`impl Into`, `impl AsRef`, `Cow`); return the most specific\n> - Parse Don't Validate: use `TryFrom` to create types that are valid by construction\n> - `#[non_exhaustive]` on public enums prevents breaking changes when adding variants\n> - `#[must_use]` catches silent discards of important values\n\n> **See also:** [Ch 9 — Error Handling](ch09-error-handling-patterns.md) for error type design in public APIs. [Ch 13 — Testing](ch13-testing-and-benchmarking-patterns.md) for testing your crate's public API.\n\n---\n\n### Exercise: Crate API Refactoring ★★ (~30 min)\n\nRefactor the following \"stringly-typed\" API into one that uses `TryFrom`, newtypes, and builder pattern:\n\n```rust,ignore\n// BEFORE: Easy to misuse\nfn create_server(host: &str, port: &str, max_conn: &str) -> Server { ... }\n```\n\nDesign a `ServerConfig` with validated types `Host`, `Port` (1–65535), and `MaxConnections` (1–10000) that reject invalid values at parse time.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\n#[derive(Debug, Clone)]\nstruct Host(String);\n\nimpl TryFrom<&str> for Host {\n    type Error = String;\n    fn try_from(s: &str) -> Result<Self, String> {\n        if s.is_empty() { return Err(\"host cannot be empty\".into()); }\n        if s.contains(' ') { return Err(\"host cannot contain spaces\".into()); }\n        Ok(Host(s.to_string()))\n    }\n}\n\n#[derive(Debug, Clone, Copy)]\nstruct Port(u16);\n\nimpl TryFrom<u16> for Port {\n    type Error = String;\n    fn try_from(p: u16) -> Result<Self, String> {\n        if p == 0 { return Err(\"port must be >= 1\".into()); }\n        Ok(Port(p))\n    }\n}\n\n#[derive(Debug, Clone, Copy)]\nstruct MaxConnections(u32);\n\nimpl TryFrom<u32> for MaxConnections {\n    type Error = String;\n    fn try_from(n: u32) -> Result<Self, String> {\n        if n == 0 || n > 10_000 {\n            return Err(format!(\"max_connections must be 1–10000, got {n}\"));\n        }\n        Ok(MaxConnections(n))\n    }\n}\n\n#[derive(Debug)]\nstruct ServerConfig {\n    host: Host,\n    port: Port,\n    max_connections: MaxConnections,\n}\n\nimpl ServerConfig {\n    fn new(host: Host, port: Port, max_connections: MaxConnections) -> Self {\n        ServerConfig { host, port, max_connections }\n    }\n}\n\nfn main() {\n    let config = ServerConfig::new(\n        Host::try_from(\"localhost\").unwrap(),\n        Port::try_from(8080).unwrap(),\n        MaxConnections::try_from(100).unwrap(),\n    );\n    println!(\"{config:?}\");\n\n    // Invalid values caught at parse time:\n    assert!(Host::try_from(\"\").is_err());\n    assert!(Port::try_from(0).is_err());\n    assert!(MaxConnections::try_from(99999).is_err());\n}\n```\n\n</details>\n\n***\n\n",
+  "contentPlain": "14. Crate Architecture and API Design 🟡 What you'll learn: - Module layout conventions and re-export strategies - The public API design checklist for polished crates - Ergonomic parameter patterns: impl Into, AsRef, Cow - \"Parse, don't validate\" with TryFrom and validated types - Feature flags, conditional compilation, and workspace organization Module Layout Conventions Visibility modifiers: | Modifier | Visible To | |----------|-----------| | pub | Everyone | | pub(crate) | This crate only | | pub(super) | Parent module | | pub(in path) | Specific ancestor module | | (none) | Current module and its children | Public API Design Checklist 1. Accept references, return owned — fn process(input: &str) -> String 2. Use impl Trait for parameters — fn read(r: impl Read) instead of fn read (r: R) for cleaner signatures 3. Return Result, not panic! — let callers decide how to handle errors 4. Implement standard traits — Debug, Display, Clone, Default, From/Into 5. Make invalid states unrepresentable — use type states and newtypes 6. Follow the builder pattern for complex configuration — with type-state if fields are required 7. Seal traits you don't want users to implement — pub trait Sealed: private::Sealed {} 8. Mark types and functions #[mustuse] — prevents silent discard of important Results, guards, or values. Apply to any type where ignoring the return value is almost certainly a bug: #[nonexhaustive] — mark public enums and structs so that adding variants or fields is not a breaking change. Downstream crates must use a wildcard arm ( =>) in match statements, and cannot construct the type with struct literal syntax: Ergonomic Parameter Patterns — impl Into, AsRef, Cow One of Rust's most impactful API patterns is accepting the most general type in function parameters, so callers don't need repetitive .tostring(), &s, or .asref() at every call site. This is the Rust-specific version of \"be liberal in what you accept.\" impl Into — Accept Anything Convertible This works because Rust's From/Into trait pair provides blanket conversions. When you accept impl Into , you're saying: \"give me anything that knows how to become a T.\" AsRef — Borrow as a Reference AsRef is the borrowing counterpart to Into . Use it when you only need to read the data, not take ownership: Cow — Clone on Write Cow (Clone on Write) delays allocation until mutation is needed. It holds either a borrowed &T or an owned T::Owned. This is perfect when most calls don't need to modify the data: Quick Reference: Which to Use | Pattern | Ownership | Allocation | When to use | |---------|-----------|------------|-------------| | &str | Borrowed | Never | Simple string params | | impl AsRef | Borrowed | Never | Accept String, &str, etc. — read only | | impl Into | Owned | On conversion | Accept &str, String — will store/own | | Cow | Either | Only if modified | Processing that usually doesn't modify | | &[u8] / impl AsRef | Borrowed | Never | Byte-oriented APIs | Borrow vs AsRef : Both provide &T, but Borrow additionally guarantees that Eq, Ord, and Hash are consistent between the original and borrowed form. This is why HashMap ::get() accepts &Q where String: Borrow — not AsRef. Use Borrow when the borrowed form is used as a lookup key; use AsRef for general \"give me a reference\" parameters. Composing Conversions in APIs Case Study: Designing a Public Crate API — Before & After A real-world example of evolving a stringly-typed internal API into an ergonomic, type-safe public API. Consider a configuration parser crate: Before (stringly-typed, easy to misuse): After (type-safe, self-documenting): What improved: | Aspect | Before | After | |--------|--------|-------| | Format validation | Runtime string comparison | Compile-time enum | | Path type | Raw &str (could be anything) | &Path (filesystem-specific) | | Strictness | Mystery bool | Self-documenting enum | | Error type | String (opaque) | ConfigError (structured) | | Extensibility | Breaking changes | #[nonexhaustive] | Rule of thumb: If you find yourself writing a match on string values, consider replacing the parameter with an enum. If a parameter is a boolean that isn't obvious from context, use a two-variant enum instead. Parse Don't Validate — TryFrom and Validated Types \"Parse, don't validate\" is a principle that says: don't check data and then pass around the raw unchecked form — instead, parse it into a type that can only exist if the data is valid. Rust's TryFrom trait is the standard tool for this. The Problem: Validation Without Enforcement The Solution: Parse Into Validated Newtypes with TryFrom Real-World Example: Validated IPMI Address Parsing Strings with FromStr For types that are commonly parsed from text (CLI args, config files), implement FromStr: TryFrom Chain for Complex Validation Summary: Validate vs Parse | Approach | Data checked? | Compiler enforces validity? | Re-validation needed? | |----------|:---:|:---:|:---:| | Runtime checks (if/assert) | ✅ | ❌ | Every function boundary | | Validated newtype + TryFrom | ✅ | ✅ | Never — type is proof | The rule: parse at the boundary, use validated types everywhere inside. Raw strings, integers, and byte slices enter your system, get parsed into validated types via TryFrom/FromStr, and from that point forward the type system guarantees they're valid. Feature Flags and Conditional Compilation Cargo.toml [features] default = [\"json\"] # Enabled by default json = [\"dep:serdejson\"] # Enables JSON support xml = [\"dep:quick-xml\"] # Enables XML support full = [\"json\", \"xml\"] # Meta-feature: enables all [dependencies] serde = \"1\" serdejson = { version = \"1\", optional = true } quick-xml = { version = \"0.31\", optional = true } Best practices: - Keep default features minimal — users can opt in - Use dep: syntax (Rust 1.60+) for optional dependencies to avoid creating implicit features - Document features in your README and crate-level docs Workspace Organization For large projects, use a Cargo workspace to share dependencies and build artifacts: Root Cargo.toml [workspace] members = [ \"core\", # Shared types and traits \"parser\", # Parsing library \"server\", # Binary — the main application \"client\", # Client library \"cli\", # CLI binary ] Shared dependency versions: [workspace.dependencies] serde = { version = \"1\", features = [\"derive\"] } tokio = { version = \"1\", features = [\"full\"] } tracing = \"0.1\" In each member's Cargo.toml: [dependencies] serde = { workspace = true } - Single Cargo.lock — all crates use the same dependency versions - cargo test --workspace runs all tests - Shared build cache — compiling one crate benefits all - Clean dependency boundaries between components .cargo/config.toml: Project-Level Configuration The .cargo/config.toml file (at the workspace root or in $HOME/.cargo/) customizes Cargo behavior without modifying Cargo.toml: .cargo/config.toml Default target for this workspace [build] target = \"x8664-unknown-linux-gnu\" Custom runner — e.g., run via QEMU for cross-compiled binaries [target.aarch64-unknown-linux-gnu] runner = \"qemu-aarch64-static\" linker = \"aarch64-linux-gnu-gcc\" Cargo aliases — custom shortcut commands [alias] xt = \"test --workspace --release\" # cargo xt = run all tests in release ci = \"clippy --workspace -- -D warnings\" # cargo ci = lint with errors on warnings cov = \"llvm-cov --workspace\" # cargo cov = coverage (requires cargo-llvm-cov) Environment variables for build scripts [env] IPMILIBPATH = \"/usr/lib/bmc\" Use a custom registry (for internal packages) [registries.internal] index = \"https://gitlab.internal/crates/index\" | Setting | Purpose | Example | |---------|---------|---------| | [build] target | Default compilation target | x8664-unknown-linux-musl for static builds | | [target.X] runner | How to run the binary | \"qemu-aarch64-static\" for cross-compiled | | [target.X] linker | Which linker to use | \"aarch64-linux-gnu-gcc\" | | [alias] | Custom cargo subcommands | xt = \"test --workspace\" | | [env] | Build-time environment variables | Library paths, feature toggles | | [net] offline | Prevent network access | true for air-gapped builds | Compile-Time Environment Variables: env!() and optionenv!() Rust can embed environment variables into the binary at compile time — useful for version strings, build metadata, and configuration: Cargo automatically sets many useful environment variables: | Variable | Value | Use case | |----------|-------|----------| | CARGOPKGVERSION | \"1.2.3\" | Version reporting | | CARGOPKGNAME | \"diagtool\" | Binary identification | | CARGOPKGAUTHORS | From Cargo.toml | About/help text | | CARGOMANIFESTDIR | Absolute path to Cargo.toml | Locating test data files | | OUTDIR | Build output directory | build.rs code generation target | | TARGET | Target triple | Platform-specific logic in build.rs | You can set custom env vars from build.rs: cfgattr: Conditional Attributes cfgattr applies an attribute only when a condition is true. This is more targeted than #[cfg()], which includes/excludes entire items: | Pattern | What it does | |---------|-------------| | #[cfg(feature = \"x\")] | Include/exclude the entire item | | #[cfgattr(feature = \"x\", derive(Foo))] | Add derive(Foo) only when feature \"x\" is on | | #[cfgattr(test, allow(unused))] | Suppress warnings only in test builds | | #[cfgattr(doc, doc = \"...\")] | Documentation visible only in cargo doc | cargo deny and cargo audit: Supply-Chain Security Install security audit tools cargo install cargo-deny cargo install cargo-audit Check for known vulnerabilities in dependencies cargo audit Comprehensive checks: licenses, bans, advisories, sources cargo deny check deny.toml [advisories] vulnerability = \"deny\" # Fail on known vulnerabilities unmaintained = \"warn\" # Warn on unmaintained crates [licenses] allow = [\"MIT\", \"Apache-2.0\", \"BSD-2-Clause\", \"BSD-3-Clause\"] deny = [\"GPL-3.0\"] # Reject copyleft licenses [bans] multiple-versions = \"warn\" # Warn if multiple versions of same crate deny = | Tool | Purpose | When to run | |------|---------|-------------| | cargo audit | Check for known CVEs in dependencies | CI pipeline, pre-release | | cargo deny check | Licenses, bans, advisories, sources | CI pipeline | | cargo deny check licenses | License compliance only | Before open-sourcing | | cargo deny check bans | Prevent specific crates | Enforce architecture decisions | Doc Tests: Tests Inside Documentation Rust doc comments (///) can contain code blocks that are compiled and run as tests: /// use mycrate::parsefc; /// /// let fc = parsefc(\"FC:12345\").unwrap(); /// asserteq!(fc, 12345); /// /// use mycrate::parsefc; /// /// assert!(parsefc(\"not-a-fc\").iserr()); /// Module-level documentation uses //! at the top of a file: norun //! use diagframework::Framework; //! //! let mut fw = Framework::new(\"config.json\")?; //! fw.runalltests()?; //! Benchmarking with Criterion Full coverage: See the [Benchmarking with criterion section in Chapter 13 (Testing and Benchmarking Patterns) for complete criterion setup, API examples, and a comparison table vs cargo bench. Below is a quick-reference for architecture-specific usage. When benchmarking your crate's public API, place benchmarks in benches/ and keep them focused on the hot path — typically parsers, serializers, or validation boundaries: Key Takeaways — Architecture & API Design - Accept the most general type (impl Into, impl AsRef, Cow); return the most specific - Parse Don't Validate: use TryFrom to create types that are valid by construction - #[nonexhaustive] on public enums prevents breaking changes when adding variants - #[mustuse] catches silent discards of important values See also: Ch 9 — Error Handling for error type design in public APIs. Ch 13 — Testing for testing your crate's public API. --- Exercise: Crate API Refactoring ★★ (30 min) Refactor the following \"stringly-typed\" API into one that uses TryFrom, newtypes, and builder pattern: Design a ServerConfig with validated types Host, Port (1–65535), and MaxConnections (1–10000) that reject invalid values at parse time. 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "my_crate/",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "14-crate-architecture-and-api-design-",
+      "text": "14. Crate Architecture and API Design 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "module-layout-conventions",
+      "text": "Module Layout Conventions"
+    },
+    {
+      "depth": 3,
+      "slug": "public-api-design-checklist",
+      "text": "Public API Design Checklist"
+    },
+    {
+      "depth": 3,
+      "slug": "ergonomic-parameter-patterns--impl-into-asref-cow",
+      "text": "Ergonomic Parameter Patterns — impl Into, AsRef, Cow"
+    },
+    {
+      "depth": 4,
+      "slug": "impl-intot--accept-anything-convertible",
+      "text": "impl Into<T> — Accept Anything Convertible"
+    },
+    {
+      "depth": 4,
+      "slug": "asreft--borrow-as-a-reference",
+      "text": "AsRef<T> — Borrow as a Reference"
+    },
+    {
+      "depth": 4,
+      "slug": "cowt--clone-on-write",
+      "text": "Cow<T> — Clone on Write"
+    },
+    {
+      "depth": 4,
+      "slug": "quick-reference-which-to-use",
+      "text": "Quick Reference: Which to Use"
+    },
+    {
+      "depth": 4,
+      "slug": "composing-conversions-in-apis",
+      "text": "Composing Conversions in APIs"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-designing-a-public-crate-api--before--after",
+      "text": "Case Study: Designing a Public Crate API — Before & After"
+    },
+    {
+      "depth": 3,
+      "slug": "parse-dont-validate--tryfrom-and-validated-types",
+      "text": "Parse Don't Validate — TryFrom and Validated Types"
+    },
+    {
+      "depth": 4,
+      "slug": "the-problem-validation-without-enforcement",
+      "text": "The Problem: Validation Without Enforcement"
+    },
+    {
+      "depth": 4,
+      "slug": "the-solution-parse-into-validated-newtypes-with-tryfrom",
+      "text": "The Solution: Parse Into Validated Newtypes with TryFrom"
+    },
+    {
+      "depth": 4,
+      "slug": "real-world-example-validated-ipmi-address",
+      "text": "Real-World Example: Validated IPMI Address"
+    },
+    {
+      "depth": 4,
+      "slug": "parsing-strings-with-fromstr",
+      "text": "Parsing Strings with FromStr"
+    },
+    {
+      "depth": 4,
+      "slug": "tryfrom-chain-for-complex-validation",
+      "text": "TryFrom Chain for Complex Validation"
+    },
+    {
+      "depth": 1,
+      "slug": "struct-hostnamestring",
+      "text": "struct Hostname(String);"
+    },
+    {
+      "depth": 1,
+      "slug": "impl-tryfromstring-for-hostname-",
+      "text": "impl TryFrom<String> for Hostname {"
+    },
+    {
+      "depth": 1,
+      "slug": "type-error--string",
+      "text": "type Error = String;"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-try_froms-string---resultself-string--okhostnames-",
+      "text": "fn try_from(s: String) -> Result<Self, String> { Ok(Hostname(s)) }"
+    },
+    {
+      "depth": 1,
+      "slug": "",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "struct-timeoutu64",
+      "text": "struct Timeout(u64);"
+    },
+    {
+      "depth": 1,
+      "slug": "impl-tryfromu64-for-timeout-",
+      "text": "impl TryFrom<u64> for Timeout {"
+    },
+    {
+      "depth": 1,
+      "slug": "type-error--string-1",
+      "text": "type Error = String;"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-try_fromms-u64---resultself-string-",
+      "text": "fn try_from(ms: u64) -> Result<Self, String> {"
+    },
+    {
+      "depth": 1,
+      "slug": "if-ms--0--errtimeout-must-be--0into--else--oktimeoutms-",
+      "text": "if ms == 0 { Err(\"timeout must be > 0\".into()) } else { Ok(Timeout(ms)) }"
+    },
+    {
+      "depth": 1,
+      "slug": "-1",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "-2",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "struct-rawconfig--host-string-port-u16-timeout_ms-u64-",
+      "text": "struct RawConfig { host: String, port: u16, timeout_ms: u64 }"
+    },
+    {
+      "depth": 1,
+      "slug": "derivedebug",
+      "text": "#[derive(Debug)]"
+    },
+    {
+      "depth": 1,
+      "slug": "enum-configerror-",
+      "text": "enum ConfigError {"
+    },
+    {
+      "depth": 1,
+      "slug": "invalidhoststring",
+      "text": "InvalidHost(String),"
+    },
+    {
+      "depth": 1,
+      "slug": "invalidportporterror",
+      "text": "InvalidPort(PortError),"
+    },
+    {
+      "depth": 1,
+      "slug": "invalidtimeoutstring",
+      "text": "InvalidTimeout(String),"
+    },
+    {
+      "depth": 1,
+      "slug": "-3",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "impl-fromstdioerror-for-configerror-",
+      "text": "impl From<std::io::Error> for ConfigError {"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-frome-stdioerror---self--configerrorinvalidhosteto_string-",
+      "text": "fn from(e: std::io::Error) -> Self { ConfigError::InvalidHost(e.to_string()) }"
+    },
+    {
+      "depth": 1,
+      "slug": "-4",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "impl-fromserde_jsonerror-for-configerror-",
+      "text": "impl From<serde_json::Error> for ConfigError {"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-frome-serde_jsonerror---self--configerrorinvalidhosteto_string-",
+      "text": "fn from(e: serde_json::Error) -> Self { ConfigError::InvalidHost(e.to_string()) }"
+    },
+    {
+      "depth": 1,
+      "slug": "-5",
+      "text": "}"
+    },
+    {
+      "depth": 4,
+      "slug": "summary-validate-vs-parse",
+      "text": "Summary: Validate vs Parse"
+    },
+    {
+      "depth": 3,
+      "slug": "feature-flags-and-conditional-compilation",
+      "text": "Feature Flags and Conditional Compilation"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "workspace-organization",
+      "text": "Workspace Organization"
+    },
+    {
+      "depth": 1,
+      "slug": "root-cargotoml",
+      "text": "Root Cargo.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "shared-dependency-versions",
+      "text": "Shared dependency versions:"
+    },
+    {
+      "depth": 1,
+      "slug": "in-each-members-cargotoml",
+      "text": "In each member's Cargo.toml:"
+    },
+    {
+      "depth": 1,
+      "slug": "dependencies",
+      "text": "[dependencies]"
+    },
+    {
+      "depth": 1,
+      "slug": "serde---workspace--true-",
+      "text": "serde = { workspace = true }"
+    },
+    {
+      "depth": 3,
+      "slug": "cargoconfigtoml-project-level-configuration",
+      "text": ".cargo/config.toml: Project-Level Configuration"
+    },
+    {
+      "depth": 1,
+      "slug": "cargoconfigtoml",
+      "text": ".cargo/config.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "default-target-for-this-workspace",
+      "text": "Default target for this workspace"
+    },
+    {
+      "depth": 1,
+      "slug": "custom-runner--eg-run-via-qemu-for-cross-compiled-binaries",
+      "text": "Custom runner — e.g., run via QEMU for cross-compiled binaries"
+    },
+    {
+      "depth": 1,
+      "slug": "cargo-aliases--custom-shortcut-commands",
+      "text": "Cargo aliases — custom shortcut commands"
+    },
+    {
+      "depth": 1,
+      "slug": "environment-variables-for-build-scripts",
+      "text": "Environment variables for build scripts"
+    },
+    {
+      "depth": 1,
+      "slug": "use-a-custom-registry-for-internal-packages",
+      "text": "Use a custom registry (for internal packages)"
+    },
+    {
+      "depth": 1,
+      "slug": "registriesinternal",
+      "text": "[registries.internal]"
+    },
+    {
+      "depth": 1,
+      "slug": "index--httpsgitlabinternalcratesindex",
+      "text": "index = \"https://gitlab.internal/crates/index\""
+    },
+    {
+      "depth": 3,
+      "slug": "compile-time-environment-variables-env-and-option_env",
+      "text": "Compile-Time Environment Variables: env!() and option_env!()"
+    },
+    {
+      "depth": 3,
+      "slug": "cfg_attr-conditional-attributes",
+      "text": "cfg_attr: Conditional Attributes"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-deny-and-cargo-audit-supply-chain-security",
+      "text": "cargo deny and cargo audit: Supply-Chain Security"
+    },
+    {
+      "depth": 1,
+      "slug": "install-security-audit-tools",
+      "text": "Install security audit tools"
+    },
+    {
+      "depth": 1,
+      "slug": "check-for-known-vulnerabilities-in-dependencies",
+      "text": "Check for known vulnerabilities in dependencies"
+    },
+    {
+      "depth": 1,
+      "slug": "comprehensive-checks-licenses-bans-advisories-sources",
+      "text": "Comprehensive checks: licenses, bans, advisories, sources"
+    },
+    {
+      "depth": 1,
+      "slug": "denytoml",
+      "text": "deny.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "doc-tests-tests-inside-documentation",
+      "text": "Doc Tests: Tests Inside Documentation"
+    },
+    {
+      "depth": 3,
+      "slug": "benchmarking-with-criterion",
+      "text": "Benchmarking with Criterion"
+    },
+    {
+      "depth": 1,
+      "slug": "results-in-targetcriterion-with-html-reports",
+      "text": "Results in target/criterion/ with HTML reports"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-crate-api-refactoring--30-min",
+      "text": "Exercise: Crate API Refactoring ★★ (~30 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch13-testing-and-benchmarking-patterns#benchmarking-with-criterion",
+    "/books/rust-patterns-book/ch09-error-handling-patterns",
+    "/books/rust-patterns-book/ch13-testing-and-benchmarking-patterns"
+  ],
+  "mermaidCount": 0,
+  "order": 16,
+  "partTitle": "Part III: Systems & Production",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 9,
+  "rustBlockCount": 25,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "module-layout-conventions",
+      "text": "Module Layout Conventions"
+    },
+    {
+      "depth": 3,
+      "slug": "public-api-design-checklist",
+      "text": "Public API Design Checklist"
+    },
+    {
+      "depth": 3,
+      "slug": "ergonomic-parameter-patterns--impl-into-asref-cow",
+      "text": "Ergonomic Parameter Patterns — impl Into, AsRef, Cow"
+    },
+    {
+      "depth": 4,
+      "slug": "impl-intot--accept-anything-convertible",
+      "text": "impl Into<T> — Accept Anything Convertible"
+    },
+    {
+      "depth": 4,
+      "slug": "asreft--borrow-as-a-reference",
+      "text": "AsRef<T> — Borrow as a Reference"
+    },
+    {
+      "depth": 4,
+      "slug": "cowt--clone-on-write",
+      "text": "Cow<T> — Clone on Write"
+    },
+    {
+      "depth": 4,
+      "slug": "quick-reference-which-to-use",
+      "text": "Quick Reference: Which to Use"
+    },
+    {
+      "depth": 4,
+      "slug": "composing-conversions-in-apis",
+      "text": "Composing Conversions in APIs"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-designing-a-public-crate-api--before--after",
+      "text": "Case Study: Designing a Public Crate API — Before & After"
+    },
+    {
+      "depth": 3,
+      "slug": "parse-dont-validate--tryfrom-and-validated-types",
+      "text": "Parse Don't Validate — TryFrom and Validated Types"
+    },
+    {
+      "depth": 4,
+      "slug": "the-problem-validation-without-enforcement",
+      "text": "The Problem: Validation Without Enforcement"
+    },
+    {
+      "depth": 4,
+      "slug": "the-solution-parse-into-validated-newtypes-with-tryfrom",
+      "text": "The Solution: Parse Into Validated Newtypes with TryFrom"
+    },
+    {
+      "depth": 4,
+      "slug": "real-world-example-validated-ipmi-address",
+      "text": "Real-World Example: Validated IPMI Address"
+    },
+    {
+      "depth": 4,
+      "slug": "parsing-strings-with-fromstr",
+      "text": "Parsing Strings with FromStr"
+    },
+    {
+      "depth": 4,
+      "slug": "tryfrom-chain-for-complex-validation",
+      "text": "TryFrom Chain for Complex Validation"
+    },
+    {
+      "depth": 4,
+      "slug": "summary-validate-vs-parse",
+      "text": "Summary: Validate vs Parse"
+    },
+    {
+      "depth": 3,
+      "slug": "feature-flags-and-conditional-compilation",
+      "text": "Feature Flags and Conditional Compilation"
+    },
+    {
+      "depth": 3,
+      "slug": "workspace-organization",
+      "text": "Workspace Organization"
+    },
+    {
+      "depth": 3,
+      "slug": "cargoconfigtoml-project-level-configuration",
+      "text": ".cargo/config.toml: Project-Level Configuration"
+    },
+    {
+      "depth": 3,
+      "slug": "compile-time-environment-variables-env-and-option_env",
+      "text": "Compile-Time Environment Variables: env!() and option_env!()"
+    },
+    {
+      "depth": 3,
+      "slug": "cfg_attr-conditional-attributes",
+      "text": "cfg_attr: Conditional Attributes"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-deny-and-cargo-audit-supply-chain-security",
+      "text": "cargo deny and cargo audit: Supply-Chain Security"
+    },
+    {
+      "depth": 3,
+      "slug": "doc-tests-tests-inside-documentation",
+      "text": "Doc Tests: Tests Inside Documentation"
+    },
+    {
+      "depth": 3,
+      "slug": "benchmarking-with-criterion",
+      "text": "Benchmarking with Criterion"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-crate-api-refactoring--30-min",
+      "text": "Exercise: Crate API Refactoring ★★ (~30 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch15-crate-architecture-and-api-design.md",
+  "summaryLabel": "15. Crate Architecture and API Design",
+  "title": "Crate Architecture and API Design",
+  "titleRaw": "14. Crate Architecture and API Design 🟡",
+  "totalCodeBlockCount": 69,
+  "whatYouWillLearn": [
+    "Module layout conventions and re-export strategies",
+    "The public API design checklist for polished crates",
+    "Ergonomic parameter patterns: impl Into, AsRef, Cow",
+    "\"Parse, don't validate\" with TryFrom and validated types",
+    "Feature flags, conditional compilation, and workspace organization"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 1874
+}

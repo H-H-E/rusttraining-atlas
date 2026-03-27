@@ -1,0 +1,148 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch07-executors-and-runtimes",
+  "chapterSlug": "ch07-executors-and-runtimes",
+  "codeLanguages": [
+    "mermaid",
+    "rust",
+    "text"
+  ],
+  "content": "# 7. Executors and Runtimes 🟡\n\n> **What you'll learn:**\n> - What an executor does: poll + sleep efficiently\n> - The six major runtimes: mio, io_uring, tokio, async-std, smol, embassy\n> - A decision tree for choosing the right runtime\n> - Why runtime-agnostic library design matters\n\n## What an Executor Does\n\nAn executor has two jobs:\n1. **Poll futures** when they're ready to make progress\n2. **Sleep efficiently** when no futures are ready (using OS I/O notification APIs)\n\n```mermaid\ngraph TB\n    subgraph Executor[\"Executor (e.g., tokio)\"]\n        QUEUE[\"Task Queue\"]\n        POLLER[\"I/O Poller<br/>(epoll/kqueue/io_uring)\"]\n        THREADS[\"Worker Thread Pool\"]\n    end\n\n    subgraph Tasks\n        T1[\"Task 1<br/>(HTTP request)\"]\n        T2[\"Task 2<br/>(DB query)\"]\n        T3[\"Task 3<br/>(File read)\"]\n    end\n\n    subgraph OS[\"Operating System\"]\n        NET[\"Network Stack\"]\n        DISK[\"Disk I/O\"]\n    end\n\n    T1 --> QUEUE\n    T2 --> QUEUE\n    T3 --> QUEUE\n    QUEUE --> THREADS\n    THREADS -->|\"poll()\"| T1\n    THREADS -->|\"poll()\"| T2\n    THREADS -->|\"poll()\"| T3\n    POLLER <-->|\"register/notify\"| NET\n    POLLER <-->|\"register/notify\"| DISK\n    POLLER -->|\"wake tasks\"| QUEUE\n\n    style Executor fill:#e3f2fd,color:#000\n    style OS fill:#f3e5f5,color:#000\n```\n\n### mio: The Foundation Layer\n\n[mio](https://github.com/tokio-rs/mio) (Metal I/O) is not an executor — it's the lowest-level cross-platform I/O notification library. It wraps `epoll` (Linux), `kqueue` (macOS/BSD), and IOCP (Windows).\n\n```rust\n// Conceptual mio usage (simplified):\nuse mio::{Events, Interest, Poll, Token};\nuse mio::net::TcpListener;\n\nlet mut poll = Poll::new()?;\nlet mut events = Events::with_capacity(128);\n\nlet mut server = TcpListener::bind(\"0.0.0.0:8080\")?;\npoll.registry().register(&mut server, Token(0), Interest::READABLE)?;\n\n// Event loop — blocks until something happens\nloop {\n    poll.poll(&mut events, None)?; // Sleeps until I/O event\n    for event in events.iter() {\n        match event.token() {\n            Token(0) => { /* server has a new connection */ }\n            _ => { /* other I/O ready */ }\n        }\n    }\n}\n```\n\nMost developers never touch mio directly — tokio and smol build on top of it.\n\n### io_uring: The Completion-Based Future\n\nLinux's `io_uring` (kernel 5.1+) represents a fundamental shift from the readiness-based I/O model that mio/epoll use:\n\n```text\nReadiness-based (epoll / mio / tokio):\n  1. Ask: \"Is this socket readable?\"     → epoll_wait()\n  2. Kernel: \"Yes, it's ready\"           → EPOLLIN event\n  3. App:   read(fd, buf)                → might still block briefly!\n\nCompletion-based (io_uring):\n  1. Submit: \"Read from this socket into this buffer\"  → SQE\n  2. Kernel: does the read asynchronously\n  3. App:   gets completed result with data            → CQE\n```\n\n```mermaid\ngraph LR\n    subgraph \"Readiness Model (epoll)\"\n        A1[\"App: is it ready?\"] --> K1[\"Kernel: yes\"]\n        K1 --> A2[\"App: now read()\"]\n        A2 --> K2[\"Kernel: here's data\"]\n    end\n\n    subgraph \"Completion Model (io_uring)\"\n        B1[\"App: read this for me\"] --> K3[\"Kernel: working...\"]\n        K3 --> B2[\"App: got result + data\"]\n    end\n\n    style B1 fill:#c8e6c9,color:#000\n    style B2 fill:#c8e6c9,color:#000\n```\n\n**The ownership challenge**: io_uring requires the kernel to own the buffer until the operation completes. This conflicts with Rust's standard `AsyncRead` trait which borrows the buffer. That's why `tokio-uring` has different I/O traits:\n\n```rust\n// Standard tokio (readiness-based) — borrows the buffer:\nlet n = stream.read(&mut buf).await?;  // buf is borrowed\n\n// tokio-uring (completion-based) — takes ownership of the buffer:\nlet (result, buf) = stream.read(buf).await;  // buf is moved in, returned back\nlet n = result?;\n```\n\n```rust\n// Cargo.toml: tokio-uring = \"0.5\"\n// NOTE: Linux-only, requires kernel 5.1+\n\nfn main() {\n    tokio_uring::start(async {\n        let file = tokio_uring::fs::File::open(\"data.bin\").await.unwrap();\n        let buf = vec![0u8; 4096];\n        let (result, buf) = file.read_at(buf, 0).await;\n        let bytes_read = result.unwrap();\n        println!(\"Read {} bytes: {:?}\", bytes_read, &buf[..bytes_read]);\n    });\n}\n```\n\n| Aspect | epoll (tokio) | io_uring (tokio-uring) |\n|--------|--------------|----------------------|\n| **Model** | Readiness notification | Completion notification |\n| **Syscalls** | epoll_wait + read/write | Batched SQE/CQE ring |\n| **Buffer ownership** | App retains (&mut buf) | Ownership transfer (move buf) |\n| **Platform** | Linux, macOS (kqueue), Windows (IOCP) | Linux 5.1+ only |\n| **Zero-copy** | No (userspace copy) | Yes (registered buffers) |\n| **Maturity** | Production-ready | Experimental |\n\n> **When to use io_uring**: High-throughput file I/O or networking where syscall overhead is the bottleneck (databases, storage engines, proxies serving 100k+ connections). For most applications, standard tokio with epoll is the right choice.\n\n### tokio: The Batteries-Included Runtime\n\nThe dominant async runtime in the Rust ecosystem. Used by Axum, Hyper, Tonic, and most production Rust servers.\n\n```rust\n// Cargo.toml:\n// [dependencies]\n// tokio = { version = \"1\", features = [\"full\"] }\n\n#[tokio::main]\nasync fn main() {\n    // Spawns a multi-threaded runtime with work-stealing scheduler\n    let handle = tokio::spawn(async {\n        tokio::time::sleep(std::time::Duration::from_secs(1)).await;\n        \"done\"\n    });\n\n    let result = handle.await.unwrap();\n    println!(\"{result}\");\n}\n```\n\n**tokio features**: Timer, I/O, TCP/UDP, Unix sockets, signal handling, sync primitives (Mutex, RwLock, Semaphore, channels), fs, process, tracing integration.\n\n### async-std: The Standard Library Mirror\n\nMirrors the `std` API with async versions. Less popular than tokio but simpler for beginners.\n\n```rust\n// Cargo.toml:\n// [dependencies]\n// async-std = { version = \"1\", features = [\"attributes\"] }\n\n#[async_std::main]\nasync fn main() {\n    use async_std::fs;\n    let content = fs::read_to_string(\"hello.txt\").await.unwrap();\n    println!(\"{content}\");\n}\n```\n\n### smol: The Minimalist Runtime\n\nSmall, zero-dependency async runtime. Great for libraries that want async without pulling in tokio.\n\n```rust\n// Cargo.toml:\n// [dependencies]\n// smol = \"2\"\n\nfn main() {\n    smol::block_on(async {\n        let result = smol::unblock(|| {\n            // Runs blocking code on a thread pool\n            std::fs::read_to_string(\"hello.txt\")\n        }).await.unwrap();\n        println!(\"{result}\");\n    });\n}\n```\n\n### embassy: Async for Embedded (no_std)\n\nAsync runtime for embedded systems. No heap allocation, no `std` required.\n\n```rust\n// Runs on microcontrollers (e.g., STM32, nRF52, RP2040)\n#[embassy_executor::main]\nasync fn main(spawner: embassy_executor::Spawner) {\n    // Blink an LED with async/await — no RTOS needed!\n    let mut led = Output::new(p.PA5, Level::Low, Speed::Low);\n    loop {\n        led.set_high();\n        Timer::after(Duration::from_millis(500)).await;\n        led.set_low();\n        Timer::after(Duration::from_millis(500)).await;\n    }\n}\n```\n\n### Runtime Decision Tree\n\n```mermaid\ngraph TD\n    START[\"Choosing a Runtime\"]\n\n    Q1{\"Building a<br/>network server?\"}\n    Q2{\"Need tokio ecosystem<br/>(Axum, Tonic, Hyper)?\"}\n    Q3{\"Building a library?\"}\n    Q4{\"Embedded /<br/>no_std?\"}\n    Q5{\"Want minimal<br/>dependencies?\"}\n\n    TOKIO[\"🟢 tokio<br/>Best ecosystem, most popular\"]\n    SMOL[\"🔵 smol<br/>Minimal, no ecosystem lock-in\"]\n    EMBASSY[\"🟠 embassy<br/>Embedded-first, no alloc\"]\n    ASYNC_STD[\"🟣 async-std<br/>std-like API, good for learning\"]\n    AGNOSTIC[\"🔵 runtime-agnostic<br/>Use futures crate only\"]\n\n    START --> Q1\n    Q1 -->|Yes| Q2\n    Q1 -->|No| Q3\n    Q2 -->|Yes| TOKIO\n    Q2 -->|No| Q5\n    Q3 -->|Yes| AGNOSTIC\n    Q3 -->|No| Q4\n    Q4 -->|Yes| EMBASSY\n    Q4 -->|No| Q5\n    Q5 -->|Yes| SMOL\n    Q5 -->|No| ASYNC_STD\n\n    style TOKIO fill:#c8e6c9,color:#000\n    style SMOL fill:#bbdefb,color:#000\n    style EMBASSY fill:#ffe0b2,color:#000\n    style ASYNC_STD fill:#e1bee7,color:#000\n    style AGNOSTIC fill:#bbdefb,color:#000\n```\n\n### Runtime Comparison Table\n\n| Feature | tokio | async-std | smol | embassy |\n|---------|-------|-----------|------|---------|\n| **Ecosystem** | Dominant | Small | Minimal | Embedded |\n| **Multi-threaded** | ✅ Work-stealing | ✅ | ✅ | ❌ (single-core) |\n| **no_std** | ❌ | ❌ | ❌ | ✅ |\n| **Timer** | ✅ Built-in | ✅ Built-in | Via `async-io` | ✅ HAL-based |\n| **I/O** | ✅ Own abstractions | ✅ std mirror | ✅ Via `async-io` | ✅ HAL drivers |\n| **Channels** | ✅ Rich set | ✅ | Via `async-channel` | ✅ |\n| **Learning curve** | Medium | Low | Low | High (HW) |\n| **Binary size** | Large | Medium | Small | Tiny |\n\n<details>\n<summary><strong>🏋️ Exercise: Runtime Comparison</strong> (click to expand)</summary>\n\n**Challenge**: Write the same program using three different runtimes (tokio, smol, and async-std). The program should:\n1. Fetch a URL (simulate with a sleep)\n2. Read a file (simulate with a sleep)\n3. Print both results\n\nThis exercise demonstrates that the async/await code is the same — only the runtime setup differs.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\n// ----- tokio version -----\n// Cargo.toml: tokio = { version = \"1\", features = [\"full\"] }\n#[tokio::main]\nasync fn main() {\n    let (url_result, file_result) = tokio::join!(\n        async {\n            tokio::time::sleep(std::time::Duration::from_millis(100)).await;\n            \"Response from URL\"\n        },\n        async {\n            tokio::time::sleep(std::time::Duration::from_millis(50)).await;\n            \"Contents of file\"\n        },\n    );\n    println!(\"URL: {url_result}, File: {file_result}\");\n}\n\n// ----- smol version -----\n// Cargo.toml: smol = \"2\", futures-lite = \"2\"\nfn main() {\n    smol::block_on(async {\n        let (url_result, file_result) = futures_lite::future::zip(\n            async {\n                smol::Timer::after(std::time::Duration::from_millis(100)).await;\n                \"Response from URL\"\n            },\n            async {\n                smol::Timer::after(std::time::Duration::from_millis(50)).await;\n                \"Contents of file\"\n            },\n        ).await;\n        println!(\"URL: {url_result}, File: {file_result}\");\n    });\n}\n\n// ----- async-std version -----\n// Cargo.toml: async-std = { version = \"1\", features = [\"attributes\"] }\n#[async_std::main]\nasync fn main() {\n    let (url_result, file_result) = futures::future::join(\n        async {\n            async_std::task::sleep(std::time::Duration::from_millis(100)).await;\n            \"Response from URL\"\n        },\n        async {\n            async_std::task::sleep(std::time::Duration::from_millis(50)).await;\n            \"Contents of file\"\n        },\n    ).await;\n    println!(\"URL: {url_result}, File: {file_result}\");\n}\n```\n\n**Key takeaway**: The async business logic is identical across runtimes. Only the entry point and timer/IO APIs differ. This is why writing runtime-agnostic libraries (using only `std::future::Future`) is valuable.\n\n</details>\n</details>\n\n> **Key Takeaways — Executors and Runtimes**\n> - An executor's job: poll futures when woken, sleep efficiently using OS I/O APIs\n> - **tokio** is the default for servers; **smol** for minimal footprint; **embassy** for embedded\n> - Your business logic should depend on `std::future::Future`, not a specific runtime\n> - io_uring (Linux 5.1+) is the future of high-perf I/O but the ecosystem is still maturing\n\n> **See also:** [Ch 8 — Tokio Deep Dive](ch08-tokio-deep-dive.md) for tokio specifics, [Ch 9 — When Tokio Isn't the Right Fit](ch09-when-tokio-isnt-the-right-fit.md) for alternatives\n\n***\n\n\n",
+  "contentPlain": "7. Executors and Runtimes 🟡 What you'll learn: - What an executor does: poll + sleep efficiently - The six major runtimes: mio, iouring, tokio, async-std, smol, embassy - A decision tree for choosing the right runtime - Why runtime-agnostic library design matters What an Executor Does An executor has two jobs: 1. Poll futures when they're ready to make progress 2. Sleep efficiently when no futures are ready (using OS I/O notification APIs) mio: The Foundation Layer mio (Metal I/O) is not an executor — it's the lowest-level cross-platform I/O notification library. It wraps epoll (Linux), kqueue (macOS/BSD), and IOCP (Windows). Most developers never touch mio directly — tokio and smol build on top of it. iouring: The Completion-Based Future Linux's iouring (kernel 5.1+) represents a fundamental shift from the readiness-based I/O model that mio/epoll use: The ownership challenge: iouring requires the kernel to own the buffer until the operation completes. This conflicts with Rust's standard AsyncRead trait which borrows the buffer. That's why tokio-uring has different I/O traits: | Aspect | epoll (tokio) | iouring (tokio-uring) | |--------|--------------|----------------------| | Model | Readiness notification | Completion notification | | Syscalls | epollwait + read/write | Batched SQE/CQE ring | | Buffer ownership | App retains (&mut buf) | Ownership transfer (move buf) | | Platform | Linux, macOS (kqueue), Windows (IOCP) | Linux 5.1+ only | | Zero-copy | No (userspace copy) | Yes (registered buffers) | | Maturity | Production-ready | Experimental | When to use iouring: High-throughput file I/O or networking where syscall overhead is the bottleneck (databases, storage engines, proxies serving 100k+ connections). For most applications, standard tokio with epoll is the right choice. tokio: The Batteries-Included Runtime The dominant async runtime in the Rust ecosystem. Used by Axum, Hyper, Tonic, and most production Rust servers. tokio features: Timer, I/O, TCP/UDP, Unix sockets, signal handling, sync primitives (Mutex, RwLock, Semaphore, channels), fs, process, tracing integration. async-std: The Standard Library Mirror Mirrors the std API with async versions. Less popular than tokio but simpler for beginners. smol: The Minimalist Runtime Small, zero-dependency async runtime. Great for libraries that want async without pulling in tokio. embassy: Async for Embedded (nostd) Async runtime for embedded systems. No heap allocation, no std required. Runtime Decision Tree Runtime Comparison Table | Feature | tokio | async-std | smol | embassy | |---------|-------|-----------|------|---------| | Ecosystem | Dominant | Small | Minimal | Embedded | | Multi-threaded | ✅ Work-stealing | ✅ | ✅ | ❌ (single-core) | | nostd | ❌ | ❌ | ❌ | ✅ | | Timer | ✅ Built-in | ✅ Built-in | Via async-io | ✅ HAL-based | | I/O | ✅ Own abstractions | ✅ std mirror | ✅ Via async-io | ✅ HAL drivers | | Channels | ✅ Rich set | ✅ | Via async-channel | ✅ | | Learning curve | Medium | Low | Low | High (HW) | | Binary size | Large | Medium | Small | Tiny | 🏋️ Exercise: Runtime Comparison (click to expand) Challenge: Write the same program using three different runtimes (tokio, smol, and async-std). The program should: 1. Fetch a URL (simulate with a sleep) 2. Read a file (simulate with a sleep) 3. Print both results This exercise demonstrates that the async/await code is the same — only the runtime setup differs. 🔑 Solution Key takeaway: The async business logic is identical across runtimes. Only the entry point and timer/IO APIs differ. This is why writing runtime-agnostic libraries (using only std::future::Future) is valuable. Key Takeaways — Executors and Runtimes - An executor's job: poll futures when woken, sleep efficiently using OS I/O APIs - tokio is the default for servers; smol for minimal footprint; embassy for embedded - Your business logic should depend on std::future::Future, not a specific runtime - iouring (Linux 5.1+) is the future of high-perf I/O but the ecosystem is still maturing See also: Ch 8 — Tokio Deep Dive for tokio specifics, Ch 9 — When Tokio Isn't the Right Fit for alternatives",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "An executor has two jobs:",
+  "exerciseCount": 1,
+  "externalLinks": [
+    "https://github.com/tokio-rs/mio"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "7-executors-and-runtimes-",
+      "text": "7. Executors and Runtimes 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "what-an-executor-does",
+      "text": "What an Executor Does"
+    },
+    {
+      "depth": 3,
+      "slug": "mio-the-foundation-layer",
+      "text": "mio: The Foundation Layer"
+    },
+    {
+      "depth": 3,
+      "slug": "io_uring-the-completion-based-future",
+      "text": "io_uring: The Completion-Based Future"
+    },
+    {
+      "depth": 3,
+      "slug": "tokio-the-batteries-included-runtime",
+      "text": "tokio: The Batteries-Included Runtime"
+    },
+    {
+      "depth": 3,
+      "slug": "async-std-the-standard-library-mirror",
+      "text": "async-std: The Standard Library Mirror"
+    },
+    {
+      "depth": 3,
+      "slug": "smol-the-minimalist-runtime",
+      "text": "smol: The Minimalist Runtime"
+    },
+    {
+      "depth": 3,
+      "slug": "embassy-async-for-embedded-no_std",
+      "text": "embassy: Async for Embedded (no_std)"
+    },
+    {
+      "depth": 3,
+      "slug": "runtime-decision-tree",
+      "text": "Runtime Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "runtime-comparison-table",
+      "text": "Runtime Comparison Table"
+    }
+  ],
+  "localLinks": [
+    "/books/async-book/ch08-tokio-deep-dive",
+    "/books/async-book/ch09-when-tokio-isnt-the-right-fit"
+  ],
+  "mermaidCount": 3,
+  "order": 8,
+  "partTitle": "Part II: The Ecosystem",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 8,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "what-an-executor-does",
+      "text": "What an Executor Does"
+    },
+    {
+      "depth": 3,
+      "slug": "mio-the-foundation-layer",
+      "text": "mio: The Foundation Layer"
+    },
+    {
+      "depth": 3,
+      "slug": "io_uring-the-completion-based-future",
+      "text": "io_uring: The Completion-Based Future"
+    },
+    {
+      "depth": 3,
+      "slug": "tokio-the-batteries-included-runtime",
+      "text": "tokio: The Batteries-Included Runtime"
+    },
+    {
+      "depth": 3,
+      "slug": "async-std-the-standard-library-mirror",
+      "text": "async-std: The Standard Library Mirror"
+    },
+    {
+      "depth": 3,
+      "slug": "smol-the-minimalist-runtime",
+      "text": "smol: The Minimalist Runtime"
+    },
+    {
+      "depth": 3,
+      "slug": "embassy-async-for-embedded-no_std",
+      "text": "embassy: Async for Embedded (no_std)"
+    },
+    {
+      "depth": 3,
+      "slug": "runtime-decision-tree",
+      "text": "Runtime Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "runtime-comparison-table",
+      "text": "Runtime Comparison Table"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "async-book/src/ch07-executors-and-runtimes.md",
+  "summaryLabel": "7. Executors and Runtimes",
+  "title": "Executors and Runtimes",
+  "titleRaw": "7. Executors and Runtimes 🟡",
+  "totalCodeBlockCount": 24,
+  "whatYouWillLearn": [
+    "What an executor does: poll + sleep efficiently",
+    "The six major runtimes: mio, io_uring, tokio, async-std, smol, embassy",
+    "A decision tree for choosing the right runtime",
+    "Why runtime-agnostic library design matters"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 673
+}

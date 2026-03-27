@@ -1,0 +1,129 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch13-production-patterns",
+  "chapterSlug": "ch13-production-patterns",
+  "codeLanguages": [
+    "rust",
+    "mermaid"
+  ],
+  "content": "# 13. Production Patterns 🔴\n\n> **What you'll learn:**\n> - Graceful shutdown with `watch` channels and `select!`\n> - Backpressure: bounded channels prevent OOM\n> - Structured concurrency: `JoinSet` and `TaskTracker`\n> - Timeouts, retries, and exponential backoff\n> - Error handling: `thiserror` vs `anyhow`, the double-`?` pattern\n> - Tower: the middleware pattern used by axum, tonic, and hyper\n\n## Graceful Shutdown\n\nProduction servers must shut down cleanly — finish in-flight requests, flush buffers, close connections:\n\n```rust\nuse tokio::signal;\nuse tokio::sync::watch;\n\nasync fn main_server() {\n    // Create a shutdown signal channel\n    let (shutdown_tx, shutdown_rx) = watch::channel(false);\n\n    // Spawn the server\n    let server_handle = tokio::spawn(run_server(shutdown_rx.clone()));\n\n    // Wait for Ctrl+C\n    signal::ctrl_c().await.expect(\"Failed to listen for Ctrl+C\");\n    println!(\"Shutdown signal received, finishing in-flight requests...\");\n\n    // Notify all tasks to shut down\n    // NOTE: .unwrap() is used for brevity. Production code should handle\n    // the case where all receivers have been dropped.\n    shutdown_tx.send(true).unwrap();\n\n    // Wait for server to finish (with timeout)\n    match tokio::time::timeout(\n        std::time::Duration::from_secs(30),\n        server_handle,\n    ).await {\n        Ok(Ok(())) => println!(\"Server shut down gracefully\"),\n        Ok(Err(e)) => eprintln!(\"Server error: {e}\"),\n        Err(_) => eprintln!(\"Server shutdown timed out — forcing exit\"),\n    }\n}\n\nasync fn run_server(mut shutdown: watch::Receiver<bool>) {\n    loop {\n        tokio::select! {\n            // Accept new connections\n            conn = accept_connection() => {\n                let shutdown = shutdown.clone();\n                tokio::spawn(handle_connection(conn, shutdown));\n            }\n            // Shutdown signal\n            _ = shutdown.changed() => {\n                if *shutdown.borrow() {\n                    println!(\"Stopping accepting new connections\");\n                    break;\n                }\n            }\n        }\n    }\n    // In-flight connections will finish on their own\n    // because they have their own shutdown_rx clone\n}\n\nasync fn handle_connection(conn: Connection, mut shutdown: watch::Receiver<bool>) {\n    loop {\n        tokio::select! {\n            request = conn.next_request() => {\n                // Process the request fully — don't abandon mid-request\n                process_request(request).await;\n            }\n            _ = shutdown.changed() => {\n                if *shutdown.borrow() {\n                    // Finish current request, then exit\n                    break;\n                }\n            }\n        }\n    }\n}\n```\n\n```mermaid\nsequenceDiagram\n    participant OS as OS Signal\n    participant Main as Main Task\n    participant WCH as watch Channel\n    participant W1 as Worker 1\n    participant W2 as Worker 2\n\n    OS->>Main: SIGINT (Ctrl+C)\n    Main->>WCH: send(true)\n    WCH-->>W1: changed()\n    WCH-->>W2: changed()\n\n    Note over W1: Finish current request\n    Note over W2: Finish current request\n\n    W1-->>Main: Task complete\n    W2-->>Main: Task complete\n    Main->>Main: All workers done → exit\n```\n\n### Backpressure with Bounded Channels\n\nUnbounded channels can lead to OOM if the producer is faster than the consumer. Always use bounded channels in production:\n\n```rust\nuse tokio::sync::mpsc;\n\nasync fn backpressure_example() {\n    // Bounded channel: max 100 items buffered\n    let (tx, mut rx) = mpsc::channel::<WorkItem>(100);\n\n    // Producer: slows down naturally when buffer is full\n    let producer = tokio::spawn(async move {\n        for i in 0..1_000_000 {\n            // send() is async — waits if buffer is full\n            // This creates natural backpressure!\n            tx.send(WorkItem { id: i }).await.unwrap();\n        }\n    });\n\n    // Consumer: processes items at its own pace\n    let consumer = tokio::spawn(async move {\n        while let Some(item) = rx.recv().await {\n            process(item).await; // Slow processing is OK — producer waits\n        }\n    });\n\n    let _ = tokio::join!(producer, consumer);\n}\n\n// Compare with unbounded — DANGEROUS:\n// let (tx, rx) = mpsc::unbounded_channel(); // No backpressure!\n// Producer can fill memory indefinitely\n```\n\n### Structured Concurrency: JoinSet and TaskTracker\n\n`JoinSet` groups related tasks and ensures they all complete:\n\n```rust\nuse tokio::task::JoinSet;\nuse tokio::time::{sleep, Duration};\n\nasync fn structured_concurrency() {\n    let mut set = JoinSet::new();\n\n    // Spawn a batch of tasks\n    for url in get_urls() {\n        set.spawn(async move {\n            fetch_and_process(url).await\n        });\n    }\n\n    // Collect all results (order not guaranteed)\n    let mut results = Vec::new();\n    while let Some(result) = set.join_next().await {\n        match result {\n            Ok(Ok(data)) => results.push(data),\n            Ok(Err(e)) => eprintln!(\"Task error: {e}\"),\n            Err(e) => eprintln!(\"Task panicked: {e}\"),\n        }\n    }\n\n    // ALL tasks are done here — no dangling background work\n    println!(\"Processed {} items\", results.len());\n}\n\n// TaskTracker (tokio-util 0.7.9+) — wait for all spawned tasks\nuse tokio_util::task::TaskTracker;\n\nasync fn with_tracker() {\n    let tracker = TaskTracker::new();\n\n    for i in 0..10 {\n        tracker.spawn(async move {\n            sleep(Duration::from_millis(100 * i)).await;\n            println!(\"Task {i} done\");\n        });\n    }\n\n    tracker.close(); // No more tasks will be added\n    tracker.wait().await; // Wait for ALL tracked tasks\n    println!(\"All tasks finished\");\n}\n```\n\n### Timeouts and Retries\n\n```rust\nuse tokio::time::{timeout, sleep, Duration};\n\n// Simple timeout\nasync fn with_timeout() -> Result<Response, Error> {\n    match timeout(Duration::from_secs(5), fetch_data()).await {\n        Ok(Ok(response)) => Ok(response),\n        Ok(Err(e)) => Err(Error::Fetch(e)),\n        Err(_) => Err(Error::Timeout),\n    }\n}\n\n// Exponential backoff retry\nasync fn retry_with_backoff<F, Fut, T, E>(\n    max_attempts: u32,\n    base_delay_ms: u64,\n    operation: F,\n) -> Result<T, E>\nwhere\n    F: Fn() -> Fut,\n    Fut: std::future::Future<Output = Result<T, E>>,\n    E: std::fmt::Display,\n{\n    let mut delay = Duration::from_millis(base_delay_ms);\n\n    for attempt in 1..=max_attempts {\n        match operation().await {\n            Ok(result) => return Ok(result),\n            Err(e) => {\n                if attempt == max_attempts {\n                    eprintln!(\"Final attempt {attempt} failed: {e}\");\n                    return Err(e);\n                }\n                eprintln!(\"Attempt {attempt} failed: {e}, retrying in {delay:?}\");\n                sleep(delay).await;\n                delay *= 2; // Exponential backoff\n            }\n        }\n    }\n    unreachable!()\n}\n\n// Usage:\n// let result = retry_with_backoff(3, 100, || async {\n//     reqwest::get(\"https://api.example.com/data\").await\n// }).await?;\n```\n\n> **Production tip — add jitter**: The function above uses pure exponential backoff, but in\n> production many clients failing simultaneously will all retry at the same intervals (thundering\n> herd). Add random *jitter* — e.g., `sleep(delay + rand_jitter)` where `rand_jitter` is\n> `0..delay/4` — so retries spread out over time.\n\n### Error Handling in Async Code\n\nAsync introduces unique error propagation challenges — spawned tasks create error boundaries, timeout errors wrap inner errors, and `?` interacts differently when futures cross task boundaries.\n\n**`thiserror` vs `anyhow`** — choosing the right tool:\n\n```rust\n// thiserror: Define typed errors for libraries and public APIs\n// Every variant is explicit — callers can match on specific errors\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\nenum DiagError {\n    #[error(\"IPMI command failed: {0}\")]\n    Ipmi(#[from] IpmiError),\n\n    #[error(\"Sensor {sensor} out of range: {value}°C (max {max}°C)\")]\n    OverTemp { sensor: String, value: f64, max: f64 },\n\n    #[error(\"Operation timed out after {0:?}\")]\n    Timeout(std::time::Duration),\n\n    #[error(\"Task panicked: {0}\")]\n    TaskPanic(#[from] tokio::task::JoinError),\n}\n\n// anyhow: Quick error handling for applications and prototypes\n// Wraps any error — no need to define types for every case\nuse anyhow::{Context, Result};\n\nasync fn run_diagnostics() -> Result<()> {\n    let config = load_config()\n        .await\n        .context(\"Failed to load diagnostic config\")?;  // Adds context\n\n    let result = run_gpu_test(&config)\n        .await\n        .context(\"GPU diagnostic failed\")?;              // Chains context\n\n    Ok(())\n}\n// anyhow prints: \"GPU diagnostic failed: IPMI command failed: timeout\"\n```\n\n| Crate | Use When | Error Type | Matching |\n|-------|----------|-----------|----------|\n| `thiserror` | Library code, public APIs | `enum MyError { ... }` | `match err { MyError::Timeout => ... }` |\n| `anyhow` | Applications, CLI tools, scripts | `anyhow::Error` (type-erased) | `err.downcast_ref::<MyError>()` |\n| Both together | Library exposes `thiserror`, app wraps with `anyhow` | Best of both | Library errors are typed, app doesn't care |\n\n**The double-`?` pattern** with `tokio::spawn`:\n\n```rust\nuse thiserror::Error;\nuse tokio::task::JoinError;\n\n#[derive(Error, Debug)]\nenum AppError {\n    #[error(\"HTTP error: {0}\")]\n    Http(#[from] reqwest::Error),\n\n    #[error(\"Task panicked: {0}\")]\n    TaskPanic(#[from] JoinError),\n}\n\nasync fn spawn_with_errors() -> Result<String, AppError> {\n    let handle = tokio::spawn(async {\n        let resp = reqwest::get(\"https://example.com\").await?;\n        Ok::<_, reqwest::Error>(resp.text().await?)\n    });\n\n    // Double ?: First ? unwraps JoinError (task panic), second ? unwraps inner Result\n    let result = handle.await??;\n    Ok(result)\n}\n```\n\n**The error boundary problem** — `tokio::spawn` erases context:\n\n```rust\n// ❌ Error context is lost across spawn boundaries:\nasync fn bad_error_handling() -> Result<()> {\n    let handle = tokio::spawn(async {\n        some_fallible_work().await  // Returns Result<T, SomeError>\n    });\n\n    // handle.await returns Result<Result<T, SomeError>, JoinError>\n    // The inner error has no context about what task failed\n    let result = handle.await??;\n    Ok(())\n}\n\n// ✅ Add context at the spawn boundary:\nasync fn good_error_handling() -> Result<()> {\n    let handle = tokio::spawn(async {\n        some_fallible_work()\n            .await\n            .context(\"worker task failed\")  // Context before crossing boundary\n    });\n\n    let result = handle.await\n        .context(\"worker task panicked\")??;  // Context for JoinError too\n    Ok(())\n}\n```\n\n**Timeout errors** — wrapping vs replacing:\n\n```rust\nuse tokio::time::{timeout, Duration};\n\nasync fn with_timeout_context() -> Result<String, DiagError> {\n    let dur = Duration::from_secs(30);\n    match timeout(dur, fetch_sensor_data()).await {\n        Ok(Ok(data)) => Ok(data),\n        Ok(Err(e)) => Err(e),                      // Inner error preserved\n        Err(_) => Err(DiagError::Timeout(dur)),     // Timeout → typed error\n    }\n}\n```\n\n### Tower: The Middleware Pattern\n\nThe [Tower](https://docs.rs/tower) crate defines a composable `Service` trait — the backbone of async middleware in Rust (used by `axum`, `tonic`, `hyper`):\n\n```rust\n// Tower's core trait (simplified):\npub trait Service<Request> {\n    type Response;\n    type Error;\n    type Future: Future<Output = Result<Self::Response, Self::Error>>;\n\n    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;\n    fn call(&mut self, req: Request) -> Self::Future;\n}\n```\n\nMiddleware wraps a `Service` to add cross-cutting behavior — logging, timeouts, rate-limiting — without modifying inner logic:\n\n```rust\nuse tower::{ServiceBuilder, timeout::TimeoutLayer, limit::RateLimitLayer};\nuse std::time::Duration;\n\nlet service = ServiceBuilder::new()\n    .layer(TimeoutLayer::new(Duration::from_secs(10)))       // Outermost: timeout\n    .layer(RateLimitLayer::new(100, Duration::from_secs(1))) // Then: rate limit\n    .service(my_handler);                                     // Innermost: your code\n```\n\n**Why this matters**: If you've used ASP.NET middleware or Express.js middleware, Tower is the Rust equivalent. It's how production Rust services add cross-cutting concerns without code duplication.\n\n### Exercise: Graceful Shutdown with Worker Pool\n\n<details>\n<summary>🏋️ Exercise (click to expand)</summary>\n\n**Challenge**: Build a task processor with a channel-based work queue, N worker tasks, and graceful shutdown on Ctrl+C. Workers should finish in-flight work before exiting.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse tokio::sync::{mpsc, watch};\nuse tokio::time::{sleep, Duration};\n\nstruct WorkItem { id: u64, payload: String }\n\n#[tokio::main]\nasync fn main() {\n    let (work_tx, work_rx) = mpsc::channel::<WorkItem>(100);\n    let (shutdown_tx, shutdown_rx) = watch::channel(false);\n    let work_rx = std::sync::Arc::new(tokio::sync::Mutex::new(work_rx));\n\n    let mut handles = Vec::new();\n    for id in 0..4 {\n        let rx = work_rx.clone();\n        let mut shutdown = shutdown_rx.clone();\n        handles.push(tokio::spawn(async move {\n            loop {\n                let item = {\n                    let mut rx = rx.lock().await;\n                    tokio::select! {\n                        item = rx.recv() => item,\n                        _ = shutdown.changed() => {\n                            if *shutdown.borrow() { None } else { continue }\n                        }\n                    }\n                };\n                match item {\n                    Some(work) => {\n                        println!(\"Worker {id}: processing {}\", work.id);\n                        sleep(Duration::from_millis(200)).await;\n                    }\n                    None => break,\n                }\n            }\n        }));\n    }\n\n    // Submit work\n    for i in 0..20 {\n        let _ = work_tx.send(WorkItem { id: i, payload: format!(\"task-{i}\") }).await;\n        sleep(Duration::from_millis(50)).await;\n    }\n\n    // On Ctrl+C: signal shutdown, wait for workers\n    // NOTE: .unwrap() is used for brevity — handle errors in production.\n    tokio::signal::ctrl_c().await.unwrap();\n    shutdown_tx.send(true).unwrap();\n    for h in handles { let _ = h.await; }\n    println!(\"Shut down cleanly.\");\n}\n```\n\n</details>\n</details>\n\n> **Key Takeaways — Production Patterns**\n> - Use a `watch` channel + `select!` for coordinated graceful shutdown\n> - Bounded channels (`mpsc::channel(N)`) provide **backpressure** — senders block when the buffer is full\n> - `JoinSet` and `TaskTracker` provide **structured concurrency**: track, abort, and await task groups\n> - Always add timeouts to network operations — `tokio::time::timeout(dur, fut)`\n> - Tower's `Service` trait is the standard middleware pattern for production Rust services\n\n> **See also:** [Ch 8 — Tokio Deep Dive](ch08-tokio-deep-dive.md) for channels and sync primitives, [Ch 12 — Common Pitfalls](ch12-common-pitfalls.md) for cancellation hazards during shutdown\n\n***\n\n\n",
+  "contentPlain": "13. Production Patterns 🔴 What you'll learn: - Graceful shutdown with watch channels and select! - Backpressure: bounded channels prevent OOM - Structured concurrency: JoinSet and TaskTracker - Timeouts, retries, and exponential backoff - Error handling: thiserror vs anyhow, the double-? pattern - Tower: the middleware pattern used by axum, tonic, and hyper Graceful Shutdown Production servers must shut down cleanly — finish in-flight requests, flush buffers, close connections: Backpressure with Bounded Channels Unbounded channels can lead to OOM if the producer is faster than the consumer. Always use bounded channels in production: Structured Concurrency: JoinSet and TaskTracker JoinSet groups related tasks and ensures they all complete: Timeouts and Retries Production tip — add jitter: The function above uses pure exponential backoff, but in production many clients failing simultaneously will all retry at the same intervals (thundering herd). Add random jitter — e.g., sleep(delay + randjitter) where randjitter is 0..delay/4 — so retries spread out over time. Error Handling in Async Code Async introduces unique error propagation challenges — spawned tasks create error boundaries, timeout errors wrap inner errors, and ? interacts differently when futures cross task boundaries. thiserror vs anyhow — choosing the right tool: | Crate | Use When | Error Type | Matching | |-------|----------|-----------|----------| | thiserror | Library code, public APIs | enum MyError { ... } | match err { MyError::Timeout => ... } | | anyhow | Applications, CLI tools, scripts | anyhow::Error (type-erased) | err.downcastref:: () | | Both together | Library exposes thiserror, app wraps with anyhow | Best of both | Library errors are typed, app doesn't care | The double-? pattern with tokio::spawn: The error boundary problem — tokio::spawn erases context: Timeout errors — wrapping vs replacing: Tower: The Middleware Pattern The Tower crate defines a composable Service trait — the backbone of async middleware in Rust (used by axum, tonic, hyper): Middleware wraps a Service to add cross-cutting behavior — logging, timeouts, rate-limiting — without modifying inner logic: Why this matters: If you've used ASP.NET middleware or Express.js middleware, Tower is the Rust equivalent. It's how production Rust services add cross-cutting concerns without code duplication. Exercise: Graceful Shutdown with Worker Pool 🏋️ Exercise (click to expand) Challenge: Build a task processor with a channel-based work queue, N worker tasks, and graceful shutdown on Ctrl+C. Workers should finish in-flight work before exiting. 🔑 Solution Key Takeaways — Production Patterns - Use a watch channel + select! for coordinated graceful shutdown - Bounded channels (mpsc::channel(N)) provide backpressure — senders block when the buffer is full - JoinSet and TaskTracker provide structured concurrency: track, abort, and await task groups - Always add timeouts to network operations — tokio::time::timeout(dur, fut) - Tower's Service trait is the standard middleware pattern for production Rust services See also: Ch 8 — Tokio Deep Dive for channels and sync primitives, Ch 12 — Common Pitfalls for cancellation hazards during shutdown",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "advanced",
+  "excerpt": "Production servers must shut down cleanly — finish in-flight requests, flush buffers, close connections:",
+  "exerciseCount": 2,
+  "externalLinks": [
+    "https://docs.rs/tower"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "13-production-patterns-",
+      "text": "13. Production Patterns 🔴"
+    },
+    {
+      "depth": 2,
+      "slug": "graceful-shutdown",
+      "text": "Graceful Shutdown"
+    },
+    {
+      "depth": 3,
+      "slug": "backpressure-with-bounded-channels",
+      "text": "Backpressure with Bounded Channels"
+    },
+    {
+      "depth": 3,
+      "slug": "structured-concurrency-joinset-and-tasktracker",
+      "text": "Structured Concurrency: JoinSet and TaskTracker"
+    },
+    {
+      "depth": 3,
+      "slug": "timeouts-and-retries",
+      "text": "Timeouts and Retries"
+    },
+    {
+      "depth": 3,
+      "slug": "error-handling-in-async-code",
+      "text": "Error Handling in Async Code"
+    },
+    {
+      "depth": 3,
+      "slug": "tower-the-middleware-pattern",
+      "text": "Tower: The Middleware Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-graceful-shutdown-with-worker-pool",
+      "text": "Exercise: Graceful Shutdown with Worker Pool"
+    }
+  ],
+  "localLinks": [
+    "/books/async-book/ch08-tokio-deep-dive",
+    "/books/async-book/ch12-common-pitfalls"
+  ],
+  "mermaidCount": 1,
+  "order": 14,
+  "partTitle": "Part III: Production Async",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 11,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "graceful-shutdown",
+      "text": "Graceful Shutdown"
+    },
+    {
+      "depth": 3,
+      "slug": "backpressure-with-bounded-channels",
+      "text": "Backpressure with Bounded Channels"
+    },
+    {
+      "depth": 3,
+      "slug": "structured-concurrency-joinset-and-tasktracker",
+      "text": "Structured Concurrency: JoinSet and TaskTracker"
+    },
+    {
+      "depth": 3,
+      "slug": "timeouts-and-retries",
+      "text": "Timeouts and Retries"
+    },
+    {
+      "depth": 3,
+      "slug": "error-handling-in-async-code",
+      "text": "Error Handling in Async Code"
+    },
+    {
+      "depth": 3,
+      "slug": "tower-the-middleware-pattern",
+      "text": "Tower: The Middleware Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-graceful-shutdown-with-worker-pool",
+      "text": "Exercise: Graceful Shutdown with Worker Pool"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "async-book/src/ch13-production-patterns.md",
+  "summaryLabel": "13. Production Patterns",
+  "title": "Production Patterns",
+  "titleRaw": "13. Production Patterns 🔴",
+  "totalCodeBlockCount": 24,
+  "whatYouWillLearn": [
+    "Graceful shutdown with watch channels and select!",
+    "Backpressure: bounded channels prevent OOM",
+    "Structured concurrency: JoinSet and TaskTracker",
+    "Timeouts, retries, and exponential backoff",
+    "Error handling: thiserror vs anyhow, the double-? pattern",
+    "Tower: the middleware pattern used by axum, tonic, and hyper"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 483
+}

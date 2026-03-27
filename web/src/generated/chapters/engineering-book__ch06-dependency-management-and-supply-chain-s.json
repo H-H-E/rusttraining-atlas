@@ -1,0 +1,530 @@
+{
+  "bookSlug": "engineering-book",
+  "bookTitle": "Rust Engineering Practices — Beyond cargo build",
+  "chapterId": "engineering-book:ch06-dependency-management-and-supply-chain-s",
+  "chapterSlug": "ch06-dependency-management-and-supply-chain-s",
+  "codeLanguages": [
+    "bash",
+    "yaml",
+    "toml",
+    "text",
+    "mermaid"
+  ],
+  "content": "# Dependency Management and Supply Chain Security 🟢\n\n> **What you'll learn:**\n> - Scanning for known vulnerabilities with `cargo-audit`\n> - Enforcing license, advisory, and source policies with `cargo-deny`\n> - Supply chain trust verification with Mozilla's `cargo-vet`\n> - Tracking outdated dependencies and detecting breaking API changes\n> - Visualizing and deduplicating your dependency tree\n>\n> **Cross-references:** [Release Profiles](ch07-release-profiles-and-binary-size.md) — `cargo-udeps` trims unused dependencies found here · [CI/CD Pipeline](ch11-putting-it-all-together-a-production-cic.md) — audit and deny jobs in the pipeline · [Build Scripts](ch01-build-scripts-buildrs-in-depth.md) — `build-dependencies` are part of your supply chain too\n\nA Rust binary doesn't just contain your code — it contains every transitive\ndependency in your `Cargo.lock`. A vulnerability, license violation, or\nmalicious crate anywhere in that tree becomes *your* problem. This chapter\ncovers the tools that make dependency management auditable and automated.\n\n### cargo-audit — Known Vulnerability Scanning\n\n[`cargo-audit`](https://github.com/rustsec/rustsec/tree/main/cargo-audit)\nchecks your `Cargo.lock` against the [RustSec Advisory Database](https://rustsec.org/),\nwhich tracks known vulnerabilities in published crates.\n\n```bash\n# Install\ncargo install cargo-audit\n\n# Scan for known vulnerabilities\ncargo audit\n\n# Output:\n# Crate:     chrono\n# Version:   0.4.19\n# Title:     Potential segfault in localtime_r invocations\n# Date:      2020-11-10\n# ID:        RUSTSEC-2020-0159\n# URL:       https://rustsec.org/advisories/RUSTSEC-2020-0159\n# Solution:  Upgrade to >= 0.4.20\n\n# Check and fail CI if vulnerabilities exist\ncargo audit --deny warnings\n\n# Generate JSON output for automated processing\ncargo audit --json\n\n# Fix vulnerabilities by updating Cargo.lock\ncargo audit fix\n```\n\n**CI integration:**\n\n```yaml\n# .github/workflows/audit.yml\nname: Security Audit\non:\n  schedule:\n    - cron: '0 0 * * *'  # Daily check — advisories appear continuously\n  push:\n    paths: ['Cargo.lock']\n\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: rustsec/audit-check@v2\n        with:\n          token: ${{ secrets.GITHUB_TOKEN }}\n```\n\n### cargo-deny — Comprehensive Policy Enforcement\n\n[`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) goes far beyond\nvulnerability scanning. It enforces policies across four dimensions:\n\n1. **Advisories** — known vulnerabilities (like cargo-audit)\n2. **Licenses** — allowed/denied license list\n3. **Bans** — forbidden crates or duplicate versions\n4. **Sources** — allowed registries and git sources\n\n```bash\n# Install\ncargo install cargo-deny\n\n# Initialize configuration\ncargo deny init\n# Creates deny.toml with documented defaults\n\n# Run all checks\ncargo deny check\n\n# Run specific checks\ncargo deny check advisories\ncargo deny check licenses\ncargo deny check bans\ncargo deny check sources\n```\n\n**Example `deny.toml`:**\n\n```toml\n# deny.toml\n\n[advisories]\nvulnerability = \"deny\"        # Fail on known vulnerabilities\nunmaintained = \"warn\"         # Warn on unmaintained crates\nyanked = \"deny\"               # Fail on yanked crates\nnotice = \"warn\"               # Warn on informational advisories\n\n[licenses]\nunlicensed = \"deny\"           # All crates must have a license\nallow = [\n    \"MIT\",\n    \"Apache-2.0\",\n    \"BSD-2-Clause\",\n    \"BSD-3-Clause\",\n    \"ISC\",\n    \"Unicode-DFS-2016\",\n]\ncopyleft = \"deny\"             # No GPL/LGPL/AGPL in this project\ndefault = \"deny\"              # Deny anything not explicitly allowed\n\n[bans]\nmultiple-versions = \"warn\"    # Warn if same crate appears at 2 versions\nwildcards = \"deny\"            # No path = \"*\" in dependencies\nhighlight = \"all\"             # Show all duplicates, not just first\n\n# Ban specific problematic crates\ndeny = [\n    # openssl-sys pulls in C OpenSSL — prefer rustls\n    { name = \"openssl-sys\", wrappers = [\"native-tls\"] },\n]\n\n# Allow specific duplicate versions (when unavoidable)\n[[bans.skip]]\nname = \"syn\"\nversion = \"1.0\"               # syn 1.x and 2.x often coexist\n\n[sources]\nunknown-registry = \"deny\"     # Only allow crates.io\nunknown-git = \"deny\"          # No random git dependencies\nallow-registry = [\"https://github.com/rust-lang/crates.io-index\"]\n```\n\n**License enforcement** is particularly valuable for commercial projects:\n\n```bash\n# Check which licenses are in your dependency tree\ncargo deny list\n\n# Output:\n# MIT          — 127 crates\n# Apache-2.0   — 89 crates\n# BSD-3-Clause — 12 crates\n# MPL-2.0      — 3 crates   ← might need legal review\n# Unicode-DFS  — 1 crate\n```\n\n### cargo-vet — Supply Chain Trust Verification\n\n[`cargo-vet`](https://github.com/mozilla/cargo-vet) (from Mozilla) addresses a\ndifferent question: not \"does this crate have known bugs?\" but \"has a trusted\nhuman actually reviewed this code?\"\n\n```bash\n# Install\ncargo install cargo-vet\n\n# Initialize (creates supply-chain/ directory)\ncargo vet init\n\n# Check which crates need review\ncargo vet\n\n# After reviewing a crate, certify it:\ncargo vet certify serde 1.0.203\n# Records that you've audited serde 1.0.203 for your criteria\n\n# Import audits from trusted organizations\ncargo vet import mozilla\ncargo vet import google\ncargo vet import bytecode-alliance\n```\n\n**How it works:**\n\n```text\nsupply-chain/\n├── audits.toml       ← Your team's audit certifications\n├── config.toml       ← Trust configuration and criteria\n└── imports.lock      ← Pinned imports from other organizations\n```\n\n`cargo-vet` is most valuable for organizations with strict supply-chain\nrequirements (government, finance, infrastructure). For most teams,\n`cargo-deny` provides sufficient protection.\n\n### cargo-outdated and cargo-semver-checks\n\n**`cargo-outdated`** — find dependencies that have newer versions:\n\n```bash\ncargo install cargo-outdated\n\ncargo outdated --workspace\n# Output:\n# Name        Project  Compat  Latest   Kind\n# serde       1.0.193  1.0.203 1.0.203  Normal\n# regex       1.9.6    1.10.4  1.10.4   Normal\n# thiserror   1.0.50   1.0.61  2.0.3    Normal  ← major version available\n```\n\n**`cargo-semver-checks`** — detect breaking API changes before publishing.\nEssential for library crates:\n\n```bash\ncargo install cargo-semver-checks\n\n# Check if your changes are semver-compatible\ncargo semver-checks\n\n# Output:\n# ✗ Function `parse_gpu_csv` is now private (was public)\n#   → This is a BREAKING change. Bump MAJOR version.\n#\n# ✗ Struct `GpuInfo` has a new required field `power_limit_w`\n#   → This is a BREAKING change. Bump MAJOR version.\n#\n# ✓ Function `parse_gpu_csv_v2` was added (non-breaking)\n```\n\n### cargo-tree — Dependency Visualization and Deduplication\n\n`cargo tree` is built into Cargo (no installation needed) and is invaluable\nfor understanding your dependency graph:\n\n```bash\n# Full dependency tree\ncargo tree\n\n# Find why a specific crate is included\ncargo tree --invert --package openssl-sys\n# Shows all paths from your crate to openssl-sys\n\n# Find duplicate versions\ncargo tree --duplicates\n# Output:\n# syn v1.0.109\n# └── serde_derive v1.0.193\n#\n# syn v2.0.48\n# ├── thiserror-impl v1.0.56\n# └── tokio-macros v2.2.0\n\n# Show only direct dependencies\ncargo tree --depth 1\n\n# Show dependency features\ncargo tree --format \"{p} {f}\"\n\n# Count total dependencies\ncargo tree | wc -l\n```\n\n**Deduplication strategy**: When `cargo tree --duplicates` shows the same crate\nat two major versions, check if you can update the dependency chain to unify them.\nEach duplicate adds compile time and binary size.\n\n### Application: Multi-Crate Dependency Hygiene\n\nThe the workspace uses `[workspace.dependencies]` for centralized\nversion management — an excellent practice. Combined with\n[`cargo tree --duplicates`](ch07-release-profiles-and-binary-size.md) for size\nanalysis, this prevents version drift and reduces binary bloat:\n\n```toml\n# Root Cargo.toml — all versions pinned in one place\n[workspace.dependencies]\nserde = { version = \"1.0\", features = [\"derive\"] }\nserde_json = { version = \"1.0\", features = [\"preserve_order\"] }\nregex = \"1.10\"\nthiserror = \"1.0\"\nanyhow = \"1.0\"\nrayon = \"1.8\"\n```\n\n**Recommended additions for the project:**\n\n```bash\n# Add to CI pipeline:\ncargo deny init              # One-time setup\ncargo deny check             # Every PR — licenses, advisories, bans\ncargo audit --deny warnings  # Every push — vulnerability scanning\ncargo outdated --workspace   # Weekly — track available updates\n```\n\n**Recommended `deny.toml` for the project:**\n\n```toml\n[advisories]\nvulnerability = \"deny\"\nyanked = \"deny\"\n\n[licenses]\nallow = [\"MIT\", \"Apache-2.0\", \"BSD-2-Clause\", \"BSD-3-Clause\", \"ISC\", \"Unicode-DFS-2016\"]\ncopyleft = \"deny\"     # Hardware diagnostics tool — no copyleft\n\n[bans]\nmultiple-versions = \"warn\"   # Track duplicates, don't block yet\nwildcards = \"deny\"\n\n[sources]\nunknown-registry = \"deny\"\nunknown-git = \"deny\"\n```\n\n### Supply Chain Audit Pipeline\n\n```mermaid\nflowchart LR\n    PR[\"Pull Request\"] --> AUDIT[\"cargo audit\\nKnown CVEs\"]\n    AUDIT --> DENY[\"cargo deny check\\nLicenses + Bans + Sources\"]\n    DENY --> OUTDATED[\"cargo outdated\\nWeekly schedule\"]\n    OUTDATED --> SEMVER[\"cargo semver-checks\\nLibrary crates only\"]\n    \n    AUDIT -->|\"Fail\"| BLOCK[\"❌ Block merge\"]\n    DENY -->|\"Fail\"| BLOCK\n    SEMVER -->|\"Breaking change\"| BUMP[\"Bump major version\"]\n    \n    style BLOCK fill:#ff6b6b,color:#000\n    style BUMP fill:#ffd43b,color:#000\n    style PR fill:#e3f2fd,color:#000\n```\n\n### 🏋️ Exercises\n\n#### 🟢 Exercise 1: Audit Your Dependencies\n\nRun `cargo audit` and `cargo deny init && cargo deny check` on any Rust project. How many advisories are found? How many license categories are in your tree?\n\n<details>\n<summary>Solution</summary>\n\n```bash\ncargo audit\n# Note any advisories — often chrono, time, or older crates\n\ncargo deny init\ncargo deny list\n# Shows license breakdown: MIT (N), Apache-2.0 (N), etc.\n\ncargo deny check\n# Shows full audit across all four dimensions\n```\n</details>\n\n#### 🟡 Exercise 2: Find and Eliminate Duplicate Dependencies\n\nRun `cargo tree --duplicates` on a workspace. Find a crate that appears at two versions. Can you update `Cargo.toml` to unify them? Measure the compile-time and binary-size impact.\n\n<details>\n<summary>Solution</summary>\n\n```bash\ncargo tree --duplicates\n# Typical: syn 1.x and syn 2.x\n\n# Find who pulls in the old version:\ncargo tree --invert --package syn@1.0.109\n# Output: serde_derive 1.0.xxx -> syn 1.0.109\n\n# Check if a newer serde_derive uses syn 2.x:\ncargo update -p serde_derive\ncargo tree --duplicates\n# If syn 1.x is gone, you've eliminated a duplicate\n\n# Measure impact:\ntime cargo build --release  # Before and after\ncargo bloat --release --crates | head -20\n```\n</details>\n\n### Key Takeaways\n\n- `cargo audit` catches known CVEs — run it on every push and on a daily schedule\n- `cargo deny` enforces four policy dimensions: advisories, licenses, bans, and sources\n- Use `[workspace.dependencies]` to centralize version management across a multi-crate workspace\n- `cargo tree --duplicates` reveals bloat; each duplicate adds compile time and binary size\n- `cargo-vet` is for high-security environments; `cargo-deny` is sufficient for most teams\n\n---\n\n",
+  "contentPlain": "Dependency Management and Supply Chain Security 🟢 What you'll learn: - Scanning for known vulnerabilities with cargo-audit - Enforcing license, advisory, and source policies with cargo-deny - Supply chain trust verification with Mozilla's cargo-vet - Tracking outdated dependencies and detecting breaking API changes - Visualizing and deduplicating your dependency tree Cross-references: Release Profiles — cargo-udeps trims unused dependencies found here · CI/CD Pipeline — audit and deny jobs in the pipeline · Build Scripts — build-dependencies are part of your supply chain too A Rust binary doesn't just contain your code — it contains every transitive dependency in your Cargo.lock. A vulnerability, license violation, or malicious crate anywhere in that tree becomes your problem. This chapter covers the tools that make dependency management auditable and automated. cargo-audit — Known Vulnerability Scanning cargo-audit checks your Cargo.lock against the RustSec Advisory Database, which tracks known vulnerabilities in published crates. CI integration: cargo-deny — Comprehensive Policy Enforcement cargo-deny goes far beyond vulnerability scanning. It enforces policies across four dimensions: 1. Advisories — known vulnerabilities (like cargo-audit) 2. Licenses — allowed/denied license list 3. Bans — forbidden crates or duplicate versions 4. Sources — allowed registries and git sources Example deny.toml: License enforcement is particularly valuable for commercial projects: cargo-vet — Supply Chain Trust Verification cargo-vet (from Mozilla) addresses a different question: not \"does this crate have known bugs?\" but \"has a trusted human actually reviewed this code?\" How it works: cargo-vet is most valuable for organizations with strict supply-chain requirements (government, finance, infrastructure). For most teams, cargo-deny provides sufficient protection. cargo-outdated and cargo-semver-checks cargo-outdated — find dependencies that have newer versions: cargo-semver-checks — detect breaking API changes before publishing. Essential for library crates: cargo-tree — Dependency Visualization and Deduplication cargo tree is built into Cargo (no installation needed) and is invaluable for understanding your dependency graph: Deduplication strategy: When cargo tree --duplicates shows the same crate at two major versions, check if you can update the dependency chain to unify them. Each duplicate adds compile time and binary size. Application: Multi-Crate Dependency Hygiene The the workspace uses [workspace.dependencies] for centralized version management — an excellent practice. Combined with cargo tree --duplicates for size analysis, this prevents version drift and reduces binary bloat: Recommended additions for the project: Recommended deny.toml for the project: Supply Chain Audit Pipeline 🏋️ Exercises 🟢 Exercise 1: Audit Your Dependencies Run cargo audit and cargo deny init && cargo deny check on any Rust project. How many advisories are found? How many license categories are in your tree? Solution 🟡 Exercise 2: Find and Eliminate Duplicate Dependencies Run cargo tree --duplicates on a workspace. Find a crate that appears at two versions. Can you update Cargo.toml to unify them? Measure the compile-time and binary-size impact. Solution Key Takeaways - cargo audit catches known CVEs — run it on every push and on a daily schedule - cargo deny enforces four policy dimensions: advisories, licenses, bans, and sources - Use [workspace.dependencies] to centralize version management across a multi-crate workspace - cargo tree --duplicates reveals bloat; each duplicate adds compile time and binary size - cargo-vet is for high-security environments; cargo-deny is sufficient for most teams ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://github.com/rustsec/rustsec/tree/main/cargo-audit",
+    "https://rustsec.org/",
+    "https://github.com/EmbarkStudios/cargo-deny",
+    "https://github.com/mozilla/cargo-vet"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "dependency-management-and-supply-chain-security-",
+      "text": "Dependency Management and Supply Chain Security 🟢"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-audit--known-vulnerability-scanning",
+      "text": "cargo-audit — Known Vulnerability Scanning"
+    },
+    {
+      "depth": 1,
+      "slug": "install",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "scan-for-known-vulnerabilities",
+      "text": "Scan for known vulnerabilities"
+    },
+    {
+      "depth": 1,
+      "slug": "output",
+      "text": "Output:"
+    },
+    {
+      "depth": 1,
+      "slug": "crate-----chrono",
+      "text": "Crate:     chrono"
+    },
+    {
+      "depth": 1,
+      "slug": "version---0419",
+      "text": "Version:   0.4.19"
+    },
+    {
+      "depth": 1,
+      "slug": "title-----potential-segfault-in-localtime_r-invocations",
+      "text": "Title:     Potential segfault in localtime_r invocations"
+    },
+    {
+      "depth": 1,
+      "slug": "date------2020-11-10",
+      "text": "Date:      2020-11-10"
+    },
+    {
+      "depth": 1,
+      "slug": "id--------rustsec-2020-0159",
+      "text": "ID:        RUSTSEC-2020-0159"
+    },
+    {
+      "depth": 1,
+      "slug": "url-------httpsrustsecorgadvisoriesrustsec-2020-0159",
+      "text": "URL:       https://rustsec.org/advisories/RUSTSEC-2020-0159"
+    },
+    {
+      "depth": 1,
+      "slug": "solution--upgrade-to--0420",
+      "text": "Solution:  Upgrade to >= 0.4.20"
+    },
+    {
+      "depth": 1,
+      "slug": "check-and-fail-ci-if-vulnerabilities-exist",
+      "text": "Check and fail CI if vulnerabilities exist"
+    },
+    {
+      "depth": 1,
+      "slug": "generate-json-output-for-automated-processing",
+      "text": "Generate JSON output for automated processing"
+    },
+    {
+      "depth": 1,
+      "slug": "fix-vulnerabilities-by-updating-cargolock",
+      "text": "Fix vulnerabilities by updating Cargo.lock"
+    },
+    {
+      "depth": 1,
+      "slug": "githubworkflowsaudityml",
+      "text": ".github/workflows/audit.yml"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-deny--comprehensive-policy-enforcement",
+      "text": "cargo-deny — Comprehensive Policy Enforcement"
+    },
+    {
+      "depth": 1,
+      "slug": "install-1",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "initialize-configuration",
+      "text": "Initialize configuration"
+    },
+    {
+      "depth": 1,
+      "slug": "creates-denytoml-with-documented-defaults",
+      "text": "Creates deny.toml with documented defaults"
+    },
+    {
+      "depth": 1,
+      "slug": "run-all-checks",
+      "text": "Run all checks"
+    },
+    {
+      "depth": 1,
+      "slug": "run-specific-checks",
+      "text": "Run specific checks"
+    },
+    {
+      "depth": 1,
+      "slug": "denytoml",
+      "text": "deny.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "ban-specific-problematic-crates",
+      "text": "Ban specific problematic crates"
+    },
+    {
+      "depth": 1,
+      "slug": "allow-specific-duplicate-versions-when-unavoidable",
+      "text": "Allow specific duplicate versions (when unavoidable)"
+    },
+    {
+      "depth": 1,
+      "slug": "check-which-licenses-are-in-your-dependency-tree",
+      "text": "Check which licenses are in your dependency tree"
+    },
+    {
+      "depth": 1,
+      "slug": "output-1",
+      "text": "Output:"
+    },
+    {
+      "depth": 1,
+      "slug": "mit-----------127-crates",
+      "text": "MIT          — 127 crates"
+    },
+    {
+      "depth": 1,
+      "slug": "apache-20----89-crates",
+      "text": "Apache-2.0   — 89 crates"
+    },
+    {
+      "depth": 1,
+      "slug": "bsd-3-clause--12-crates",
+      "text": "BSD-3-Clause — 12 crates"
+    },
+    {
+      "depth": 1,
+      "slug": "mpl-20-------3-crates----might-need-legal-review",
+      "text": "MPL-2.0      — 3 crates   ← might need legal review"
+    },
+    {
+      "depth": 1,
+      "slug": "unicode-dfs---1-crate",
+      "text": "Unicode-DFS  — 1 crate"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-vet--supply-chain-trust-verification",
+      "text": "cargo-vet — Supply Chain Trust Verification"
+    },
+    {
+      "depth": 1,
+      "slug": "install-2",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "initialize-creates-supply-chain-directory",
+      "text": "Initialize (creates supply-chain/ directory)"
+    },
+    {
+      "depth": 1,
+      "slug": "check-which-crates-need-review",
+      "text": "Check which crates need review"
+    },
+    {
+      "depth": 1,
+      "slug": "after-reviewing-a-crate-certify-it",
+      "text": "After reviewing a crate, certify it:"
+    },
+    {
+      "depth": 1,
+      "slug": "records-that-youve-audited-serde-10203-for-your-criteria",
+      "text": "Records that you've audited serde 1.0.203 for your criteria"
+    },
+    {
+      "depth": 1,
+      "slug": "import-audits-from-trusted-organizations",
+      "text": "Import audits from trusted organizations"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-outdated-and-cargo-semver-checks",
+      "text": "cargo-outdated and cargo-semver-checks"
+    },
+    {
+      "depth": 1,
+      "slug": "output-2",
+      "text": "Output:"
+    },
+    {
+      "depth": 1,
+      "slug": "name--------project--compat--latest---kind",
+      "text": "Name        Project  Compat  Latest   Kind"
+    },
+    {
+      "depth": 1,
+      "slug": "serde-------10193--10203-10203--normal",
+      "text": "serde       1.0.193  1.0.203 1.0.203  Normal"
+    },
+    {
+      "depth": 1,
+      "slug": "regex-------196----1104--1104---normal",
+      "text": "regex       1.9.6    1.10.4  1.10.4   Normal"
+    },
+    {
+      "depth": 1,
+      "slug": "thiserror---1050---1061--203----normal---major-version-available",
+      "text": "thiserror   1.0.50   1.0.61  2.0.3    Normal  ← major version available"
+    },
+    {
+      "depth": 1,
+      "slug": "check-if-your-changes-are-semver-compatible",
+      "text": "Check if your changes are semver-compatible"
+    },
+    {
+      "depth": 1,
+      "slug": "output-3",
+      "text": "Output:"
+    },
+    {
+      "depth": 1,
+      "slug": "-function-parse_gpu_csv-is-now-private-was-public",
+      "text": "✗ Function parse_gpu_csv is now private (was public)"
+    },
+    {
+      "depth": 1,
+      "slug": "-this-is-a-breaking-change-bump-major-version",
+      "text": "→ This is a BREAKING change. Bump MAJOR version."
+    },
+    {
+      "depth": 1,
+      "slug": "-struct-gpuinfo-has-a-new-required-field-power_limit_w",
+      "text": "✗ Struct GpuInfo has a new required field power_limit_w"
+    },
+    {
+      "depth": 1,
+      "slug": "-this-is-a-breaking-change-bump-major-version-1",
+      "text": "→ This is a BREAKING change. Bump MAJOR version."
+    },
+    {
+      "depth": 1,
+      "slug": "-function-parse_gpu_csv_v2-was-added-non-breaking",
+      "text": "✓ Function parse_gpu_csv_v2 was added (non-breaking)"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-tree--dependency-visualization-and-deduplication",
+      "text": "cargo-tree — Dependency Visualization and Deduplication"
+    },
+    {
+      "depth": 1,
+      "slug": "full-dependency-tree",
+      "text": "Full dependency tree"
+    },
+    {
+      "depth": 1,
+      "slug": "find-why-a-specific-crate-is-included",
+      "text": "Find why a specific crate is included"
+    },
+    {
+      "depth": 1,
+      "slug": "shows-all-paths-from-your-crate-to-openssl-sys",
+      "text": "Shows all paths from your crate to openssl-sys"
+    },
+    {
+      "depth": 1,
+      "slug": "find-duplicate-versions",
+      "text": "Find duplicate versions"
+    },
+    {
+      "depth": 1,
+      "slug": "output-4",
+      "text": "Output:"
+    },
+    {
+      "depth": 1,
+      "slug": "syn-v10109",
+      "text": "syn v1.0.109"
+    },
+    {
+      "depth": 1,
+      "slug": "-serde_derive-v10193",
+      "text": "└── serde_derive v1.0.193"
+    },
+    {
+      "depth": 1,
+      "slug": "syn-v2048",
+      "text": "syn v2.0.48"
+    },
+    {
+      "depth": 1,
+      "slug": "-thiserror-impl-v1056",
+      "text": "├── thiserror-impl v1.0.56"
+    },
+    {
+      "depth": 1,
+      "slug": "-tokio-macros-v220",
+      "text": "└── tokio-macros v2.2.0"
+    },
+    {
+      "depth": 1,
+      "slug": "show-only-direct-dependencies",
+      "text": "Show only direct dependencies"
+    },
+    {
+      "depth": 1,
+      "slug": "show-dependency-features",
+      "text": "Show dependency features"
+    },
+    {
+      "depth": 1,
+      "slug": "count-total-dependencies",
+      "text": "Count total dependencies"
+    },
+    {
+      "depth": 3,
+      "slug": "application-multi-crate-dependency-hygiene",
+      "text": "Application: Multi-Crate Dependency Hygiene"
+    },
+    {
+      "depth": 1,
+      "slug": "root-cargotoml--all-versions-pinned-in-one-place",
+      "text": "Root Cargo.toml — all versions pinned in one place"
+    },
+    {
+      "depth": 1,
+      "slug": "add-to-ci-pipeline",
+      "text": "Add to CI pipeline:"
+    },
+    {
+      "depth": 3,
+      "slug": "supply-chain-audit-pipeline",
+      "text": "Supply Chain Audit Pipeline"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-audit-your-dependencies",
+      "text": "🟢 Exercise 1: Audit Your Dependencies"
+    },
+    {
+      "depth": 1,
+      "slug": "note-any-advisories--often-chrono-time-or-older-crates",
+      "text": "Note any advisories — often chrono, time, or older crates"
+    },
+    {
+      "depth": 1,
+      "slug": "shows-license-breakdown-mit-n-apache-20-n-etc",
+      "text": "Shows license breakdown: MIT (N), Apache-2.0 (N), etc."
+    },
+    {
+      "depth": 1,
+      "slug": "shows-full-audit-across-all-four-dimensions",
+      "text": "Shows full audit across all four dimensions"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-find-and-eliminate-duplicate-dependencies",
+      "text": "🟡 Exercise 2: Find and Eliminate Duplicate Dependencies"
+    },
+    {
+      "depth": 1,
+      "slug": "typical-syn-1x-and-syn-2x",
+      "text": "Typical: syn 1.x and syn 2.x"
+    },
+    {
+      "depth": 1,
+      "slug": "find-who-pulls-in-the-old-version",
+      "text": "Find who pulls in the old version:"
+    },
+    {
+      "depth": 1,
+      "slug": "output-serde_derive-10xxx---syn-10109",
+      "text": "Output: serde_derive 1.0.xxx -> syn 1.0.109"
+    },
+    {
+      "depth": 1,
+      "slug": "check-if-a-newer-serde_derive-uses-syn-2x",
+      "text": "Check if a newer serde_derive uses syn 2.x:"
+    },
+    {
+      "depth": 1,
+      "slug": "if-syn-1x-is-gone-youve-eliminated-a-duplicate",
+      "text": "If syn 1.x is gone, you've eliminated a duplicate"
+    },
+    {
+      "depth": 1,
+      "slug": "measure-impact",
+      "text": "Measure impact:"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/engineering-book/ch07-release-profiles-and-binary-size",
+    "/books/engineering-book/ch11-putting-it-all-together-a-production-cic",
+    "/books/engineering-book/ch01-build-scripts-buildrs-in-depth"
+  ],
+  "mermaidCount": 1,
+  "order": 7,
+  "partTitle": "Part III — Harden & Optimize",
+  "pathSlug": "engineering",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "cargo-audit--known-vulnerability-scanning",
+      "text": "cargo-audit — Known Vulnerability Scanning"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-deny--comprehensive-policy-enforcement",
+      "text": "cargo-deny — Comprehensive Policy Enforcement"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-vet--supply-chain-trust-verification",
+      "text": "cargo-vet — Supply Chain Trust Verification"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-outdated-and-cargo-semver-checks",
+      "text": "cargo-outdated and cargo-semver-checks"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-tree--dependency-visualization-and-deduplication",
+      "text": "cargo-tree — Dependency Visualization and Deduplication"
+    },
+    {
+      "depth": 3,
+      "slug": "application-multi-crate-dependency-hygiene",
+      "text": "Application: Multi-Crate Dependency Hygiene"
+    },
+    {
+      "depth": 3,
+      "slug": "supply-chain-audit-pipeline",
+      "text": "Supply Chain Audit Pipeline"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-audit-your-dependencies",
+      "text": "🟢 Exercise 1: Audit Your Dependencies"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-find-and-eliminate-duplicate-dependencies",
+      "text": "🟡 Exercise 2: Find and Eliminate Duplicate Dependencies"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "engineering-book/src/ch06-dependency-management-and-supply-chain-s.md",
+  "summaryLabel": "6. Dependency Management and Supply Chain Security",
+  "title": "Dependency Management and Supply Chain Security",
+  "titleRaw": "Dependency Management and Supply Chain Security 🟢",
+  "totalCodeBlockCount": 32,
+  "whatYouWillLearn": [
+    "Scanning for known vulnerabilities with cargo-audit",
+    "Enforcing license, advisory, and source policies with cargo-deny",
+    "Supply chain trust verification with Mozilla's cargo-vet",
+    "Tracking outdated dependencies and detecting breaking API changes",
+    "Visualizing and deduplicating your dependency tree"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 526
+}

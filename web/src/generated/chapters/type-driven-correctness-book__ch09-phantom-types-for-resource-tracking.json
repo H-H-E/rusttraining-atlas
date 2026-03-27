@@ -1,0 +1,182 @@
+{
+  "bookSlug": "type-driven-correctness-book",
+  "bookTitle": "Type-Driven Correctness in Rust",
+  "chapterId": "type-driven-correctness-book:ch09-phantom-types-for-resource-tracking",
+  "chapterSlug": "ch09-phantom-types-for-resource-tracking",
+  "codeLanguages": [
+    "c",
+    "mermaid"
+  ],
+  "content": "# Phantom Types for Resource Tracking 🟡\n\n> **What you'll learn:** How `PhantomData` markers encode register width, DMA direction, and file-descriptor state at the type level — preventing an entire class of resource-mismatch bugs at zero runtime cost.\n>\n> **Cross-references:** [ch05](ch05-protocol-state-machines-type-state-for-r.md) (type-state), [ch06](ch06-dimensional-analysis-making-the-compiler.md) (dimensional types), [ch08](ch08-capability-mixins-compile-time-hardware-.md) (mixins), [ch10](ch10-putting-it-all-together-a-complete-diagn.md) (integration)\n\n## The Problem: Mixing Up Resources\n\nHardware resources look alike in code but aren't interchangeable:\n\n- A 32-bit register and a 16-bit register are both \"registers\"\n- A DMA buffer for read and a DMA buffer for write both look like `*mut u8`\n- An open file descriptor and a closed one are both `i32`\n\nIn C:\n\n```c\n// C — all registers look the same\nuint32_t read_reg32(volatile void *base, uint32_t offset);\nuint16_t read_reg16(volatile void *base, uint32_t offset);\n\n// Bug: reading a 16-bit register with the 32-bit function\nuint32_t status = read_reg32(pcie_bar, LINK_STATUS_REG);  // should be reg16!\n```\n\n## Phantom Type Parameters\n\nA **phantom type** is a type parameter that appears in the struct definition but\nnot in any field. It exists purely to carry type-level information:\n\n```rust,ignore\nuse std::marker::PhantomData;\n\n// Register width markers — zero-sized\npub struct Width8;\npub struct Width16;\npub struct Width32;\npub struct Width64;\n\n/// A register handle parameterised by its width.\n/// PhantomData<W> costs zero bytes — it's a compile-time-only marker.\npub struct Register<W> {\n    base: usize,\n    offset: usize,\n    _width: PhantomData<W>,\n}\n\nimpl Register<Width8> {\n    pub fn read(&self) -> u8 {\n        // ... read 1 byte from base + offset ...\n        0 // stub\n    }\n    pub fn write(&self, _value: u8) {\n        // ... write 1 byte ...\n    }\n}\n\nimpl Register<Width16> {\n    pub fn read(&self) -> u16 {\n        // ... read 2 bytes from base + offset ...\n        0 // stub\n    }\n    pub fn write(&self, _value: u16) {\n        // ... write 2 bytes ...\n    }\n}\n\nimpl Register<Width32> {\n    pub fn read(&self) -> u32 {\n        // ... read 4 bytes from base + offset ...\n        0 // stub\n    }\n    pub fn write(&self, _value: u32) {\n        // ... write 4 bytes ...\n    }\n}\n\n/// PCIe config space register definitions.\npub struct PcieConfig {\n    base: usize,\n}\n\nimpl PcieConfig {\n    pub fn vendor_id(&self) -> Register<Width16> {\n        Register { base: self.base, offset: 0x00, _width: PhantomData }\n    }\n\n    pub fn device_id(&self) -> Register<Width16> {\n        Register { base: self.base, offset: 0x02, _width: PhantomData }\n    }\n\n    pub fn command(&self) -> Register<Width16> {\n        Register { base: self.base, offset: 0x04, _width: PhantomData }\n    }\n\n    pub fn status(&self) -> Register<Width16> {\n        Register { base: self.base, offset: 0x06, _width: PhantomData }\n    }\n\n    pub fn bar0(&self) -> Register<Width32> {\n        Register { base: self.base, offset: 0x10, _width: PhantomData }\n    }\n}\n\nfn pcie_example() {\n    let cfg = PcieConfig { base: 0xFE00_0000 };\n\n    let vid: u16 = cfg.vendor_id().read();    // returns u16 ✅\n    let bar: u32 = cfg.bar0().read();         // returns u32 ✅\n\n    // Can't mix them up:\n    // let bad: u32 = cfg.vendor_id().read(); // ❌ ERROR: expected u16\n    // cfg.bar0().write(0u16);                // ❌ ERROR: expected u32\n}\n```\n\n## DMA Buffer Access Control\n\nDMA buffers have direction: some are for **device-to-host** (read), others for\n**host-to-device** (write). Using the wrong direction corrupts data or causes\nbus errors:\n\n```rust,ignore\nuse std::marker::PhantomData;\n\n// Direction markers\npub struct ToDevice;     // host writes, device reads\npub struct FromDevice;   // device writes, host reads\n\n/// A DMA buffer with direction enforcement.\npub struct DmaBuffer<Dir> {\n    ptr: *mut u8,\n    len: usize,\n    dma_addr: u64,  // physical address for the device\n    _dir: PhantomData<Dir>,\n}\n\nimpl DmaBuffer<ToDevice> {\n    /// Fill the buffer with data to send to the device.\n    pub fn write_data(&mut self, data: &[u8]) {\n        assert!(data.len() <= self.len);\n        // SAFETY: ptr is valid for self.len bytes (allocated at construction),\n        // and data.len() <= self.len (asserted above).\n        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr, data.len()) }\n    }\n\n    /// Get the DMA address for the device to read from.\n    pub fn device_addr(&self) -> u64 {\n        self.dma_addr\n    }\n}\n\nimpl DmaBuffer<FromDevice> {\n    /// Read data that the device wrote into the buffer.\n    pub fn read_data(&self) -> &[u8] {\n        // SAFETY: ptr is valid for self.len bytes, and the device\n        // has finished writing (caller ensures DMA transfer is complete).\n        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }\n    }\n\n    /// Get the DMA address for the device to write to.\n    pub fn device_addr(&self) -> u64 {\n        self.dma_addr\n    }\n}\n\n// Can't write to a FromDevice buffer:\n// fn oops(buf: &mut DmaBuffer<FromDevice>) {\n//     buf.write_data(&[1, 2, 3]);  // ❌ no method `write_data` on DmaBuffer<FromDevice>\n// }\n\n// Can't read from a ToDevice buffer:\n// fn oops2(buf: &DmaBuffer<ToDevice>) {\n//     let data = buf.read_data();  // ❌ no method `read_data` on DmaBuffer<ToDevice>\n// }\n```\n\n## File Descriptor Ownership\n\nA common bug: using a file descriptor after it's been closed. Phantom types can\ntrack open/closed state:\n\n```rust,ignore\nuse std::marker::PhantomData;\n\npub struct Open;\npub struct Closed;\n\n/// A file descriptor with state tracking.\npub struct Fd<State> {\n    raw: i32,\n    _state: PhantomData<State>,\n}\n\nimpl Fd<Open> {\n    pub fn open(path: &str) -> Result<Self, String> {\n        // ... open the file ...\n        Ok(Fd { raw: 3, _state: PhantomData }) // stub\n    }\n\n    pub fn read(&self, buf: &mut [u8]) -> Result<usize, String> {\n        // ... read from fd ...\n        Ok(0) // stub\n    }\n\n    pub fn write(&self, data: &[u8]) -> Result<usize, String> {\n        // ... write to fd ...\n        Ok(data.len()) // stub\n    }\n\n    /// Close the fd — returns a Closed handle.\n    /// The Open handle is consumed, preventing use-after-close.\n    pub fn close(self) -> Fd<Closed> {\n        // ... close the fd ...\n        Fd { raw: self.raw, _state: PhantomData }\n    }\n}\n\nimpl Fd<Closed> {\n    // No read() or write() methods — they don't exist on Fd<Closed>.\n    // This makes use-after-close a compile error.\n\n    pub fn raw_fd(&self) -> i32 {\n        self.raw\n    }\n}\n\nfn fd_example() -> Result<(), String> {\n    let fd = Fd::open(\"/dev/ipmi0\")?;\n    let mut buf = [0u8; 256];\n    fd.read(&mut buf)?;\n\n    let closed = fd.close();\n\n    // closed.read(&mut buf)?;  // ❌ no method `read` on Fd<Closed>\n    // closed.write(&[1])?;     // ❌ no method `write` on Fd<Closed>\n\n    Ok(())\n}\n```\n\n## Combining Phantom Types with Earlier Patterns\n\nPhantom types compose with everything we've seen:\n\n```rust,ignore\n# use std::marker::PhantomData;\n# pub struct Width32;\n# pub struct Width16;\n# pub struct Register<W> { _w: PhantomData<W> }\n# impl Register<Width16> { pub fn read(&self) -> u16 { 0 } }\n# impl Register<Width32> { pub fn read(&self) -> u32 { 0 } }\n# #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\n# pub struct Celsius(pub f64);\n\n/// Combine phantom types (register width) with dimensional types (Celsius).\nfn read_temp_sensor(reg: &Register<Width16>) -> Celsius {\n    let raw = reg.read();  // guaranteed u16 by phantom type\n    Celsius(raw as f64 * 0.0625)  // guaranteed Celsius by return type\n}\n\n// The compiler enforces:\n// 1. The register is 16-bit (phantom type)\n// 2. The result is Celsius (newtype)\n// Both at zero runtime cost.\n```\n\n### When to Use Phantom Types\n\n| Scenario | Use phantom parameter? |\n|----------|:------:|\n| Register width encoding | ✅ Always — prevents width mismatch |\n| DMA buffer direction | ✅ Always — prevents data corruption |\n| File descriptor state | ✅ Always — prevents use-after-close |\n| Memory region permissions (R/W/X) | ✅ Always — enforces access control |\n| Generic container (Vec, HashMap) | ❌ No — use concrete type parameters |\n| Runtime-variable attributes | ❌ No — phantom types are compile-time only |\n\n## Phantom Type Resource Matrix\n\n```mermaid\nflowchart TD\n    subgraph \"Width Markers\"\n        W8[\"Width8\"] \n        W16[\"Width16\"]\n        W32[\"Width32\"]\n    end\n    subgraph \"Direction Markers\"\n        RD[\"Read\"]\n        WR[\"Write\"]\n    end\n    subgraph \"Typed Resources\"\n        R1[\"Register<Width16>\"]\n        R2[\"DmaBuffer<Read>\"]\n        R3[\"DmaBuffer<Write>\"]\n    end\n    W16 --> R1\n    RD --> R2\n    WR --> R3\n    R2 -.->|\"write attempt\"| ERR[\"❌ Compile Error\"]\n    style W8 fill:#e1f5fe,color:#000\n    style W16 fill:#e1f5fe,color:#000\n    style W32 fill:#e1f5fe,color:#000\n    style RD fill:#c8e6c9,color:#000\n    style WR fill:#fff3e0,color:#000\n    style R1 fill:#e8eaf6,color:#000\n    style R2 fill:#c8e6c9,color:#000\n    style R3 fill:#fff3e0,color:#000\n    style ERR fill:#ffcdd2,color:#000\n```\n\n## Exercise: Memory Region Permissions\n\nDesign phantom types for memory regions with read, write, and execute permissions:\n- `MemRegion<ReadOnly>` has `fn read(&self, offset: usize) -> u8`\n- `MemRegion<ReadWrite>` has both `read` and `write`\n- `MemRegion<Executable>` has `read` and `fn execute(&self)`\n- Writing to `ReadOnly` or executing `ReadWrite` should not compile.\n\n<details>\n<summary>Solution</summary>\n\n```rust,ignore\nuse std::marker::PhantomData;\n\npub struct ReadOnly;\npub struct ReadWrite;\npub struct Executable;\n\npub struct MemRegion<Perm> {\n    base: *mut u8,\n    len: usize,\n    _perm: PhantomData<Perm>,\n}\n\n// Read available on all permission types\nimpl<P> MemRegion<P> {\n    pub fn read(&self, offset: usize) -> u8 {\n        assert!(offset < self.len);\n        // SAFETY: offset < self.len (asserted above), base is valid for len bytes.\n        unsafe { *self.base.add(offset) }\n    }\n}\n\nimpl MemRegion<ReadWrite> {\n    pub fn write(&mut self, offset: usize, val: u8) {\n        assert!(offset < self.len);\n        // SAFETY: offset < self.len (asserted above), base is valid for len bytes,\n        // and &mut self ensures exclusive access.\n        unsafe { *self.base.add(offset) = val; }\n    }\n}\n\nimpl MemRegion<Executable> {\n    pub fn execute(&self) {\n        // Jump to base address (conceptual)\n    }\n}\n\n// ❌ region_ro.write(0, 0xFF);  // Compile error: no method `write`\n// ❌ region_rw.execute();       // Compile error: no method `execute`\n```\n\n</details>\n\n## Key Takeaways\n\n1. **PhantomData carries type-level information at zero size** — the marker exists only for the compiler.\n2. **Register width mismatches become compile errors** — `Register<Width16>` returns `u16`, not `u32`.\n3. **DMA direction is enforced structurally** — `DmaBuffer<Read>` has no `write()` method.\n4. **Combine with dimensional types (ch06)** — `Register<Width16>` can return `Celsius` via the parse step.\n5. **Phantom types are compile-time only** — they don't work for runtime-variable attributes; use enums for those.\n\n---\n\n",
+  "contentPlain": "Phantom Types for Resource Tracking 🟡 What you'll learn: How PhantomData markers encode register width, DMA direction, and file-descriptor state at the type level — preventing an entire class of resource-mismatch bugs at zero runtime cost. Cross-references: ch05 (type-state), ch06 (dimensional types), ch08 (mixins), ch10 (integration) The Problem: Mixing Up Resources Hardware resources look alike in code but aren't interchangeable: - A 32-bit register and a 16-bit register are both \"registers\" - A DMA buffer for read and a DMA buffer for write both look like mut u8 - An open file descriptor and a closed one are both i32 In C: Phantom Type Parameters A phantom type is a type parameter that appears in the struct definition but not in any field. It exists purely to carry type-level information: DMA Buffer Access Control DMA buffers have direction: some are for device-to-host (read), others for host-to-device (write). Using the wrong direction corrupts data or causes bus errors: File Descriptor Ownership A common bug: using a file descriptor after it's been closed. Phantom types can track open/closed state: Combining Phantom Types with Earlier Patterns Phantom types compose with everything we've seen: When to Use Phantom Types | Scenario | Use phantom parameter? | |----------|:------:| | Register width encoding | ✅ Always — prevents width mismatch | | DMA buffer direction | ✅ Always — prevents data corruption | | File descriptor state | ✅ Always — prevents use-after-close | | Memory region permissions (R/W/X) | ✅ Always — enforces access control | | Generic container (Vec, HashMap) | ❌ No — use concrete type parameters | | Runtime-variable attributes | ❌ No — phantom types are compile-time only | Phantom Type Resource Matrix Exercise: Memory Region Permissions Design phantom types for memory regions with read, write, and execute permissions: - MemRegion has fn read(&self, offset: usize) -> u8 - MemRegion has both read and write - MemRegion has read and fn execute(&self) - Writing to ReadOnly or executing ReadWrite should not compile. Solution Key Takeaways 1. PhantomData carries type-level information at zero size — the marker exists only for the compiler. 2. Register width mismatches become compile errors — Register returns u16, not u32. 3. DMA direction is enforced structurally — DmaBuffer has no write() method. 4. Combine with dimensional types (ch06) — Register can return Celsius via the parse step. 5. Phantom types are compile-time only — they don't work for runtime-variable attributes; use enums for those. ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "phantom-types-for-resource-tracking-",
+      "text": "Phantom Types for Resource Tracking 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "the-problem-mixing-up-resources",
+      "text": "The Problem: Mixing Up Resources"
+    },
+    {
+      "depth": 2,
+      "slug": "phantom-type-parameters",
+      "text": "Phantom Type Parameters"
+    },
+    {
+      "depth": 2,
+      "slug": "dma-buffer-access-control",
+      "text": "DMA Buffer Access Control"
+    },
+    {
+      "depth": 2,
+      "slug": "file-descriptor-ownership",
+      "text": "File Descriptor Ownership"
+    },
+    {
+      "depth": 2,
+      "slug": "combining-phantom-types-with-earlier-patterns",
+      "text": "Combining Phantom Types with Earlier Patterns"
+    },
+    {
+      "depth": 1,
+      "slug": "use-stdmarkerphantomdata",
+      "text": "use std::marker::PhantomData;"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-width32",
+      "text": "pub struct Width32;"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-width16",
+      "text": "pub struct Width16;"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-registerw--_w-phantomdataw-",
+      "text": "pub struct Register<W> { _w: PhantomData<W> }"
+    },
+    {
+      "depth": 1,
+      "slug": "impl-registerwidth16--pub-fn-readself---u16--0--",
+      "text": "impl Register<Width16> { pub fn read(&self) -> u16 { 0 } }"
+    },
+    {
+      "depth": 1,
+      "slug": "impl-registerwidth32--pub-fn-readself---u32--0--",
+      "text": "impl Register<Width32> { pub fn read(&self) -> u32 { 0 } }"
+    },
+    {
+      "depth": 1,
+      "slug": "derivedebug-clone-copy-partialeq-partialord",
+      "text": "#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-celsiuspub-f64",
+      "text": "pub struct Celsius(pub f64);"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-phantom-types",
+      "text": "When to Use Phantom Types"
+    },
+    {
+      "depth": 2,
+      "slug": "phantom-type-resource-matrix",
+      "text": "Phantom Type Resource Matrix"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-memory-region-permissions",
+      "text": "Exercise: Memory Region Permissions"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/type-driven-correctness-book/ch05-protocol-state-machines-type-state-for-r",
+    "/books/type-driven-correctness-book/ch06-dimensional-analysis-making-the-compiler",
+    "/books/type-driven-correctness-book/ch08-capability-mixins-compile-time-hardware-",
+    "/books/type-driven-correctness-book/ch10-putting-it-all-together-a-complete-diagn"
+  ],
+  "mermaidCount": 1,
+  "order": 10,
+  "partTitle": "Part II — Core Patterns",
+  "pathSlug": "correctness",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-problem-mixing-up-resources",
+      "text": "The Problem: Mixing Up Resources"
+    },
+    {
+      "depth": 2,
+      "slug": "phantom-type-parameters",
+      "text": "Phantom Type Parameters"
+    },
+    {
+      "depth": 2,
+      "slug": "dma-buffer-access-control",
+      "text": "DMA Buffer Access Control"
+    },
+    {
+      "depth": 2,
+      "slug": "file-descriptor-ownership",
+      "text": "File Descriptor Ownership"
+    },
+    {
+      "depth": 2,
+      "slug": "combining-phantom-types-with-earlier-patterns",
+      "text": "Combining Phantom Types with Earlier Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-phantom-types",
+      "text": "When to Use Phantom Types"
+    },
+    {
+      "depth": 2,
+      "slug": "phantom-type-resource-matrix",
+      "text": "Phantom Type Resource Matrix"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-memory-region-permissions",
+      "text": "Exercise: Memory Region Permissions"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "type-driven-correctness-book/src/ch09-phantom-types-for-resource-tracking.md",
+  "summaryLabel": "9. Phantom Types for Resource Tracking",
+  "title": "Phantom Types for Resource Tracking",
+  "titleRaw": "Phantom Types for Resource Tracking 🟡",
+  "totalCodeBlockCount": 9,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 408
+}

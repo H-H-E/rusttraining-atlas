@@ -1,0 +1,133 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch06-1-exhaustive-matching-and-null-safety",
+  "chapterSlug": "ch06-1-exhaustive-matching-and-null-safety",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Exhaustive Pattern Matching: Compiler Guarantees vs Runtime Errors\n\n> **What you'll learn:** Why C# `switch` expressions silently miss cases while Rust's `match` catches them at compile time,\n> `Option<T>` vs `Nullable<T>` for null safety, and custom error types with `Result<T, E>`.\n>\n> **Difficulty:** 🟡 Intermediate\n\n### C# Switch Expressions - Still Incomplete\n```csharp\n// C# switch expressions look exhaustive but aren't guaranteed\npublic enum HttpStatus { Ok, NotFound, ServerError, Unauthorized }\n\npublic string HandleResponse(HttpStatus status) => status switch\n{\n    HttpStatus.Ok => \"Success\",\n    HttpStatus.NotFound => \"Resource not found\",\n    HttpStatus.ServerError => \"Internal error\",\n    // Missing Unauthorized case — compiles with warning CS8524, but NOT an error!\n    // Runtime: SwitchExpressionException if status is Unauthorized\n};\n\n// Even with nullable warnings, this compiles:\npublic class User \n{\n    public string Name { get; set; }\n    public bool IsActive { get; set; }\n}\n\npublic string ProcessUser(User? user) => user switch\n{\n    { IsActive: true } => $\"Active: {user.Name}\",\n    { IsActive: false } => $\"Inactive: {user.Name}\",\n    // Missing null case — compiler warning CS8655, but NOT an error!\n    // Runtime: SwitchExpressionException when user is null\n};\n```\n\n```csharp\n// Adding an enum variant later doesn't break compilation of existing switches\npublic enum HttpStatus \n{ \n    Ok, \n    NotFound, \n    ServerError, \n    Unauthorized,\n    Forbidden  // Adding this produces another CS8524 warning but doesn't break compilation!\n}\n```\n\n### Rust Pattern Matching - True Exhaustiveness\n```rust\n#[derive(Debug)]\nenum HttpStatus {\n    Ok,\n    NotFound, \n    ServerError,\n    Unauthorized,\n}\n\nfn handle_response(status: HttpStatus) -> &'static str {\n    match status {\n        HttpStatus::Ok => \"Success\",\n        HttpStatus::NotFound => \"Resource not found\", \n        HttpStatus::ServerError => \"Internal error\",\n        HttpStatus::Unauthorized => \"Authentication required\",\n        // Compiler ERROR if any case is missing!\n        // This literally will not compile\n    }\n}\n\n// Adding a new variant breaks compilation everywhere it's used\n#[derive(Debug)]\nenum HttpStatus {\n    Ok,\n    NotFound,\n    ServerError, \n    Unauthorized,\n    Forbidden,  // Adding this breaks compilation in handle_response()\n}\n// The compiler forces you to handle ALL cases\n\n// Option<T> pattern matching is also exhaustive\nfn process_optional_value(value: Option<i32>) -> String {\n    match value {\n        Some(n) => format!(\"Got value: {}\", n),\n        None => \"No value\".to_string(),\n        // Forgetting either case = compilation error\n    }\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C# Pattern Matching Limitations\"\n        CS_SWITCH[\"switch expression\"]\n        CS_WARNING[\"⚠️ Compiler warnings only\"]\n        CS_COMPILE[\"✅ Compiles successfully\"]\n        CS_RUNTIME[\"💥 Runtime exceptions\"]\n        CS_DEPLOY[\"❌ Bugs reach production\"]\n        CS_SILENT[\"😰 Silent failures on enum changes\"]\n        \n        CS_SWITCH --> CS_WARNING\n        CS_WARNING --> CS_COMPILE\n        CS_COMPILE --> CS_RUNTIME\n        CS_RUNTIME --> CS_DEPLOY\n        CS_SWITCH --> CS_SILENT\n    end\n    \n    subgraph \"Rust Exhaustive Matching\"\n        RUST_MATCH[\"match expression\"]\n        RUST_ERROR[\"🛑 Compilation fails\"]\n        RUST_FIX[\"✅ Must handle all cases\"]\n        RUST_SAFE[\"✅ Zero runtime surprises\"]\n        RUST_EVOLUTION[\"🔄 Enum changes break compilation\"]\n        RUST_REFACTOR[\"🛠️ Forced refactoring\"]\n        \n        RUST_MATCH --> RUST_ERROR\n        RUST_ERROR --> RUST_FIX\n        RUST_FIX --> RUST_SAFE\n        RUST_MATCH --> RUST_EVOLUTION\n        RUST_EVOLUTION --> RUST_REFACTOR\n    end\n    \n    style CS_RUNTIME fill:#ffcdd2,color:#000\n    style CS_DEPLOY fill:#ffcdd2,color:#000\n    style CS_SILENT fill:#ffcdd2,color:#000\n    style RUST_SAFE fill:#c8e6c9,color:#000\n    style RUST_REFACTOR fill:#c8e6c9,color:#000\n```\n\n***\n\n## Null Safety: `Nullable<T>` vs `Option<T>`\n\n### C# Null Handling Evolution\n```csharp\n// C# - Traditional null handling (error-prone)\npublic class User\n{\n    public string Name { get; set; }  // Can be null!\n    public string Email { get; set; } // Can be null!\n}\n\npublic string GetUserDisplayName(User user)\n{\n    if (user?.Name != null)  // Null conditional operator\n    {\n        return user.Name;\n    }\n    return \"Unknown User\";\n}\n```\n\n```csharp\n// C# 8+ Nullable Reference Types\npublic class User\n{\n    public string Name { get; set; }    // Non-nullable\n    public string? Email { get; set; }  // Explicitly nullable\n}\n\n// C# Nullable<T> for value types\nint? maybeNumber = GetNumber();\nif (maybeNumber.HasValue)\n{\n    Console.WriteLine(maybeNumber.Value);\n}\n```\n\n### Rust `Option<T>` System\n```rust\n// Rust - Explicit null handling with Option<T>\n#[derive(Debug)]\npub struct User {\n    name: String,           // Never null\n    email: Option<String>,  // Explicitly optional\n}\n\nimpl User {\n    pub fn get_display_name(&self) -> &str {\n        &self.name  // No null check needed - guaranteed to exist\n    }\n    \n    pub fn get_email_or_default(&self) -> String {\n        self.email\n            .as_ref()\n            .map(|e| e.clone())\n            .unwrap_or_else(|| \"no-email@example.com\".to_string())\n    }\n}\n\n// Pattern matching forces handling of None case\nfn handle_optional_user(user: Option<User>) {\n    match user {\n        Some(u) => println!(\"User: {}\", u.get_display_name()),\n        None => println!(\"No user found\"),\n        // Compiler error if None case is not handled!\n    }\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C# Null Handling Evolution\"\n        CS_NULL[\"Traditional: string name<br/>[ERROR] Can be null\"]\n        CS_NULLABLE[\"Nullable<T>: int? value<br/>[OK] Explicit for value types\"]\n        CS_NRT[\"Nullable Reference Types<br/>string? name<br/>[WARNING] Compile-time warnings only\"]\n        \n        CS_RUNTIME[\"Runtime NullReferenceException<br/>[ERROR] Can still crash\"]\n        CS_NULL --> CS_RUNTIME\n        CS_NRT -.-> CS_RUNTIME\n        \n        CS_CHECKS[\"Manual null checks<br/>if (obj?.Property != null)\"]\n    end\n    \n    subgraph \"Rust Option<T> System\"\n        RUST_OPTION[\"Option<T><br/>Some(value) | None\"]\n        RUST_FORCE[\"Compiler forces handling<br/>[OK] Cannot ignore None\"]\n        RUST_MATCH[\"Pattern matching<br/>match option { ... }\"]\n        RUST_METHODS[\"Rich API<br/>.map(), .unwrap_or(), .and_then()\"]\n        \n        RUST_OPTION --> RUST_FORCE\n        RUST_FORCE --> RUST_MATCH\n        RUST_FORCE --> RUST_METHODS\n        \n        RUST_SAFE[\"Compile-time null safety<br/>[OK] No null pointer exceptions\"]\n        RUST_MATCH --> RUST_SAFE\n        RUST_METHODS --> RUST_SAFE\n    end\n    \n    style CS_RUNTIME fill:#ffcdd2,color:#000\n    style RUST_SAFE fill:#c8e6c9,color:#000\n    style CS_NRT fill:#fff3e0,color:#000\n    style RUST_FORCE fill:#c8e6c9,color:#000\n```\n\n***\n\n```rust\n#[derive(Debug)]\nstruct Point {\n    x: i32,\n    y: i32,\n}\n\nfn describe_point(point: Point) -> String {\n    match point {\n        Point { x: 0, y: 0 } => \"origin\".to_string(),\n        Point { x: 0, y } => format!(\"on y-axis at y={}\", y),\n        Point { x, y: 0 } => format!(\"on x-axis at x={}\", x),\n        Point { x, y } if x == y => format!(\"on diagonal at ({}, {})\", x, y),\n        Point { x, y } => format!(\"point at ({}, {})\", x, y),\n    }\n}\n```\n\n### Option and Result Types\n```csharp\n// C# nullable reference types (C# 8+)\npublic class PersonService\n{\n    private Dictionary<int, string> people = new();\n    \n    public string? FindPerson(int id)\n    {\n        return people.TryGetValue(id, out string? name) ? name : null;\n    }\n    \n    public string GetPersonOrDefault(int id)\n    {\n        return FindPerson(id) ?? \"Unknown\";\n    }\n    \n    // Exception-based error handling\n    public void SavePerson(int id, string name)\n    {\n        if (string.IsNullOrEmpty(name))\n            throw new ArgumentException(\"Name cannot be empty\");\n        \n        people[id] = name;\n    }\n}\n```\n\n```rust\nuse std::collections::HashMap;\n\n// Rust uses Option<T> instead of null\nstruct PersonService {\n    people: HashMap<i32, String>,\n}\n\nimpl PersonService {\n    fn new() -> Self {\n        PersonService {\n            people: HashMap::new(),\n        }\n    }\n    \n    // Returns Option<T> - no null!\n    fn find_person(&self, id: i32) -> Option<&String> {\n        self.people.get(&id)\n    }\n    \n    // Pattern matching on Option\n    fn get_person_or_default(&self, id: i32) -> String {\n        match self.find_person(id) {\n            Some(name) => name.clone(),\n            None => \"Unknown\".to_string(),\n        }\n    }\n    \n    // Using Option methods (more functional style)\n    fn get_person_or_default_functional(&self, id: i32) -> String {\n        self.find_person(id)\n            .map(|name| name.clone())\n            .unwrap_or_else(|| \"Unknown\".to_string())\n    }\n    \n    // Result<T, E> for error handling\n    fn save_person(&mut self, id: i32, name: String) -> Result<(), String> {\n        if name.is_empty() {\n            return Err(\"Name cannot be empty\".to_string());\n        }\n        \n        self.people.insert(id, name);\n        Ok(())\n    }\n    \n    // Chaining operations\n    fn get_person_length(&self, id: i32) -> Option<usize> {\n        self.find_person(id).map(|name| name.len())\n    }\n}\n\nfn main() {\n    let mut service = PersonService::new();\n    \n    // Handle Result\n    match service.save_person(1, \"Alice\".to_string()) {\n        Ok(()) => println!(\"Person saved successfully\"),\n        Err(error) => println!(\"Error: {}\", error),\n    }\n    \n    // Handle Option\n    match service.find_person(1) {\n        Some(name) => println!(\"Found: {}\", name),\n        None => println!(\"Person not found\"),\n    }\n    \n    // Functional style with Option\n    let name_length = service.get_person_length(1)\n        .unwrap_or(0);\n    println!(\"Name length: {}\", name_length);\n    \n    // Question mark operator for early returns\n    fn try_operation(service: &mut PersonService) -> Result<String, String> {\n        service.save_person(2, \"Bob\".to_string())?; // Early return if error\n        let name = service.find_person(2).ok_or(\"Person not found\")?; // Convert Option to Result\n        Ok(format!(\"Hello, {}\", name))\n    }\n    \n    match try_operation(&mut service) {\n        Ok(message) => println!(\"{}\", message),\n        Err(error) => println!(\"Operation failed: {}\", error),\n    }\n}\n```\n\n### Custom Error Types\n```rust\n// Define custom error enum\n#[derive(Debug)]\nenum PersonError {\n    NotFound(i32),\n    InvalidName(String),\n    DatabaseError(String),\n}\n\nimpl std::fmt::Display for PersonError {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        match self {\n            PersonError::NotFound(id) => write!(f, \"Person with ID {} not found\", id),\n            PersonError::InvalidName(name) => write!(f, \"Invalid name: '{}'\", name),\n            PersonError::DatabaseError(msg) => write!(f, \"Database error: {}\", msg),\n        }\n    }\n}\n\nimpl std::error::Error for PersonError {}\n\n// Enhanced PersonService with custom errors\nimpl PersonService {\n    fn save_person_enhanced(&mut self, id: i32, name: String) -> Result<(), PersonError> {\n        if name.is_empty() || name.len() > 50 {\n            return Err(PersonError::InvalidName(name));\n        }\n        \n        // Simulate database operation that might fail\n        if id < 0 {\n            return Err(PersonError::DatabaseError(\"Negative IDs not allowed\".to_string()));\n        }\n        \n        self.people.insert(id, name);\n        Ok(())\n    }\n    \n    fn find_person_enhanced(&self, id: i32) -> Result<&String, PersonError> {\n        self.people.get(&id).ok_or(PersonError::NotFound(id))\n    }\n}\n\nfn demo_error_handling() {\n    let mut service = PersonService::new();\n    \n    // Handle different error types\n    match service.save_person_enhanced(-1, \"Invalid\".to_string()) {\n        Ok(()) => println!(\"Success\"),\n        Err(PersonError::NotFound(id)) => println!(\"Not found: {}\", id),\n        Err(PersonError::InvalidName(name)) => println!(\"Invalid name: {}\", name),\n        Err(PersonError::DatabaseError(msg)) => println!(\"DB Error: {}\", msg),\n    }\n}\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Option Combinators</strong> (click to expand)</summary>\n\nRewrite this deeply nested C# null-checking code using Rust `Option` combinators (`and_then`, `map`, `unwrap_or`):\n\n```csharp\nstring GetCityName(User? user)\n{\n    if (user != null)\n        if (user.Address != null)\n            if (user.Address.City != null)\n                return user.Address.City.ToUpper();\n    return \"UNKNOWN\";\n}\n```\n\nUse these Rust types:\n```rust\nstruct User { address: Option<Address> }\nstruct Address { city: Option<String> }\n```\n\nWrite it as a **single expression** with no `if let` or `match`.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nstruct User { address: Option<Address> }\nstruct Address { city: Option<String> }\n\nfn get_city_name(user: Option<&User>) -> String {\n    user.and_then(|u| u.address.as_ref())\n        .and_then(|a| a.city.as_ref())\n        .map(|c| c.to_uppercase())\n        .unwrap_or_else(|| \"UNKNOWN\".to_string())\n}\n\nfn main() {\n    let user = User {\n        address: Some(Address { city: Some(\"seattle\".to_string()) }),\n    };\n    assert_eq!(get_city_name(Some(&user)), \"SEATTLE\");\n    assert_eq!(get_city_name(None), \"UNKNOWN\");\n\n    let no_city = User { address: Some(Address { city: None }) };\n    assert_eq!(get_city_name(Some(&no_city)), \"UNKNOWN\");\n}\n```\n\n**Key insight**: `and_then` is Rust's `?.` operator for `Option`. Each step returns `Option`, and the chain short-circuits on `None` — exactly like C#'s null-conditional operator `?.`, but explicit and type-safe.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Exhaustive Pattern Matching: Compiler Guarantees vs Runtime Errors What you'll learn: Why C# switch expressions silently miss cases while Rust's match catches them at compile time, Option vs Nullable for null safety, and custom error types with Result . Difficulty: 🟡 Intermediate C# Switch Expressions - Still Incomplete Rust Pattern Matching - True Exhaustiveness Null Safety: Nullable vs Option C# Null Handling Evolution Rust Option System Option and Result Types Custom Error Types --- Exercises 🏋️ Exercise: Option Combinators (click to expand) Rewrite this deeply nested C# null-checking code using Rust Option combinators (andthen, map, unwrapor): Use these Rust types: Write it as a single expression with no if let or match. 🔑 Solution Key insight: andthen is Rust's ?. operator for Option. Each step returns Option, and the chain short-circuits on None — exactly like C#'s null-conditional operator ?., but explicit and type-safe.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "exhaustive-pattern-matching-compiler-guarantees-vs-runtime-errors",
+      "text": "Exhaustive Pattern Matching: Compiler Guarantees vs Runtime Errors"
+    },
+    {
+      "depth": 3,
+      "slug": "c-switch-expressions---still-incomplete",
+      "text": "C# Switch Expressions - Still Incomplete"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-pattern-matching---true-exhaustiveness",
+      "text": "Rust Pattern Matching - True Exhaustiveness"
+    },
+    {
+      "depth": 2,
+      "slug": "null-safety-nullablet-vs-optiont",
+      "text": "Null Safety: Nullable<T> vs Option<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "c-null-handling-evolution",
+      "text": "C# Null Handling Evolution"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-optiont-system",
+      "text": "Rust Option<T> System"
+    },
+    {
+      "depth": 3,
+      "slug": "option-and-result-types",
+      "text": "Option and Result Types"
+    },
+    {
+      "depth": 3,
+      "slug": "custom-error-types",
+      "text": "Custom Error Types"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 2,
+  "order": 12,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 7,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "exhaustive-pattern-matching-compiler-guarantees-vs-runtime-errors",
+      "text": "Exhaustive Pattern Matching: Compiler Guarantees vs Runtime Errors"
+    },
+    {
+      "depth": 3,
+      "slug": "c-switch-expressions---still-incomplete",
+      "text": "C# Switch Expressions - Still Incomplete"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-pattern-matching---true-exhaustiveness",
+      "text": "Rust Pattern Matching - True Exhaustiveness"
+    },
+    {
+      "depth": 2,
+      "slug": "null-safety-nullablet-vs-optiont",
+      "text": "Null Safety: Nullable<T> vs Option<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "c-null-handling-evolution",
+      "text": "C# Null Handling Evolution"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-optiont-system",
+      "text": "Rust Option<T> System"
+    },
+    {
+      "depth": 3,
+      "slug": "option-and-result-types",
+      "text": "Option and Result Types"
+    },
+    {
+      "depth": 3,
+      "slug": "custom-error-types",
+      "text": "Custom Error Types"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch06-1-exhaustive-matching-and-null-safety.md",
+  "summaryLabel": "Exhaustive Matching and Null Safety",
+  "title": "Exhaustive Pattern Matching: Compiler Guarantees vs Runtime Errors",
+  "titleRaw": "Exhaustive Pattern Matching: Compiler Guarantees vs Runtime Errors",
+  "totalCodeBlockCount": 30,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 144
+}

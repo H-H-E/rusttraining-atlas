@@ -1,0 +1,131 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch10-1-generics",
+  "chapterSlug": "ch10-1-generics",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "# Rust generics\n\n> **What you'll learn:** Generic type parameters, monomorphization (zero-cost generics), trait bounds, and how Rust generics compare to C++ templates — with better error messages and no SFINAE.\n\n- Generics allow the same algorithm or data structure to be reused across data types\n    - The generic parameter appears as an identifier within ```<>```, e.g.: ```<T>```. The parameter can have any legal identifier name, but is typically kept short for brevity\n    - The compiler performs monomorphization at compile time, i.e., it generates a new type for every variation of ```T``` that is encountered\n```rust\n// Returns a tuple of type <T> composed of left and right of type <T>\nfn pick<T>(x: u32, left: T, right: T) -> (T, T) {\n   if x == 42 {\n    (left, right) \n   } else {\n    (right, left)\n   }\n}\nfn main() {\n    let a = pick(42, true, false);\n    let b = pick(42, \"hello\", \"world\");\n    println!(\"{a:?}, {b:?}\");\n}\n```\n\n# Rust generics\n- Generics can also be applied to data types and associated methods. It is possible to specialize the implementation for a specific ```<T>``` (example: ```f32``` vs. ```u32```)\n```rust\n#[derive(Debug)] // We will discuss this later\nstruct Point<T> {\n    x : T,\n    y : T,\n}\nimpl<T> Point<T> {\n    fn new(x: T, y: T) -> Self {\n        Point {x, y}\n    }\n    fn set_x(&mut self, x: T) {\n         self.x = x;       \n    }\n    fn set_y(&mut self, y: T) {\n         self.y = y;       \n    }\n}\nimpl Point<f32> {\n    fn is_secret(&self) -> bool {\n        self.x == 42.0\n    }    \n}\nfn main() {\n    let mut p = Point::new(2, 4); // i32\n    let q = Point::new(2.0, 4.0); // f32\n    p.set_x(42);\n    p.set_y(43);\n    println!(\"{p:?} {q:?} {}\", q.is_secret());\n}\n```\n\n# Exercise: Generics\n\n🟢 **Starter**\n- Modify the ```Point``` type to use two different types (```T``` and ```U```) for x and y\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\n#[derive(Debug)]\nstruct Point<T, U> {\n    x: T,\n    y: U,\n}\n\nimpl<T, U> Point<T, U> {\n    fn new(x: T, y: U) -> Self {\n        Point { x, y }\n    }\n}\n\nfn main() {\n    let p1 = Point::new(42, 3.14);        // Point<i32, f64>\n    let p2 = Point::new(\"hello\", true);   // Point<&str, bool>\n    let p3 = Point::new(1u8, 1000u64);    // Point<u8, u64>\n    println!(\"{p1:?}\");\n    println!(\"{p2:?}\");\n    println!(\"{p3:?}\");\n}\n// Output:\n// Point { x: 42, y: 3.14 }\n// Point { x: \"hello\", y: true }\n// Point { x: 1, y: 1000 }\n```\n\n</details>\n\n### Combining Rust traits and generics\n- Traits can be used to place restrictions on generic types (constraints)\n- The constraint can be specified using a ```:``` after the generic type parameter, or using ```where```. The following defines a generic function ```get_area``` that takes any type ```T``` as long as it implements the ```ComputeArea``` ```trait```\n```rust\n    trait ComputeArea {\n        fn area(&self) -> u64;\n    }\n    fn get_area<T: ComputeArea>(t: &T) -> u64 {\n        t.area()\n    }\n```\n- [▶ Try it in the Rust Playground](https://play.rust-lang.org/)\n\n### Combining Rust traits and generics\n- It is possible to have multiple trait constraints\n```rust\ntrait Fish {}\ntrait Mammal {}\nstruct Shark;\nstruct Whale;\nimpl Fish for Shark {}\nimpl Fish for Whale {}\nimpl Mammal for Whale {}\nfn only_fish_and_mammals<T: Fish + Mammal>(_t: &T) {}\nfn main() {\n    let w = Whale {};\n    only_fish_and_mammals(&w);\n    let _s = Shark {};\n    // Won't compile\n    only_fish_and_mammals(&_s);\n}\n```\n\n### Rust traits constraints in data types\n- Trait constraints can be combined with generics in data types\n- In the following example, we define the ```PrintDescription``` ```trait``` and a generic ```struct``` ```Shape``` with a member constrained by the trait\n```rust\ntrait PrintDescription {\n    fn print_description(&self);\n}\nstruct Shape<S: PrintDescription> {\n    shape: S,\n}\n// Generic Shape implementation for any type that implements PrintDescription\nimpl<S: PrintDescription> Shape<S> {\n    fn print(&self) {\n        self.shape.print_description();\n    }\n}\n```\n- [▶ Try it in the Rust Playground](https://play.rust-lang.org/)\n\n# Exercise: Trait constraints and generics\n\n🟡 **Intermediate**\n- Implement a ```struct``` with a generic member ```cipher``` that implements ```CipherText```\n```rust\ntrait CipherText {\n    fn encrypt(&self);\n}\n// TO DO\n//struct Cipher<>\n\n```\n- Next, implement a method called ```encrypt``` on the ```struct``` ```impl``` that invokes ```encrypt``` on ```cipher```\n```rust\n// TO DO\nimpl for Cipher<> {}\n```\n- Next, implement ```CipherText``` on two structs called ```CipherOne``` and ```CipherTwo``` (just ```println()``` is fine). Create ```CipherOne``` and ```CipherTwo```, and use ```Cipher``` to invoke them\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\ntrait CipherText {\n    fn encrypt(&self);\n}\n\nstruct Cipher<T: CipherText> {\n    cipher: T,\n}\n\nimpl<T: CipherText> Cipher<T> {\n    fn encrypt(&self) {\n        self.cipher.encrypt();\n    }\n}\n\nstruct CipherOne;\nstruct CipherTwo;\n\nimpl CipherText for CipherOne {\n    fn encrypt(&self) {\n        println!(\"CipherOne encryption applied\");\n    }\n}\n\nimpl CipherText for CipherTwo {\n    fn encrypt(&self) {\n        println!(\"CipherTwo encryption applied\");\n    }\n}\n\nfn main() {\n    let c1 = Cipher { cipher: CipherOne };\n    let c2 = Cipher { cipher: CipherTwo };\n    c1.encrypt();\n    c2.encrypt();\n}\n// Output:\n// CipherOne encryption applied\n// CipherTwo encryption applied\n```\n\n</details>\n\n### Rust type state pattern and generics\n- Rust types can be used to enforce state machine transitions at *compile* time\n    - Consider a ```Drone``` with say two states: ```Idle``` and ```Flying```. In the ```Idle``` state, the only permitted method is ```takeoff()```. In the ```Flying``` state, we permit ```land()```\n    \n- One approach is to model the state machine using something like the following\n```rust\nenum DroneState {\n    Idle,\n    Flying\n}\nstruct Drone {x: u64, y: u64, z: u64, state: DroneState}  // x, y, z are coordinates\n```\n- This requires a lot of runtime checks to enforce the state machine semantics — [▶ try it](https://play.rust-lang.org/) to see why\n\n### Rust type state pattern generics\n- Generics allows us to enforce the state machine at *compile time*. This requires using a special generic called ```PhantomData<T>```\n- The ```PhantomData<T>``` is a ```zero-sized``` marker data type. In this case, we use it to represent the ```Idle``` and ```Flying``` states, but it has ```zero``` runtime size\n- Notice that the ```takeoff``` and ```land``` methods take ```self``` as a parameter. This is referred to as ```consuming``` (contrast with ```&self``` which uses borrowing). Basically, once we call the ```takeoff()``` on ```Drone<Idle>```, we can only get back a ```Drone<Flying>``` and viceversa\n```rust\nstruct Drone<T> {x: u64, y: u64, z: u64, state: PhantomData<T> }\nimpl Drone<Idle> {\n    fn takeoff(self) -> Drone<Flying> {...}\n}\nimpl Drone<Flying> {\n    fn land(self) -> Drone<Idle> { ...}\n}\n```\n    - [▶ Try it in the Rust Playground](https://play.rust-lang.org/)\n\n### Rust type state pattern generics\n- Key takeaways:\n    - States can be represented using structs (zero-size)\n    - We can combine the state ```T``` with ```PhantomData<T>``` (zero-size)\n    - Implementing the methods for a particular stage of the state machine is now just a matter of ```impl State<T>```\n    - Use a method that consumes ```self``` to transition from one state to another\n    - This gives us ```zero cost``` abstractions. The compiler can enforce the state machine at compile time and it's impossible to call methods unless the state is right\n\n### Rust builder pattern\n- The consume ```self``` can be useful for builder patterns\n- Consider a GPIO configuration with several dozen pins. The pins can be configured to high or low (default is low)\n```rust\n#[derive(default)]\nenum PinState {\n    #[default]\n    Low,\n    High,\n} \n#[derive(default)]\nstruct GPIOConfig {\n    pin0: PinState,\n    pin1: PinState\n    ... \n}\n```\n- The builder pattern can be used to construct a GPIO configuration by chaining — [▶ Try it](https://play.rust-lang.org/)\n\n\n",
+  "contentPlain": "Rust generics What you'll learn: Generic type parameters, monomorphization (zero-cost generics), trait bounds, and how Rust generics compare to C++ templates — with better error messages and no SFINAE. - Generics allow the same algorithm or data structure to be reused across data types - The generic parameter appears as an identifier within , e.g.: . The parameter can have any legal identifier name, but is typically kept short for brevity - The compiler performs monomorphization at compile time, i.e., it generates a new type for every variation of that is encountered Rust generics - Generics can also be applied to data types and associated methods. It is possible to specialize the implementation for a specific (example: vs. ) Exercise: Generics 🟢 Starter - Modify the type to use two different types ( and ) for x and y Solution (click to expand) Combining Rust traits and generics - Traits can be used to place restrictions on generic types (constraints) - The constraint can be specified using a after the generic type parameter, or using . The following defines a generic function that takes any type as long as it implements the - ▶ Try it in the Rust Playground Combining Rust traits and generics - It is possible to have multiple trait constraints Rust traits constraints in data types - Trait constraints can be combined with generics in data types - In the following example, we define the and a generic with a member constrained by the trait - ▶ Try it in the Rust Playground Exercise: Trait constraints and generics 🟡 Intermediate - Implement a with a generic member that implements - Next, implement a method called on the that invokes on - Next, implement on two structs called and (just is fine). Create and , and use to invoke them Solution (click to expand) Rust type state pattern and generics - Rust types can be used to enforce state machine transitions at compile time - Consider a with say two states: and . In the state, the only permitted method is . In the state, we permit - One approach is to model the state machine using something like the following - This requires a lot of runtime checks to enforce the state machine semantics — ▶ try it to see why Rust type state pattern generics - Generics allows us to enforce the state machine at compile time. This requires using a special generic called - The is a marker data type. In this case, we use it to represent the and states, but it has runtime size - Notice that the and methods take as a parameter. This is referred to as (contrast with which uses borrowing). Basically, once we call the on , we can only get back a and viceversa - ▶ Try it in the Rust Playground Rust type state pattern generics - Key takeaways: - States can be represented using structs (zero-size) - We can combine the state with (zero-size) - Implementing the methods for a particular stage of the state machine is now just a matter of - Use a method that consumes to transition from one state to another - This gives us abstractions. The compiler can enforce the state machine at compile time and it's impossible to call methods unless the state is right Rust builder pattern - The consume can be useful for builder patterns - Consider a GPIO configuration with several dozen pins. The pins can be configured to high or low (default is low) - The builder pattern can be used to construct a GPIO configuration by chaining — ▶ Try it",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "// Returns a tuple of type <T> composed of left and right of type <T>",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-generics",
+      "text": "Rust generics"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-generics-1",
+      "text": "Rust generics"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-generics",
+      "text": "Exercise: Generics"
+    },
+    {
+      "depth": 3,
+      "slug": "combining-rust-traits-and-generics",
+      "text": "Combining Rust traits and generics"
+    },
+    {
+      "depth": 3,
+      "slug": "combining-rust-traits-and-generics-1",
+      "text": "Combining Rust traits and generics"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-traits-constraints-in-data-types",
+      "text": "Rust traits constraints in data types"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-trait-constraints-and-generics",
+      "text": "Exercise: Trait constraints and generics"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-type-state-pattern-and-generics",
+      "text": "Rust type state pattern and generics"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-type-state-pattern-generics",
+      "text": "Rust type state pattern generics"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-type-state-pattern-generics-1",
+      "text": "Rust type state pattern generics"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-builder-pattern",
+      "text": "Rust builder pattern"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 17,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 12,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "combining-rust-traits-and-generics",
+      "text": "Combining Rust traits and generics"
+    },
+    {
+      "depth": 3,
+      "slug": "combining-rust-traits-and-generics-1",
+      "text": "Combining Rust traits and generics"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-traits-constraints-in-data-types",
+      "text": "Rust traits constraints in data types"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-type-state-pattern-and-generics",
+      "text": "Rust type state pattern and generics"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-type-state-pattern-generics",
+      "text": "Rust type state pattern generics"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-type-state-pattern-generics-1",
+      "text": "Rust type state pattern generics"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-builder-pattern",
+      "text": "Rust builder pattern"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "c-cpp-book/src/ch10-1-generics.md",
+  "summaryLabel": "Generics",
+  "title": "Rust generics",
+  "titleRaw": "Rust generics",
+  "totalCodeBlockCount": 24,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 607
+}

@@ -1,0 +1,116 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch13-1-asyncawait-deep-dive",
+  "chapterSlug": "ch13-1-asyncawait-deep-dive",
+  "codeLanguages": [
+    "csharp",
+    "rust"
+  ],
+  "content": "## Async Programming: C# Task vs Rust Future\n\n> **What you'll learn:** Rust's lazy `Future` vs C#'s eager `Task`, the executor model (tokio),\n> cancellation via `Drop` + `select!` vs `CancellationToken`, and real-world patterns for concurrent requests.\n>\n> **Difficulty:** 🔴 Advanced\n\nC# developers are deeply familiar with `async`/`await`. Rust uses the same keywords but with a fundamentally different execution model.\n\n### The Executor Model\n\n```csharp\n// C# — The runtime provides a built-in thread pool and task scheduler\n// async/await \"just works\" out of the box\npublic async Task<string> FetchDataAsync(string url)\n{\n    using var client = new HttpClient();\n    return await client.GetStringAsync(url);  // Scheduled by .NET thread pool\n}\n// .NET manages the thread pool, task scheduling, and synchronization context\n```\n\n```rust\n// Rust — No built-in async runtime. You choose an executor.\n// The most popular is tokio.\nasync fn fetch_data(url: &str) -> Result<String, reqwest::Error> {\n    let body = reqwest::get(url).await?.text().await?;\n    Ok(body)\n}\n\n// You MUST have a runtime to execute async code:\n#[tokio::main]  // This macro sets up the tokio runtime\nasync fn main() {\n    let data = fetch_data(\"https://example.com\").await.unwrap();\n    println!(\"{}\", &data[..100]);\n}\n```\n\n### Future vs Task\n\n| | C# `Task<T>` | Rust `Future<Output = T>` |\n|---|---|---|\n| **Execution** | Starts immediately when created | **Lazy** — does nothing until `.await`ed |\n| **Runtime** | Built-in (CLR thread pool) | External (tokio, async-std, etc.) |\n| **Cancellation** | `CancellationToken` | Drop the `Future` (or `tokio::select!`) |\n| **State machine** | Compiler-generated | Compiler-generated |\n| **Size** | Heap-allocated | Stack-allocated until boxed |\n\n```rust\n// IMPORTANT: Futures are lazy in Rust!\nasync fn compute() -> i32 { println!(\"Computing!\"); 42 }\n\nlet future = compute();  // Nothing printed! Future not polled yet.\nlet result = future.await; // NOW \"Computing!\" is printed\n```\n\n```csharp\n// C# Tasks start immediately!\nvar task = ComputeAsync();  // \"Computing!\" printed immediately\nvar result = await task;    // Just waits for completion\n```\n\n### Cancellation: CancellationToken vs Drop / select!\n\n```csharp\n// C# — Cooperative cancellation with CancellationToken\npublic async Task ProcessAsync(CancellationToken ct)\n{\n    while (!ct.IsCancellationRequested)\n    {\n        await Task.Delay(1000, ct);  // Throws if cancelled\n        DoWork();\n    }\n}\n\nvar cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));\nawait ProcessAsync(cts.Token);\n```\n\n```rust\n// Rust — Cancellation by dropping the future, or with tokio::select!\nuse tokio::time::{sleep, Duration};\n\nasync fn process() {\n    loop {\n        sleep(Duration::from_secs(1)).await;\n        do_work();\n    }\n}\n\n// Timeout pattern with select!\nasync fn run_with_timeout() {\n    tokio::select! {\n        _ = process() => { println!(\"Completed\"); }\n        _ = sleep(Duration::from_secs(5)) => { println!(\"Timed out!\"); }\n    }\n    // When select! picks the timeout branch, the process() future is DROPPED\n    // —  automatic cleanup, no CancellationToken needed\n}\n```\n\n### Real-World Pattern: Concurrent Requests with Timeout\n\n```csharp\n// C# — Concurrent HTTP requests with timeout\npublic async Task<string[]> FetchAllAsync(string[] urls, CancellationToken ct)\n{\n    var tasks = urls.Select(url => httpClient.GetStringAsync(url, ct));\n    return await Task.WhenAll(tasks);\n}\n```\n\n```rust\n// Rust — Concurrent requests with tokio::join! or futures::join_all\nuse futures::future::join_all;\n\nasync fn fetch_all(urls: &[&str]) -> Vec<Result<String, reqwest::Error>> {\n    let futures = urls.iter().map(|url| reqwest::get(*url));\n    let responses = join_all(futures).await;\n\n    let mut results = Vec::new();\n    for resp in responses {\n        results.push(resp?.text().await);\n    }\n    results\n}\n\n// With timeout:\nasync fn fetch_all_with_timeout(urls: &[&str]) -> Result<Vec<String>, &'static str> {\n    tokio::time::timeout(\n        Duration::from_secs(10),\n        async {\n            let futures: Vec<_> = urls.iter()\n                .map(|url| async { reqwest::get(*url).await?.text().await })\n                .collect();\n            let results = join_all(futures).await;\n            results.into_iter().collect::<Result<Vec<_>, _>>()\n        }\n    )\n    .await\n    .map_err(|_| \"Request timed out\")?\n    .map_err(|_| \"Request failed\")\n}\n```\n\n<details>\n<summary><strong>🏋️ Exercise: Async Timeout Pattern</strong> (click to expand)</summary>\n\n**Challenge**: Write an async function that fetches from two URLs concurrently, returns whichever responds first, and cancels the other. (This is `Task.WhenAny` in C#.)\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse tokio::time::{sleep, Duration};\n\n// Simulated async fetch\nasync fn fetch(url: &str, delay_ms: u64) -> String {\n    sleep(Duration::from_millis(delay_ms)).await;\n    format!(\"Response from {url}\")\n}\n\nasync fn fetch_first(url1: &str, url2: &str) -> String {\n    tokio::select! {\n        result = fetch(url1, 200) => {\n            println!(\"URL 1 won\");\n            result\n        }\n        result = fetch(url2, 500) => {\n            println!(\"URL 2 won\");\n            result\n        }\n    }\n    // The losing branch's future is automatically dropped (cancelled)\n}\n\n#[tokio::main]\nasync fn main() {\n    let result = fetch_first(\"https://fast.api\", \"https://slow.api\").await;\n    println!(\"{result}\");\n}\n```\n\n**Key takeaway**: `tokio::select!` is Rust's equivalent of `Task.WhenAny` — it races multiple futures, completes when the first one finishes, and drops (cancels) the rest.\n\n</details>\n</details>\n\n### Spawning Independent Tasks with `tokio::spawn`\n\nIn C#, `Task.Run` launches work that runs independently of the caller. Rust's equivalent is `tokio::spawn`:\n\n```rust\nuse tokio::task;\n\nasync fn background_work() {\n    // Runs independently — even if the caller's future is dropped\n    let handle = task::spawn(async {\n        tokio::time::sleep(Duration::from_secs(2)).await;\n        42\n    });\n\n    // Do other work while the spawned task runs...\n    println!(\"Doing other work\");\n\n    // Await the result when you need it\n    let result = handle.await.unwrap(); // 42\n}\n```\n\n```csharp\n// C# equivalent\nvar task = Task.Run(async () => {\n    await Task.Delay(2000);\n    return 42;\n});\n// Do other work...\nvar result = await task;\n```\n\n**Key difference**: A regular `async {}` block is lazy — it does nothing until awaited. `tokio::spawn` launches it on the runtime immediately, like C#'s `Task.Run`.\n\n### Pin: Why Rust Async Has a Concept C# Doesn't\n\nC# developers never encounter `Pin` — the CLR's garbage collector moves objects freely and updates all references automatically. Rust has no GC. When the compiler transforms an `async fn` into a state machine, that struct may contain internal pointers to its own fields. Moving the struct would invalidate those pointers.\n\n`Pin<T>` is a wrapper that says: **\"this value will not be moved in memory.\"**\n\n```rust\n// You'll see Pin in these contexts:\ntrait Future {\n    type Output;\n    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;\n    //           ^^^^^^^^^^^^^^ pinned — internal references stay valid\n}\n\n// Returning a boxed future from a trait:\nfn make_future() -> Pin<Box<dyn Future<Output = i32> + Send>> {\n    Box::pin(async { 42 })\n}\n```\n\n**In practice, you almost never write `Pin` yourself.** The `async fn` and `.await` syntax handles it. You'll encounter it only in:\n- Compiler error messages (follow the suggestion)\n- `tokio::select!` (use the `pin!()` macro)\n- Trait methods returning `dyn Future` (use `Box::pin(async { ... })`)\n\n> **Want the deep dive?** The companion [Async Rust Training](../../async-book/src/ch04-pin-and-unpin.md) covers Pin, Unpin, self-referential structs, and structural pinning in full detail.\n\n***\n\n\n",
+  "contentPlain": "Async Programming: C# Task vs Rust Future What you'll learn: Rust's lazy Future vs C#'s eager Task, the executor model (tokio), cancellation via Drop + select! vs CancellationToken, and real-world patterns for concurrent requests. Difficulty: 🔴 Advanced C# developers are deeply familiar with async/await. Rust uses the same keywords but with a fundamentally different execution model. The Executor Model Future vs Task | | C# Task | Rust Future | |---|---|---| | Execution | Starts immediately when created | Lazy — does nothing until .awaited | | Runtime | Built-in (CLR thread pool) | External (tokio, async-std, etc.) | | Cancellation | CancellationToken | Drop the Future (or tokio::select!) | | State machine | Compiler-generated | Compiler-generated | | Size | Heap-allocated | Stack-allocated until boxed | Cancellation: CancellationToken vs Drop / select! Real-World Pattern: Concurrent Requests with Timeout 🏋️ Exercise: Async Timeout Pattern (click to expand) Challenge: Write an async function that fetches from two URLs concurrently, returns whichever responds first, and cancels the other. (This is Task.WhenAny in C#.) 🔑 Solution Key takeaway: tokio::select! is Rust's equivalent of Task.WhenAny — it races multiple futures, completes when the first one finishes, and drops (cancels) the rest. Spawning Independent Tasks with tokio::spawn In C#, Task.Run launches work that runs independently of the caller. Rust's equivalent is tokio::spawn: Key difference: A regular async {} block is lazy — it does nothing until awaited. tokio::spawn launches it on the runtime immediately, like C#'s Task.Run. Pin: Why Rust Async Has a Concept C# Doesn't C# developers never encounter Pin — the CLR's garbage collector moves objects freely and updates all references automatically. Rust has no GC. When the compiler transforms an async fn into a state machine, that struct may contain internal pointers to its own fields. Moving the struct would invalidate those pointers. Pin is a wrapper that says: \"this value will not be moved in memory.\" In practice, you almost never write Pin yourself. The async fn and .await syntax handles it. You'll encounter it only in: - Compiler error messages (follow the suggestion) - tokio::select! (use the pin!() macro) - Trait methods returning dyn Future (use Box::pin(async { ... })) Want the deep dive? The companion Async Rust Training covers Pin, Unpin, self-referential structs, and structural pinning in full detail.",
+  "contentType": "chapter",
+  "crossBookRoutes": [
+    "/books/async-book/ch04-pin-and-unpin"
+  ],
+  "depth": 0,
+  "difficulty": "advanced",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "async-programming-c-task-vs-rust-future",
+      "text": "Async Programming: C# Task vs Rust Future"
+    },
+    {
+      "depth": 3,
+      "slug": "the-executor-model",
+      "text": "The Executor Model"
+    },
+    {
+      "depth": 3,
+      "slug": "future-vs-task",
+      "text": "Future vs Task"
+    },
+    {
+      "depth": 3,
+      "slug": "cancellation-cancellationtoken-vs-drop--select",
+      "text": "Cancellation: CancellationToken vs Drop / select!"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-pattern-concurrent-requests-with-timeout",
+      "text": "Real-World Pattern: Concurrent Requests with Timeout"
+    },
+    {
+      "depth": 3,
+      "slug": "spawning-independent-tasks-with-tokiospawn",
+      "text": "Spawning Independent Tasks with tokio::spawn"
+    },
+    {
+      "depth": 3,
+      "slug": "pin-why-rust-async-has-a-concept-c-doesnt",
+      "text": "Pin: Why Rust Async Has a Concept C# Doesn't"
+    }
+  ],
+  "localLinks": [
+    "/books/async-book/ch04-pin-and-unpin"
+  ],
+  "mermaidCount": 0,
+  "order": 28,
+  "partTitle": "Part II — Concurrency & Systems",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 7,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "async-programming-c-task-vs-rust-future",
+      "text": "Async Programming: C# Task vs Rust Future"
+    },
+    {
+      "depth": 3,
+      "slug": "the-executor-model",
+      "text": "The Executor Model"
+    },
+    {
+      "depth": 3,
+      "slug": "future-vs-task",
+      "text": "Future vs Task"
+    },
+    {
+      "depth": 3,
+      "slug": "cancellation-cancellationtoken-vs-drop--select",
+      "text": "Cancellation: CancellationToken vs Drop / select!"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-pattern-concurrent-requests-with-timeout",
+      "text": "Real-World Pattern: Concurrent Requests with Timeout"
+    },
+    {
+      "depth": 3,
+      "slug": "spawning-independent-tasks-with-tokiospawn",
+      "text": "Spawning Independent Tasks with tokio::spawn"
+    },
+    {
+      "depth": 3,
+      "slug": "pin-why-rust-async-has-a-concept-c-doesnt",
+      "text": "Pin: Why Rust Async Has a Concept C# Doesn't"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch13-1-asyncawait-deep-dive.md",
+  "summaryLabel": "Async/Await Deep Dive",
+  "title": "Async Programming: C# Task vs Rust Future",
+  "titleRaw": "Async Programming: C# Task vs Rust Future",
+  "totalCodeBlockCount": 24,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 380
+}

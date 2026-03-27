@@ -1,0 +1,216 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch17-best-practices",
+  "chapterSlug": "ch17-best-practices",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "# Rust Best Practices Summary\n\n> **What you'll learn:** Practical guidelines for writing idiomatic Rust — code organization, naming conventions, error handling patterns, and documentation. A quick-reference chapter you'll return to often.\n\n## Code Organization\n- **Prefer small functions**: Easy to test and reason about\n- **Use descriptive names**: `calculate_total_price()` vs `calc()`\n- **Group related functionality**: Use modules and separate files\n- **Write documentation**: Use `///` for public APIs\n\n## Error Handling\n- **Avoid `unwrap()` unless infallible**: Only use when you're 100% certain it won't panic\n```rust\n// Bad: Can panic\nlet value = some_option.unwrap();\n\n// Good: Handle the None case\nlet value = some_option.unwrap_or(default_value);\nlet value = some_option.unwrap_or_else(|| expensive_computation());\nlet value = some_option.unwrap_or_default(); // Uses Default trait\n\n// For Result<T, E>\nlet value = some_result.unwrap_or(fallback_value);\nlet value = some_result.unwrap_or_else(|err| {\n    eprintln!(\"Error occurred: {err}\");\n    default_value\n});\n```\n- **Use `expect()` with descriptive messages**: When unwrap is justified, explain why\n```rust\nlet config = std::env::var(\"CONFIG_PATH\")\n    .expect(\"CONFIG_PATH environment variable must be set\");\n```\n- **Return `Result<T, E>` for fallible operations**: Let callers decide how to handle errors\n- **Use `thiserror` for custom error types**: More ergonomic than manual implementations\n```rust\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\npub enum MyError {\n    #[error(\"IO error: {0}\")]\n    Io(#[from] std::io::Error),\n    \n    #[error(\"Parse error: {message}\")]\n    Parse { message: String },\n    \n    #[error(\"Value {value} is out of range\")]\n    OutOfRange { value: i32 },\n}\n```\n- **Chain errors with `?` operator**: Propagate errors up the call stack\n- **Prefer `thiserror` over `anyhow`**: Our team convention is to define explicit error\n  enums with `#[derive(thiserror::Error)]` so callers can match on specific variants.\n  `anyhow::Error` is convenient for quick prototyping but erases the error type, making\n  it harder for callers to handle specific failures. Use `thiserror` for library and\n  production code; reserve `anyhow` for throwaway scripts or top-level binaries where\n  you only need to print the error.\n- **When `unwrap()` is acceptable**:\n  - **Unit tests**: `assert_eq!(result.unwrap(), expected)`\n  - **Prototyping**: Quick and dirty code that you'll replace\n  - **Infallible operations**: When you can prove it won't fail\n```rust\nlet numbers = vec![1, 2, 3];\nlet first = numbers.get(0).unwrap(); // Safe: we just created the vec with elements\n\n// Better: Use expect() with explanation\nlet first = numbers.get(0).expect(\"numbers vec is non-empty by construction\");\n```\n- **Fail fast**: Check preconditions early and return errors immediately\n\n## Memory Management\n- **Prefer borrowing over cloning**: Use `&T` instead of cloning when possible\n- **Use `Rc<T>` sparingly**: Only when you need shared ownership\n- **Limit lifetimes**: Use scopes `{}` to control when values are dropped\n- **Avoid `RefCell<T>` in public APIs**: Keep interior mutability internal\n\n## Performance\n- **Profile before optimizing**: Use `cargo bench` and profiling tools\n- **Prefer iterators over loops**: More readable and often faster\n- **Use `&str` over `String`**: When you don't need ownership\n- **Consider `Box<T>` for large stack objects**: Move them to heap if needed\n\n## Essential Traits to Implement\n\n### Core Traits Every Type Should Consider\n\nWhen creating custom types, consider implementing these fundamental traits to make your types feel native to Rust:\n\n#### **Debug and Display**\n```rust\nuse std::fmt;\n\n#[derive(Debug)]  // Automatic implementation for debugging\nstruct Person {\n    name: String,\n    age: u32,\n}\n\n// Manual Display implementation for user-facing output\nimpl fmt::Display for Person {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"{} (age {})\", self.name, self.age)\n    }\n}\n\n// Usage:\nlet person = Person { name: \"Alice\".to_string(), age: 30 };\nprintln!(\"{:?}\", person);  // Debug: Person { name: \"Alice\", age: 30 }\nprintln!(\"{}\", person);    // Display: Alice (age 30)\n```\n\n#### **Clone and Copy**\n```rust\n// Copy: Implicit duplication for small, simple types\n#[derive(Debug, Clone, Copy)]\nstruct Point {\n    x: i32,\n    y: i32,\n}\n\n// Clone: Explicit duplication for complex types\n#[derive(Debug, Clone)]\nstruct Person {\n    name: String,  // String doesn't implement Copy\n    age: u32,\n}\n\nlet p1 = Point { x: 1, y: 2 };\nlet p2 = p1;  // Copy (implicit)\n\nlet person1 = Person { name: \"Bob\".to_string(), age: 25 };\nlet person2 = person1.clone();  // Clone (explicit)\n```\n\n#### **PartialEq and Eq**\n```rust\n#[derive(Debug, PartialEq, Eq)]\nstruct UserId(u64);\n\n#[derive(Debug, PartialEq)]\nstruct Temperature {\n    celsius: f64,  // f64 doesn't implement Eq (due to NaN)\n}\n\nlet id1 = UserId(123);\nlet id2 = UserId(123);\nassert_eq!(id1, id2);  // Works because of PartialEq\n\nlet temp1 = Temperature { celsius: 20.0 };\nlet temp2 = Temperature { celsius: 20.0 };\nassert_eq!(temp1, temp2);  // Works with PartialEq\n```\n\n#### **PartialOrd and Ord**\n```rust\n#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]\nstruct Priority(u8);\n\nlet high = Priority(1);\nlet low = Priority(10);\nassert!(high < low);  // Lower numbers = higher priority\n\n// Use in collections\nlet mut priorities = vec![Priority(5), Priority(1), Priority(8)];\npriorities.sort();  // Works because Priority implements Ord\n```\n\n#### **Default**\n```rust\n#[derive(Debug, Default)]\nstruct Config {\n    debug: bool,           // false (default)\n    max_connections: u32,  // 0 (default)\n    timeout: Option<u64>,  // None (default)\n}\n\n// Custom Default implementation\nimpl Default for Config {\n    fn default() -> Self {\n        Config {\n            debug: false,\n            max_connections: 100,  // Custom default\n            timeout: Some(30),     // Custom default\n        }\n    }\n}\n\nlet config = Config::default();\nlet config = Config { debug: true, ..Default::default() };  // Partial override\n```\n\n#### **From and Into**\n```rust\nstruct UserId(u64);\nstruct UserName(String);\n\n// Implement From, and Into comes for free\nimpl From<u64> for UserId {\n    fn from(id: u64) -> Self {\n        UserId(id)\n    }\n}\n\nimpl From<String> for UserName {\n    fn from(name: String) -> Self {\n        UserName(name)\n    }\n}\n\nimpl From<&str> for UserName {\n    fn from(name: &str) -> Self {\n        UserName(name.to_string())\n    }\n}\n\n// Usage:\nlet user_id: UserId = 123u64.into();         // Using Into\nlet user_id = UserId::from(123u64);          // Using From\nlet username = UserName::from(\"alice\");      // &str -> UserName\nlet username: UserName = \"bob\".into();       // Using Into\n```\n\n#### **TryFrom and TryInto**\n```rust\nuse std::convert::TryFrom;\n\nstruct PositiveNumber(u32);\n\n#[derive(Debug)]\nstruct NegativeNumberError;\n\nimpl TryFrom<i32> for PositiveNumber {\n    type Error = NegativeNumberError;\n    \n    fn try_from(value: i32) -> Result<Self, Self::Error> {\n        if value >= 0 {\n            Ok(PositiveNumber(value as u32))\n        } else {\n            Err(NegativeNumberError)\n        }\n    }\n}\n\n// Usage:\nlet positive = PositiveNumber::try_from(42)?;     // Ok(PositiveNumber(42))\nlet error = PositiveNumber::try_from(-5);         // Err(NegativeNumberError)\n```\n\n#### **Serde (for serialization)**\n```rust\nuse serde::{Deserialize, Serialize};\n\n#[derive(Debug, Serialize, Deserialize)]\nstruct User {\n    id: u64,\n    name: String,\n    email: String,\n}\n\n// Automatic JSON serialization/deserialization\nlet user = User {\n    id: 1,\n    name: \"Alice\".to_string(),\n    email: \"alice@example.com\".to_string(),\n};\n\nlet json = serde_json::to_string(&user)?;\nlet deserialized: User = serde_json::from_str(&json)?;\n```\n\n### Trait Implementation Checklist\n\nFor any new type, consider this checklist:\n\n```rust\n#[derive(\n    Debug,          // [OK] Always implement for debugging\n    Clone,          // [OK] If the type should be duplicatable\n    PartialEq,      // [OK] If the type should be comparable\n    Eq,             // [OK] If comparison is reflexive/transitive\n    PartialOrd,     // [OK] If the type has ordering\n    Ord,            // [OK] If ordering is total\n    Hash,           // [OK] If type will be used as HashMap key\n    Default,        // [OK] If there's a sensible default value\n)]\nstruct MyType {\n    // fields...\n}\n\n// Manual implementations to consider:\nimpl Display for MyType { /* user-facing representation */ }\nimpl From<OtherType> for MyType { /* convenient conversion */ }\nimpl TryFrom<FallibleType> for MyType { /* fallible conversion */ }\n```\n\n### When NOT to Implement Traits\n\n- **Don't implement Copy for types with heap data**: `String`, `Vec`, `HashMap` etc.\n- **Don't implement Eq if values can be NaN**: Types containing `f32`/`f64`\n- **Don't implement Default if there's no sensible default**: File handles, network connections\n- **Don't implement Clone if cloning is expensive**: Large data structures (consider `Rc<T>` instead)\n\n### Summary: Trait Benefits\n\n| Trait | Benefit | When to Use |\n|-------|---------|-------------|\n| `Debug` | `println!(\"{:?}\", value)` | Always (except rare cases) |\n| `Display` | `println!(\"{}\", value)` | User-facing types |\n| `Clone` | `value.clone()` | When explicit duplication makes sense |\n| `Copy` | Implicit duplication | Small, simple types |\n| `PartialEq` | `==` and `!=` operators | Most types |\n| `Eq` | Reflexive equality | When equality is mathematically sound |\n| `PartialOrd` | `<`, `>`, `<=`, `>=` | Types with natural ordering |\n| `Ord` | `sort()`, `BinaryHeap` | When ordering is total |\n| `Hash` | `HashMap` keys | Types used as map keys |\n| `Default` | `Default::default()` | Types with obvious defaults |\n| `From/Into` | Convenient conversions | Common type conversions |\n| `TryFrom/TryInto` | Fallible conversions | Conversions that can fail |\n\n----\n\n----\n\n\n",
+  "contentPlain": "Rust Best Practices Summary What you'll learn: Practical guidelines for writing idiomatic Rust — code organization, naming conventions, error handling patterns, and documentation. A quick-reference chapter you'll return to often. Code Organization - Prefer small functions: Easy to test and reason about - Use descriptive names: calculatetotalprice() vs calc() - Group related functionality: Use modules and separate files - Write documentation: Use /// for public APIs Error Handling - Avoid unwrap() unless infallible: Only use when you're 100% certain it won't panic - Use expect() with descriptive messages: When unwrap is justified, explain why - Return Result for fallible operations: Let callers decide how to handle errors - Use thiserror for custom error types: More ergonomic than manual implementations - Chain errors with ? operator: Propagate errors up the call stack - Prefer thiserror over anyhow: Our team convention is to define explicit error enums with #[derive(thiserror::Error)] so callers can match on specific variants. anyhow::Error is convenient for quick prototyping but erases the error type, making it harder for callers to handle specific failures. Use thiserror for library and production code; reserve anyhow for throwaway scripts or top-level binaries where you only need to print the error. - When unwrap() is acceptable: - Unit tests: asserteq!(result.unwrap(), expected) - Prototyping: Quick and dirty code that you'll replace - Infallible operations: When you can prove it won't fail - Fail fast: Check preconditions early and return errors immediately Memory Management - Prefer borrowing over cloning: Use &T instead of cloning when possible - Use Rc sparingly: Only when you need shared ownership - Limit lifetimes: Use scopes {} to control when values are dropped - Avoid RefCell in public APIs: Keep interior mutability internal Performance - Profile before optimizing: Use cargo bench and profiling tools - Prefer iterators over loops: More readable and often faster - Use &str over String: When you don't need ownership - Consider Box for large stack objects: Move them to heap if needed Essential Traits to Implement Core Traits Every Type Should Consider When creating custom types, consider implementing these fundamental traits to make your types feel native to Rust: Debug and Display Clone and Copy PartialEq and Eq PartialOrd and Ord Default From and Into TryFrom and TryInto Serde (for serialization) Trait Implementation Checklist For any new type, consider this checklist: When NOT to Implement Traits - Don't implement Copy for types with heap data: String, Vec, HashMap etc. - Don't implement Eq if values can be NaN: Types containing f32/f64 - Don't implement Default if there's no sensible default: File handles, network connections - Don't implement Clone if cloning is expensive: Large data structures (consider Rc instead) Summary: Trait Benefits | Trait | Benefit | When to Use | |-------|---------|-------------| | Debug | println!(\"{:?}\", value) | Always (except rare cases) | | Display | println!(\"{}\", value) | User-facing types | | Clone | value.clone() | When explicit duplication makes sense | | Copy | Implicit duplication | Small, simple types | | PartialEq | == and != operators | Most types | | Eq | Reflexive equality | When equality is mathematically sound | | PartialOrd | , = | Types with natural ordering | | Ord | sort(), BinaryHeap | When ordering is total | | Hash | HashMap keys | Types used as map keys | | Default | Default::default() | Types with obvious defaults | | From/Into | Convenient conversions | Common type conversions | | TryFrom/TryInto | Fallible conversions | Conversions that can fail | ---- ----",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "// Bad: Can panic",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-best-practices-summary",
+      "text": "Rust Best Practices Summary"
+    },
+    {
+      "depth": 2,
+      "slug": "code-organization",
+      "text": "Code Organization"
+    },
+    {
+      "depth": 2,
+      "slug": "error-handling",
+      "text": "Error Handling"
+    },
+    {
+      "depth": 2,
+      "slug": "memory-management",
+      "text": "Memory Management"
+    },
+    {
+      "depth": 2,
+      "slug": "performance",
+      "text": "Performance"
+    },
+    {
+      "depth": 2,
+      "slug": "essential-traits-to-implement",
+      "text": "Essential Traits to Implement"
+    },
+    {
+      "depth": 3,
+      "slug": "core-traits-every-type-should-consider",
+      "text": "Core Traits Every Type Should Consider"
+    },
+    {
+      "depth": 4,
+      "slug": "debug-and-display",
+      "text": "Debug and Display"
+    },
+    {
+      "depth": 4,
+      "slug": "clone-and-copy",
+      "text": "Clone and Copy"
+    },
+    {
+      "depth": 4,
+      "slug": "partialeq-and-eq",
+      "text": "PartialEq and Eq"
+    },
+    {
+      "depth": 4,
+      "slug": "partialord-and-ord",
+      "text": "PartialOrd and Ord"
+    },
+    {
+      "depth": 4,
+      "slug": "default",
+      "text": "Default"
+    },
+    {
+      "depth": 4,
+      "slug": "from-and-into",
+      "text": "From and Into"
+    },
+    {
+      "depth": 4,
+      "slug": "tryfrom-and-tryinto",
+      "text": "TryFrom and TryInto"
+    },
+    {
+      "depth": 4,
+      "slug": "serde-for-serialization",
+      "text": "Serde (for serialization)"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-implementation-checklist",
+      "text": "Trait Implementation Checklist"
+    },
+    {
+      "depth": 3,
+      "slug": "when-not-to-implement-traits",
+      "text": "When NOT to Implement Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "summary-trait-benefits",
+      "text": "Summary: Trait Benefits"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 27,
+  "partTitle": "Part III — Best Practices & Reference",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 13,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "code-organization",
+      "text": "Code Organization"
+    },
+    {
+      "depth": 2,
+      "slug": "error-handling",
+      "text": "Error Handling"
+    },
+    {
+      "depth": 2,
+      "slug": "memory-management",
+      "text": "Memory Management"
+    },
+    {
+      "depth": 2,
+      "slug": "performance",
+      "text": "Performance"
+    },
+    {
+      "depth": 2,
+      "slug": "essential-traits-to-implement",
+      "text": "Essential Traits to Implement"
+    },
+    {
+      "depth": 3,
+      "slug": "core-traits-every-type-should-consider",
+      "text": "Core Traits Every Type Should Consider"
+    },
+    {
+      "depth": 4,
+      "slug": "debug-and-display",
+      "text": "Debug and Display"
+    },
+    {
+      "depth": 4,
+      "slug": "clone-and-copy",
+      "text": "Clone and Copy"
+    },
+    {
+      "depth": 4,
+      "slug": "partialeq-and-eq",
+      "text": "PartialEq and Eq"
+    },
+    {
+      "depth": 4,
+      "slug": "partialord-and-ord",
+      "text": "PartialOrd and Ord"
+    },
+    {
+      "depth": 4,
+      "slug": "default",
+      "text": "Default"
+    },
+    {
+      "depth": 4,
+      "slug": "from-and-into",
+      "text": "From and Into"
+    },
+    {
+      "depth": 4,
+      "slug": "tryfrom-and-tryinto",
+      "text": "TryFrom and TryInto"
+    },
+    {
+      "depth": 4,
+      "slug": "serde-for-serialization",
+      "text": "Serde (for serialization)"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-implementation-checklist",
+      "text": "Trait Implementation Checklist"
+    },
+    {
+      "depth": 3,
+      "slug": "when-not-to-implement-traits",
+      "text": "When NOT to Implement Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "summary-trait-benefits",
+      "text": "Summary: Trait Benefits"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "c-cpp-book/src/ch17-best-practices.md",
+  "summaryLabel": "17. Best Practices",
+  "title": "Rust Best Practices Summary",
+  "titleRaw": "Rust Best Practices Summary",
+  "totalCodeBlockCount": 26,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 586
+}

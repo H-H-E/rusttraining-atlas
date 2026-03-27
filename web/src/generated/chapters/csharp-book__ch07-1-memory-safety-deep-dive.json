@@ -1,0 +1,123 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch07-1-memory-safety-deep-dive",
+  "chapterSlug": "ch07-1-memory-safety-deep-dive",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## References vs Pointers\n\n> **What you'll learn:** Rust references vs C# pointers and unsafe contexts, lifetime basics,\n> and why compile-time safety proofs are stronger than C#'s runtime checks (bounds checking, null guards).\n>\n> **Difficulty:** 🟡 Intermediate\n\n### C# Pointers (Unsafe Context)\n```csharp\n// C# unsafe pointers (rarely used)\nunsafe void UnsafeExample()\n{\n    int value = 42;\n    int* ptr = &value;  // Pointer to value\n    *ptr = 100;         // Dereference and modify\n    Console.WriteLine(value);  // 100\n}\n```\n\n### Rust References (Safe by Default)\n```rust\n// Rust references (always safe)\nfn safe_example() {\n    let mut value = 42;\n    let ptr = &mut value;  // Mutable reference\n    *ptr = 100;           // Dereference and modify\n    println!(\"{}\", value); // 100\n}\n\n// No \"unsafe\" keyword needed - borrow checker ensures safety\n```\n\n### Lifetime Basics for C# Developers\n```csharp\n// C# - Can return references that might become invalid\npublic class LifetimeIssues\n{\n    public string GetFirstWord(string input)\n    {\n        return input.Split(' ')[0];  // Returns new string (safe)\n    }\n    \n    public unsafe char* GetFirstChar(string input)\n    {\n        // This would be dangerous - returning pointer to managed memory\n        fixed (char* ptr = input)\n            return ptr;  // ❌ Bad: ptr becomes invalid after method ends\n    }\n}\n```\n\n```rust\n// Rust - Lifetime checking prevents dangling references\nfn get_first_word(input: &str) -> &str {\n    input.split_whitespace().next().unwrap_or(\"\")\n    // ✅ Safe: returned reference has same lifetime as input\n}\n\nfn invalid_reference() -> &str {\n    let temp = String::from(\"hello\");\n    &temp  // ❌ Compile error: temp doesn't live long enough\n    // temp would be dropped at end of function\n}\n\nfn valid_reference() -> String {\n    let temp = String::from(\"hello\");\n    temp  // ✅ Works: ownership is transferred to caller\n}\n```\n\n***\n\n## Memory Safety: Runtime Checks vs Compile-Time Proofs\n\n### C# - Runtime Safety Net\n```csharp\n// C# relies on runtime checks and GC\npublic class Buffer\n{\n    private byte[] data;\n    \n    public Buffer(int size)\n    {\n        data = new byte[size];\n    }\n    \n    public void ProcessData(int index)\n    {\n        // Runtime bounds checking\n        if (index >= data.Length)\n            throw new IndexOutOfRangeException();\n            \n        data[index] = 42;  // Safe, but checked at runtime\n    }\n    \n    // Memory leaks still possible with events/static references\n    public static event Action<string> GlobalEvent;\n    \n    public void Subscribe()\n    {\n        GlobalEvent += HandleEvent;  // Can create memory leaks\n        // Forgot to unsubscribe - object won't be collected\n    }\n    \n    private void HandleEvent(string message) { /* ... */ }\n    \n    // Null reference exceptions are still possible\n    public void ProcessUser(User user)\n    {\n        Console.WriteLine(user.Name.ToUpper());  // NullReferenceException if user.Name is null\n    }\n    \n    // Array access can fail at runtime\n    public int GetValue(int[] array, int index)\n    {\n        return array[index];  // IndexOutOfRangeException possible\n    }\n}\n```\n\n### Rust - Compile-Time Guarantees\n```rust\nstruct Buffer {\n    data: Vec<u8>,\n}\n\nimpl Buffer {\n    fn new(size: usize) -> Self {\n        Buffer {\n            data: vec![0; size],\n        }\n    }\n    \n    fn process_data(&mut self, index: usize) {\n        // Bounds checking can be optimized away by compiler when proven safe\n        if let Some(item) = self.data.get_mut(index) {\n            *item = 42;  // Safe access, proven at compile time\n        }\n        // Or use indexing with explicit bounds check:\n        // self.data[index] = 42;  // Panics in debug, but memory-safe\n    }\n    \n    // Memory leaks impossible - ownership system prevents them\n    fn process_with_closure<F>(&mut self, processor: F) \n    where F: FnOnce(&mut Vec<u8>)\n    {\n        processor(&mut self.data);\n        // When processor goes out of scope, it's automatically cleaned up\n        // No way to create dangling references or memory leaks\n    }\n    \n    // Null pointer dereferences impossible - no null pointers!\n    fn process_user(&self, user: &User) {\n        println!(\"{}\", user.name.to_uppercase());  // user.name cannot be null\n    }\n    \n    // Array access is bounds-checked or explicitly unsafe\n    fn get_value(array: &[i32], index: usize) -> Option<i32> {\n        array.get(index).copied()  // Returns None if out of bounds\n    }\n    \n    // Or explicitly unsafe if you know what you're doing:\n    /// # Safety\n    /// `index` must be less than `array.len()`.\n    unsafe fn get_value_unchecked(array: &[i32], index: usize) -> i32 {\n        *array.get_unchecked(index)  // Fast but must prove bounds manually\n    }\n}\n\nstruct User {\n    name: String,  // String cannot be null in Rust\n}\n\n// Ownership prevents use-after-free\nfn ownership_example() {\n    let data = vec![1, 2, 3, 4, 5];\n    let reference = &data[0];  // Borrow data\n    \n    // drop(data);  // ERROR: cannot drop while borrowed\n    println!(\"{}\", reference);  // This is guaranteed safe\n}\n\n// Borrowing prevents data races\nfn borrowing_example(data: &mut Vec<i32>) {\n    let first = &data[0];  // Immutable borrow\n    // data.push(6);  // ERROR: cannot mutably borrow while immutably borrowed\n    println!(\"{}\", first);  // Guaranteed no data race\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C# Runtime Safety\"\n        CS_RUNTIME[\"Runtime Checks\"]\n        CS_GC[\"Garbage Collector\"]\n        CS_EXCEPTIONS[\"Exception Handling\"]\n        CS_BOUNDS[\"Runtime bounds checking\"]\n        CS_NULL[\"Null reference exceptions\"]\n        CS_LEAKS[\"Memory leaks possible\"]\n        CS_OVERHEAD[\"Performance overhead\"]\n        \n        CS_RUNTIME --> CS_BOUNDS\n        CS_RUNTIME --> CS_NULL\n        CS_GC --> CS_LEAKS\n        CS_EXCEPTIONS --> CS_OVERHEAD\n    end\n    \n    subgraph \"Rust Compile-Time Safety\"\n        RUST_OWNERSHIP[\"Ownership System\"]\n        RUST_BORROWING[\"Borrow Checker\"]\n        RUST_TYPES[\"Type System\"]\n        RUST_ZERO_COST[\"Zero-cost abstractions\"]\n        RUST_NO_NULL[\"No null pointers\"]\n        RUST_NO_LEAKS[\"No memory leaks\"]\n        RUST_FAST[\"Optimal performance\"]\n        \n        RUST_OWNERSHIP --> RUST_NO_LEAKS\n        RUST_BORROWING --> RUST_NO_NULL\n        RUST_TYPES --> RUST_ZERO_COST\n        RUST_ZERO_COST --> RUST_FAST\n    end\n    \n    style CS_NULL fill:#ffcdd2,color:#000\n    style CS_LEAKS fill:#ffcdd2,color:#000\n    style CS_OVERHEAD fill:#fff3e0,color:#000\n    style RUST_NO_NULL fill:#c8e6c9,color:#000\n    style RUST_NO_LEAKS fill:#c8e6c9,color:#000\n    style RUST_FAST fill:#c8e6c9,color:#000\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Spot the Safety Bug</strong> (click to expand)</summary>\n\nThis C# code has a subtle safety bug. Identify it, then write the Rust equivalent and explain why the Rust version **won't compile**:\n\n```csharp\npublic List<int> GetEvenNumbers(List<int> numbers)\n{\n    var result = new List<int>();\n    foreach (var n in numbers)\n    {\n        if (n % 2 == 0)\n        {\n            result.Add(n);\n            numbers.Remove(n);  // Bug: modifying collection while iterating\n        }\n    }\n    return result;\n}\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\n**C# bug**: Modifying `numbers` while iterating throws `InvalidOperationException` at *runtime*. Easy to miss in code review.\n\n```rust\nfn get_even_numbers(numbers: &mut Vec<i32>) -> Vec<i32> {\n    let mut result = Vec::new();\n    for &n in numbers.iter() {\n        if n % 2 == 0 {\n            result.push(n);\n            // numbers.retain(|&x| x != n);\n            // ❌ ERROR: cannot borrow `*numbers` as mutable because\n            //    it is also borrowed as immutable (by the iterator)\n        }\n    }\n    result\n}\n\n// Idiomatic Rust: use partition or retain\nfn get_even_numbers_idiomatic(numbers: &mut Vec<i32>) -> Vec<i32> {\n    let evens: Vec<i32> = numbers.iter().copied().filter(|n| n % 2 == 0).collect();\n    numbers.retain(|n| n % 2 != 0); // remove evens after iteration\n    evens\n}\n\nfn main() {\n    let mut nums = vec![1, 2, 3, 4, 5, 6];\n    let evens = get_even_numbers_idiomatic(&mut nums);\n    assert_eq!(evens, vec![2, 4, 6]);\n    assert_eq!(nums, vec![1, 3, 5]);\n}\n```\n\n**Key insight**: Rust's borrow checker prevents the entire *category* of \"mutate while iterating\" bugs at compile time. C# catches this at runtime; many languages don't catch it at all.\n\n</details>\n</details>\n\n***\n\n\n\n",
+  "contentPlain": "References vs Pointers What you'll learn: Rust references vs C# pointers and unsafe contexts, lifetime basics, and why compile-time safety proofs are stronger than C#'s runtime checks (bounds checking, null guards). Difficulty: 🟡 Intermediate C# Pointers (Unsafe Context) Rust References (Safe by Default) Lifetime Basics for C# Developers Memory Safety: Runtime Checks vs Compile-Time Proofs C# - Runtime Safety Net Rust - Compile-Time Guarantees --- Exercises 🏋️ Exercise: Spot the Safety Bug (click to expand) This C# code has a subtle safety bug. Identify it, then write the Rust equivalent and explain why the Rust version won't compile: 🔑 Solution C# bug: Modifying numbers while iterating throws InvalidOperationException at runtime. Easy to miss in code review. Key insight: Rust's borrow checker prevents the entire category of \"mutate while iterating\" bugs at compile time. C# catches this at runtime; many languages don't catch it at all.",
+  "contentType": "reference",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "references-vs-pointers",
+      "text": "References vs Pointers"
+    },
+    {
+      "depth": 3,
+      "slug": "c-pointers-unsafe-context",
+      "text": "C# Pointers (Unsafe Context)"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-references-safe-by-default",
+      "text": "Rust References (Safe by Default)"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetime-basics-for-c-developers",
+      "text": "Lifetime Basics for C# Developers"
+    },
+    {
+      "depth": 2,
+      "slug": "memory-safety-runtime-checks-vs-compile-time-proofs",
+      "text": "Memory Safety: Runtime Checks vs Compile-Time Proofs"
+    },
+    {
+      "depth": 3,
+      "slug": "c---runtime-safety-net",
+      "text": "C# - Runtime Safety Net"
+    },
+    {
+      "depth": 3,
+      "slug": "rust---compile-time-guarantees",
+      "text": "Rust - Compile-Time Guarantees"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 14,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 4,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "references-vs-pointers",
+      "text": "References vs Pointers"
+    },
+    {
+      "depth": 3,
+      "slug": "c-pointers-unsafe-context",
+      "text": "C# Pointers (Unsafe Context)"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-references-safe-by-default",
+      "text": "Rust References (Safe by Default)"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetime-basics-for-c-developers",
+      "text": "Lifetime Basics for C# Developers"
+    },
+    {
+      "depth": 2,
+      "slug": "memory-safety-runtime-checks-vs-compile-time-proofs",
+      "text": "Memory Safety: Runtime Checks vs Compile-Time Proofs"
+    },
+    {
+      "depth": 3,
+      "slug": "c---runtime-safety-net",
+      "text": "C# - Runtime Safety Net"
+    },
+    {
+      "depth": 3,
+      "slug": "rust---compile-time-guarantees",
+      "text": "Rust - Compile-Time Guarantees"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch07-1-memory-safety-deep-dive.md",
+  "summaryLabel": "Memory Safety Deep Dive",
+  "title": "References vs Pointers",
+  "titleRaw": "References vs Pointers",
+  "totalCodeBlockCount": 18,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 145
+}

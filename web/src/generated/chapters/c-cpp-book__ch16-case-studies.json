@@ -1,0 +1,128 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch16-case-studies",
+  "chapterSlug": "ch16-case-studies",
+  "codeLanguages": [
+    "cpp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "# Case Study Overview: C++ to Rust Translation\n\n> **What you'll learn:** Lessons from a real-world translation of ~100K lines of C++ to ~90K lines of Rust across ~20 crates. Five key transformation patterns and the architectural decisions behind them.\n\n- We translated a large C++ diagnostic system (~100K lines of C++) into a Rust implementation (~20 Rust crates, ~90K lines)\n- This section shows the **actual patterns** used — not toy examples, but real production code\n- The five key transformations:\n\n| **#** | **C++ Pattern** | **Rust Pattern** | **Impact** |\n|-------|----------------|-----------------|-----------|\n| 1 | Class hierarchy + `dynamic_cast` | Enum dispatch + `match` | ~400 → 0 dynamic_casts |\n| 2 | `shared_ptr` / `enable_shared_from_this` tree | Arena + index linkage | No reference cycles |\n| 3 | `Framework*` raw pointer in every module | `DiagContext<'a>` with lifetime borrowing | Compile-time validity |\n| 4 | God object  | Composable state structs | Testable, modular |\n| 5 | `vector<unique_ptr<Base>>` everywhere | Trait objects **only** where needed (~25 uses) | Static dispatch default |\n\n### Before and After Metrics\n\n| **Metric** | **C++ (Original)** | **Rust (Rewrite)** |\n|------------|---------------------|------------------------|\n| `dynamic_cast` / type downcasts | ~400 | 0 |\n| `virtual` / `override` methods | ~900 | ~25 (`Box<dyn Trait>`) |\n| Raw `new` allocations | ~200 | 0 (all owned types) |\n| `shared_ptr` / reference counting | ~10 (topology lib) | 0 (`Arc` only at FFI boundary) |\n| `enum class` definitions | ~60 | ~190 `pub enum` |\n| Pattern matching expressions | N/A | ~750 `match` |\n| God objects (>5K lines) | 2 | 0 |\n\n----\n\n# Case Study 1: Inheritance hierarchy → Enum dispatch\n\n## The C++ Pattern: Event Class Hierarchy\n```cpp\n// C++ original: Every GPU event type is a class inheriting from GpuEventBase\nclass GpuEventBase {\npublic:\n    virtual ~GpuEventBase() = default;\n    virtual void Process(DiagFramework* fw) = 0;\n    uint16_t m_recordId;\n    uint8_t  m_sensorType;\n    // ... common fields\n};\n\nclass GpuPcieDegradeEvent : public GpuEventBase {\npublic:\n    void Process(DiagFramework* fw) override;\n    uint8_t m_linkSpeed;\n    uint8_t m_linkWidth;\n};\n\nclass GpuPcieFatalEvent : public GpuEventBase { /* ... */ };\nclass GpuBootEvent : public GpuEventBase { /* ... */ };\n// ... 10+ event classes inheriting from GpuEventBase\n\n// Processing requires dynamic_cast:\nvoid ProcessEvents(std::vector<std::unique_ptr<GpuEventBase>>& events,\n                   DiagFramework* fw) {\n    for (auto& event : events) {\n        if (auto* degrade = dynamic_cast<GpuPcieDegradeEvent*>(event.get())) {\n            // handle degrade...\n        } else if (auto* fatal = dynamic_cast<GpuPcieFatalEvent*>(event.get())) {\n            // handle fatal...\n        }\n        // ... 10 more branches\n    }\n}\n```\n\n## The Rust Solution: Enum Dispatch\n```rust\n// Example: types.rs — No inheritance, no vtable, no dynamic_cast\n#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]\npub enum GpuEventKind {\n    PcieDegrade,\n    PcieFatal,\n    PcieUncorr,\n    Boot,\n    BaseboardState,\n    EccError,\n    OverTemp,\n    PowerRail,\n    ErotStatus,\n    Unknown,\n}\n```\n\n```rust\n// Example: manager.rs — Separate typed Vecs, no downcasting needed\npub struct GpuEventManager {\n    sku: SkuVariant,\n    degrade_events: Vec<GpuPcieDegradeEvent>,   // Concrete type, not Box<dyn>\n    fatal_events: Vec<GpuPcieFatalEvent>,\n    uncorr_events: Vec<GpuPcieUncorrEvent>,\n    boot_events: Vec<GpuBootEvent>,\n    baseboard_events: Vec<GpuBaseboardEvent>,\n    ecc_events: Vec<GpuEccEvent>,\n    // ... each event type gets its own Vec\n}\n\n// Accessors return typed slices — zero ambiguity\nimpl GpuEventManager {\n    pub fn degrade_events(&self) -> &[GpuPcieDegradeEvent] {\n        &self.degrade_events\n    }\n    pub fn fatal_events(&self) -> &[GpuPcieFatalEvent] {\n        &self.fatal_events\n    }\n}\n```\n\n### Why Not `Vec<Box<dyn GpuEvent>>`?\n- **The Wrong Approach** (literal translation): Put all events in one heterogeneous collection, then downcast — this is what C++ does with `vector<unique_ptr<Base>>`\n- **The Right Approach**: Separate typed Vecs eliminate *all* downcasting. Each consumer asks for exactly the event type it needs\n- **Performance**: Separate Vecs give better cache locality (all degrade events are contiguous in memory)\n\n----\n\n# Case Study 2: shared_ptr tree → Arena/index pattern\n\n## The C++ Pattern: Reference-Counted Tree\n```cpp\n// C++ topology library: PcieDevice uses enable_shared_from_this \n// because parent and child nodes both need to reference each other\nclass PcieDevice : public std::enable_shared_from_this<PcieDevice> {\npublic:\n    std::shared_ptr<PcieDevice> m_upstream;\n    std::vector<std::shared_ptr<PcieDevice>> m_downstream;\n    // ... device data\n    \n    void AddChild(std::shared_ptr<PcieDevice> child) {\n        child->m_upstream = shared_from_this();  // Parent ↔ child cycle!\n        m_downstream.push_back(child);\n    }\n};\n// Problem: parent→child and child→parent create reference cycles\n// Need weak_ptr to break cycles, but easy to forget\n```\n\n## The Rust Solution: Arena with Index Linkage\n```rust\n// Example: components.rs — Flat Vec owns all devices\npub struct PcieDevice {\n    pub base: PcieDeviceBase,\n    pub kind: PcieDeviceKind,\n\n    // Tree linkage via indices — no reference counting, no cycles\n    pub upstream_idx: Option<usize>,      // Index into the arena Vec\n    pub downstream_idxs: Vec<usize>,      // Indices into the arena Vec\n}\n\n// The \"arena\" is simply a Vec<PcieDevice> owned by the tree:\npub struct DeviceTree {\n    devices: Vec<PcieDevice>,  // Flat ownership — one Vec owns everything\n}\n\nimpl DeviceTree {\n    pub fn parent(&self, device_idx: usize) -> Option<&PcieDevice> {\n        self.devices[device_idx].upstream_idx\n            .map(|idx| &self.devices[idx])\n    }\n    \n    pub fn children(&self, device_idx: usize) -> Vec<&PcieDevice> {\n        self.devices[device_idx].downstream_idxs\n            .iter()\n            .map(|&idx| &self.devices[idx])\n            .collect()\n    }\n}\n```\n\n### Key Insight\n- **No `shared_ptr`, no `weak_ptr`, no `enable_shared_from_this`**\n- **No reference cycles possible** — indices are just `usize` values\n- **Better cache performance** — all devices in contiguous memory\n- **Simpler reasoning** — one owner (the Vec), many viewers (indices)\n\n```mermaid\ngraph LR\n    subgraph \"C++ shared_ptr Tree\"\n        A1[\"shared_ptr<Device>\"] -->|\"shared_ptr\"| B1[\"shared_ptr<Device>\"]\n        B1 -->|\"shared_ptr (parent)\"| A1\n        A1 -->|\"shared_ptr\"| C1[\"shared_ptr<Device>\"]\n        C1 -->|\"shared_ptr (parent)\"| A1\n        style A1 fill:#ff6b6b,color:#000\n        style B1 fill:#ffa07a,color:#000\n        style C1 fill:#ffa07a,color:#000\n    end\n\n    subgraph \"Rust Arena + Index\"\n        V[\"Vec<PcieDevice>\"]\n        V --> D0[\"[0] Root<br/>upstream: None<br/>down: [1,2]\"]\n        V --> D1[\"[1] Child<br/>upstream: Some(0)<br/>down: []\"]\n        V --> D2[\"[2] Child<br/>upstream: Some(0)<br/>down: []\"]\n        style V fill:#51cf66,color:#000\n        style D0 fill:#91e5a3,color:#000\n        style D1 fill:#91e5a3,color:#000\n        style D2 fill:#91e5a3,color:#000\n    end\n```\n\n----\n\n\n",
+  "contentPlain": "Case Study Overview: C++ to Rust Translation What you'll learn: Lessons from a real-world translation of 100K lines of C++ to 90K lines of Rust across 20 crates. Five key transformation patterns and the architectural decisions behind them. - We translated a large C++ diagnostic system (100K lines of C++) into a Rust implementation (20 Rust crates, 90K lines) - This section shows the actual patterns used — not toy examples, but real production code - The five key transformations: | # | C++ Pattern | Rust Pattern | Impact | |-------|----------------|-----------------|-----------| | 1 | Class hierarchy + dynamiccast | Enum dispatch + match | 400 → 0 dynamiccasts | | 2 | sharedptr / enablesharedfromthis tree | Arena + index linkage | No reference cycles | | 3 | Framework raw pointer in every module | DiagContext with lifetime borrowing | Compile-time validity | | 4 | God object | Composable state structs | Testable, modular | | 5 | vector > everywhere | Trait objects only where needed (25 uses) | Static dispatch default | Before and After Metrics | Metric | C++ (Original) | Rust (Rewrite) | |------------|---------------------|------------------------| | dynamiccast / type downcasts | 400 | 0 | | virtual / override methods | 900 | 25 (Box ) | | Raw new allocations | 200 | 0 (all owned types) | | sharedptr / reference counting | 10 (topology lib) | 0 (Arc only at FFI boundary) | | enum class definitions | 60 | 190 pub enum | | Pattern matching expressions | N/A | 750 match | | God objects (>5K lines) | 2 | 0 | ---- Case Study 1: Inheritance hierarchy → Enum dispatch The C++ Pattern: Event Class Hierarchy The Rust Solution: Enum Dispatch Why Not Vec >? - The Wrong Approach (literal translation): Put all events in one heterogeneous collection, then downcast — this is what C++ does with vector > - The Right Approach: Separate typed Vecs eliminate all downcasting. Each consumer asks for exactly the event type it needs - Performance: Separate Vecs give better cache locality (all degrade events are contiguous in memory) ---- Case Study 2: sharedptr tree → Arena/index pattern The C++ Pattern: Reference-Counted Tree The Rust Solution: Arena with Index Linkage Key Insight - No sharedptr, no weakptr, no enablesharedfromthis - No reference cycles possible — indices are just usize values - Better cache performance — all devices in contiguous memory - Simpler reasoning — one owner (the Vec), many viewers (indices) ----",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "| # | C++ Pattern | Rust Pattern | Impact |",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "case-study-overview-c-to-rust-translation",
+      "text": "Case Study Overview: C++ to Rust Translation"
+    },
+    {
+      "depth": 3,
+      "slug": "before-and-after-metrics",
+      "text": "Before and After Metrics"
+    },
+    {
+      "depth": 1,
+      "slug": "case-study-1-inheritance-hierarchy--enum-dispatch",
+      "text": "Case Study 1: Inheritance hierarchy → Enum dispatch"
+    },
+    {
+      "depth": 2,
+      "slug": "the-c-pattern-event-class-hierarchy",
+      "text": "The C++ Pattern: Event Class Hierarchy"
+    },
+    {
+      "depth": 2,
+      "slug": "the-rust-solution-enum-dispatch",
+      "text": "The Rust Solution: Enum Dispatch"
+    },
+    {
+      "depth": 3,
+      "slug": "why-not-vecboxdyn-gpuevent",
+      "text": "Why Not Vec<Box<dyn GpuEvent>>?"
+    },
+    {
+      "depth": 1,
+      "slug": "case-study-2-shared_ptr-tree--arenaindex-pattern",
+      "text": "Case Study 2: shared_ptr tree → Arena/index pattern"
+    },
+    {
+      "depth": 2,
+      "slug": "the-c-pattern-reference-counted-tree",
+      "text": "The C++ Pattern: Reference-Counted Tree"
+    },
+    {
+      "depth": 2,
+      "slug": "the-rust-solution-arena-with-index-linkage",
+      "text": "The Rust Solution: Arena with Index Linkage"
+    },
+    {
+      "depth": 3,
+      "slug": "key-insight",
+      "text": "Key Insight"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 25,
+  "partTitle": "Part II — Deep Dives",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 3,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "before-and-after-metrics",
+      "text": "Before and After Metrics"
+    },
+    {
+      "depth": 2,
+      "slug": "the-c-pattern-event-class-hierarchy",
+      "text": "The C++ Pattern: Event Class Hierarchy"
+    },
+    {
+      "depth": 2,
+      "slug": "the-rust-solution-enum-dispatch",
+      "text": "The Rust Solution: Enum Dispatch"
+    },
+    {
+      "depth": 3,
+      "slug": "why-not-vecboxdyn-gpuevent",
+      "text": "Why Not Vec<Box<dyn GpuEvent>>?"
+    },
+    {
+      "depth": 2,
+      "slug": "the-c-pattern-reference-counted-tree",
+      "text": "The C++ Pattern: Reference-Counted Tree"
+    },
+    {
+      "depth": 2,
+      "slug": "the-rust-solution-arena-with-index-linkage",
+      "text": "The Rust Solution: Arena with Index Linkage"
+    },
+    {
+      "depth": 3,
+      "slug": "key-insight",
+      "text": "Key Insight"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "c-cpp-book/src/ch16-case-studies.md",
+  "summaryLabel": "16. Case Studies: Real-World C++ to Rust",
+  "title": "Case Study Overview: C++ to Rust Translation",
+  "titleRaw": "Case Study Overview: C++ to Rust Translation",
+  "totalCodeBlockCount": 12,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 419
+}

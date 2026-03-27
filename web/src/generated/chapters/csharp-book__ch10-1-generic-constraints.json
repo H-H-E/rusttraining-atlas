@@ -1,0 +1,83 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch10-1-generic-constraints",
+  "chapterSlug": "ch10-1-generic-constraints",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Generic Constraints: where vs trait bounds\n\n> **What you'll learn:** Rust's trait bounds vs C#'s `where` constraints, the `where` clause syntax,\n> conditional trait implementations, associated types, and higher-ranked trait bounds (HRTBs).\n>\n> **Difficulty:** 🔴 Advanced\n\n### C# Generic Constraints\n```csharp\n// C# Generic constraints with where clause\npublic class Repository<T> where T : class, IEntity, new()\n{\n    public T Create()\n    {\n        return new T();  // new() constraint allows parameterless constructor\n    }\n    \n    public void Save(T entity)\n    {\n        if (entity.Id == 0)  // IEntity constraint provides Id property\n        {\n            entity.Id = GenerateId();\n        }\n        // Save to database\n    }\n}\n\n// Multiple type parameters with constraints\npublic class Converter<TInput, TOutput> \n    where TInput : IConvertible\n    where TOutput : class, new()\n{\n    public TOutput Convert(TInput input)\n    {\n        var output = new TOutput();\n        // Conversion logic using IConvertible\n        return output;\n    }\n}\n\n// Variance in generics\npublic interface IRepository<out T> where T : IEntity\n{\n    IEnumerable<T> GetAll();  // Covariant - can return more derived types\n}\n\npublic interface IWriter<in T> where T : IEntity\n{\n    void Write(T entity);  // Contravariant - can accept more base types\n}\n```\n\n### Rust Generic Constraints with Trait Bounds\n```rust\nuse std::fmt::{Debug, Display};\nuse std::clone::Clone;\n\n// Basic trait bounds\npub struct Repository<T> \nwhere \n    T: Clone + Debug + Default,\n{\n    items: Vec<T>,\n}\n\nimpl<T> Repository<T> \nwhere \n    T: Clone + Debug + Default,\n{\n    pub fn new() -> Self {\n        Repository { items: Vec::new() }\n    }\n    \n    pub fn create(&self) -> T {\n        T::default()  // Default trait provides default value\n    }\n    \n    pub fn add(&mut self, item: T) {\n        println!(\"Adding item: {:?}\", item);  // Debug trait for printing\n        self.items.push(item);\n    }\n    \n    pub fn get_all(&self) -> Vec<T> {\n        self.items.clone()  // Clone trait for duplication\n    }\n}\n\n// Multiple trait bounds with different syntaxes\npub fn process_data<T, U>(input: T) -> U \nwhere \n    T: Display + Clone,\n    U: From<T> + Debug,\n{\n    println!(\"Processing: {}\", input);  // Display trait\n    let cloned = input.clone();         // Clone trait\n    let output = U::from(cloned);       // From trait for conversion\n    println!(\"Result: {:?}\", output);   // Debug trait\n    output\n}\n\n// Associated types (similar to C# generic constraints)\npub trait Iterator {\n    type Item;  // Associated type instead of generic parameter\n    \n    fn next(&mut self) -> Option<Self::Item>;\n}\n\npub trait Collect<T> {\n    fn collect<I: Iterator<Item = T>>(iter: I) -> Self;\n}\n\n// Higher-ranked trait bounds (advanced)\nfn apply_to_all<F>(items: &[String], f: F) -> Vec<String>\nwhere \n    F: for<'a> Fn(&'a str) -> String,  // Function works with any lifetime\n{\n    items.iter().map(|s| f(s)).collect()\n}\n\n// Conditional trait implementations\nimpl<T> PartialEq for Repository<T> \nwhere \n    T: PartialEq + Clone + Debug + Default,\n{\n    fn eq(&self, other: &Self) -> bool {\n        self.items == other.items\n    }\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C# Generic Constraints\"\n        CS_WHERE[\"where T : class, IInterface, new()\"]\n        CS_RUNTIME[\"[ERROR] Some runtime type checking<br/>Virtual method dispatch\"]\n        CS_VARIANCE[\"[OK] Covariance/Contravariance<br/>in/out keywords\"]\n        CS_REFLECTION[\"[ERROR] Runtime reflection possible<br/>typeof(T), is, as operators\"]\n        CS_BOXING[\"[ERROR] Value type boxing<br/>for interface constraints\"]\n        \n        CS_WHERE --> CS_RUNTIME\n        CS_WHERE --> CS_VARIANCE\n        CS_WHERE --> CS_REFLECTION\n        CS_WHERE --> CS_BOXING\n    end\n    \n    subgraph \"Rust Trait Bounds\"\n        RUST_WHERE[\"where T: Trait + Clone + Debug\"]\n        RUST_COMPILE[\"[OK] Compile-time resolution<br/>Monomorphization\"]\n        RUST_ZERO[\"[OK] Zero-cost abstractions<br/>No runtime overhead\"]\n        RUST_ASSOCIATED[\"[OK] Associated types<br/>More flexible than generics\"]\n        RUST_HKT[\"[OK] Higher-ranked trait bounds<br/>Advanced type relationships\"]\n        \n        RUST_WHERE --> RUST_COMPILE\n        RUST_WHERE --> RUST_ZERO\n        RUST_WHERE --> RUST_ASSOCIATED\n        RUST_WHERE --> RUST_HKT\n    end\n    \n    subgraph \"Flexibility Comparison\"\n        CS_FLEX[\"C# Flexibility<br/>[OK] Variance<br/>[OK] Runtime type info<br/>[ERROR] Performance cost\"]\n        RUST_FLEX[\"Rust Flexibility<br/>[OK] Zero cost<br/>[OK] Compile-time safety<br/>[ERROR] No variance (yet)\"]\n    end\n    \n    style CS_RUNTIME fill:#fff3e0,color:#000\n    style CS_BOXING fill:#ffcdd2,color:#000\n    style RUST_COMPILE fill:#c8e6c9,color:#000\n    style RUST_ZERO fill:#c8e6c9,color:#000\n    style CS_FLEX fill:#e3f2fd,color:#000\n    style RUST_FLEX fill:#c8e6c9,color:#000\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Generic Repository</strong> (click to expand)</summary>\n\nTranslate this C# generic repository interface to Rust traits:\n\n```csharp\npublic interface IRepository<T> where T : IEntity, new()\n{\n    T GetById(int id);\n    IEnumerable<T> Find(Func<T, bool> predicate);\n    void Save(T entity);\n}\n```\n\nRequirements:\n1. Define an `Entity` trait with `fn id(&self) -> u64`\n2. Define a `Repository<T>` trait where `T: Entity + Clone`\n3. Implement a `InMemoryRepository<T>` that stores items in a `Vec<T>`\n4. The `find` method should accept `impl Fn(&T) -> bool`\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\ntrait Entity: Clone {\n    fn id(&self) -> u64;\n}\n\ntrait Repository<T: Entity> {\n    fn get_by_id(&self, id: u64) -> Option<&T>;\n    fn find(&self, predicate: impl Fn(&T) -> bool) -> Vec<&T>;\n    fn save(&mut self, entity: T);\n}\n\nstruct InMemoryRepository<T> {\n    items: Vec<T>,\n}\n\nimpl<T: Entity> InMemoryRepository<T> {\n    fn new() -> Self { Self { items: Vec::new() } }\n}\n\nimpl<T: Entity> Repository<T> for InMemoryRepository<T> {\n    fn get_by_id(&self, id: u64) -> Option<&T> {\n        self.items.iter().find(|item| item.id() == id)\n    }\n    fn find(&self, predicate: impl Fn(&T) -> bool) -> Vec<&T> {\n        self.items.iter().filter(|item| predicate(item)).collect()\n    }\n    fn save(&mut self, entity: T) {\n        if let Some(pos) = self.items.iter().position(|e| e.id() == entity.id()) {\n            self.items[pos] = entity;\n        } else {\n            self.items.push(entity);\n        }\n    }\n}\n\n#[derive(Clone, Debug)]\nstruct User { user_id: u64, name: String }\n\nimpl Entity for User {\n    fn id(&self) -> u64 { self.user_id }\n}\n\nfn main() {\n    let mut repo = InMemoryRepository::new();\n    repo.save(User { user_id: 1, name: \"Alice\".into() });\n    repo.save(User { user_id: 2, name: \"Bob\".into() });\n\n    let found = repo.find(|u| u.name.starts_with('A'));\n    assert_eq!(found.len(), 1);\n}\n```\n\n**Key differences from C#**: No `new()` constraint (use `Default` trait instead). `Fn(&T) -> bool` replaces `Func<T, bool>`. Return `Option` instead of throwing.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Generic Constraints: where vs trait bounds What you'll learn: Rust's trait bounds vs C#'s where constraints, the where clause syntax, conditional trait implementations, associated types, and higher-ranked trait bounds (HRTBs). Difficulty: 🔴 Advanced C# Generic Constraints Rust Generic Constraints with Trait Bounds --- Exercises 🏋️ Exercise: Generic Repository (click to expand) Translate this C# generic repository interface to Rust traits: Requirements: 1. Define an Entity trait with fn id(&self) -> u64 2. Define a Repository trait where T: Entity + Clone 3. Implement a InMemoryRepository that stores items in a Vec 4. The find method should accept impl Fn(&T) -> bool 🔑 Solution Key differences from C#: No new() constraint (use Default trait instead). Fn(&T) -> bool replaces Func . Return Option instead of throwing.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "advanced",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "generic-constraints-where-vs-trait-bounds",
+      "text": "Generic Constraints: where vs trait bounds"
+    },
+    {
+      "depth": 3,
+      "slug": "c-generic-constraints",
+      "text": "C# Generic Constraints"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-generic-constraints-with-trait-bounds",
+      "text": "Rust Generic Constraints with Trait Bounds"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 22,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 2,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "generic-constraints-where-vs-trait-bounds",
+      "text": "Generic Constraints: where vs trait bounds"
+    },
+    {
+      "depth": 3,
+      "slug": "c-generic-constraints",
+      "text": "C# Generic Constraints"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-generic-constraints-with-trait-bounds",
+      "text": "Rust Generic Constraints with Trait Bounds"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch10-1-generic-constraints.md",
+  "summaryLabel": "Generic Constraints",
+  "title": "Generic Constraints: where vs trait bounds",
+  "titleRaw": "Generic Constraints: where vs trait bounds",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 125
+}

@@ -1,0 +1,123 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch06-enums-and-pattern-matching",
+  "chapterSlug": "ch06-enums-and-pattern-matching",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Algebraic Data Types vs C# Unions\n\n> **What you'll learn:** Rust's algebraic data types (enums with data) vs C#'s limited discriminated unions,\n> `match` expressions with exhaustive checking, guard clauses, and nested pattern destructuring.\n>\n> **Difficulty:** 🟡 Intermediate\n\n### C# Discriminated Unions (Limited)\n```csharp\n// C# - Limited union support with inheritance\npublic abstract class Result\n{\n    public abstract T Match<T>(Func<Success, T> onSuccess, Func<Error, T> onError);\n}\n\npublic class Success : Result\n{\n    public string Value { get; }\n    public Success(string value) => Value = value;\n    \n    public override T Match<T>(Func<Success, T> onSuccess, Func<Error, T> onError)\n        => onSuccess(this);\n}\n\npublic class Error : Result\n{\n    public string Message { get; }\n    public Error(string message) => Message = message;\n    \n    public override T Match<T>(Func<Success, T> onSuccess, Func<Error, T> onError)\n        => onError(this);\n}\n\n// C# 9+ Records with pattern matching (better)\npublic abstract record Shape;\npublic record Circle(double Radius) : Shape;\npublic record Rectangle(double Width, double Height) : Shape;\n\npublic static double Area(Shape shape) => shape switch\n{\n    Circle(var radius) => Math.PI * radius * radius,\n    Rectangle(var width, var height) => width * height,\n    _ => throw new ArgumentException(\"Unknown shape\")  // [ERROR] Runtime error possible\n};\n```\n\n### Rust Algebraic Data Types (Enums)\n```rust\n// Rust - True algebraic data types with exhaustive pattern matching\n#[derive(Debug, Clone)]\npub enum Result<T, E> {\n    Ok(T),\n    Err(E),\n}\n\n#[derive(Debug, Clone)]\npub enum Shape {\n    Circle { radius: f64 },\n    Rectangle { width: f64, height: f64 },\n    Triangle { base: f64, height: f64 },\n}\n\nimpl Shape {\n    pub fn area(&self) -> f64 {\n        match self {\n            Shape::Circle { radius } => std::f64::consts::PI * radius * radius,\n            Shape::Rectangle { width, height } => width * height,\n            Shape::Triangle { base, height } => 0.5 * base * height,\n            // [OK] Compiler error if any variant is missing!\n        }\n    }\n}\n\n// Advanced: Enums can hold different types\n#[derive(Debug)]\npub enum Value {\n    Integer(i64),\n    Float(f64),\n    Text(String),\n    Boolean(bool),\n    List(Vec<Value>),  // Recursive types!\n}\n\nimpl Value {\n    pub fn type_name(&self) -> &'static str {\n        match self {\n            Value::Integer(_) => \"integer\",\n            Value::Float(_) => \"float\",\n            Value::Text(_) => \"text\",\n            Value::Boolean(_) => \"boolean\",\n            Value::List(_) => \"list\",\n        }\n    }\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C# Discriminated Unions (Workarounds)\"\n        CS_ABSTRACT[\"abstract class Result\"]\n        CS_SUCCESS[\"class Success : Result\"]\n        CS_ERROR[\"class Error : Result\"]\n        CS_MATCH[\"Manual Match method<br/>or switch expressions\"]\n        CS_RUNTIME[\"[ERROR] Runtime exceptions<br/>for missing cases\"]\n        CS_HEAP[\"[ERROR] Heap allocation<br/>for class inheritance\"]\n        \n        CS_ABSTRACT --> CS_SUCCESS\n        CS_ABSTRACT --> CS_ERROR\n        CS_SUCCESS --> CS_MATCH\n        CS_ERROR --> CS_MATCH\n        CS_MATCH --> CS_RUNTIME\n        CS_ABSTRACT --> CS_HEAP\n    end\n    \n    subgraph \"Rust Algebraic Data Types\"\n        RUST_ENUM[\"enum Shape { ... }\"]\n        RUST_VARIANTS[\"Circle { radius }<br/>Rectangle { width, height }<br/>Triangle { base, height }\"]\n        RUST_MATCH[\"match shape { ... }\"]\n        RUST_EXHAUSTIVE[\"[OK] Exhaustive checking<br/>Compile-time guarantee\"]\n        RUST_STACK[\"[OK] Stack allocation<br/>Efficient memory use\"]\n        RUST_ZERO[\"[OK] Zero-cost abstraction\"]\n        \n        RUST_ENUM --> RUST_VARIANTS\n        RUST_VARIANTS --> RUST_MATCH\n        RUST_MATCH --> RUST_EXHAUSTIVE\n        RUST_ENUM --> RUST_STACK\n        RUST_STACK --> RUST_ZERO\n    end\n    \n    style CS_RUNTIME fill:#ffcdd2,color:#000\n    style CS_HEAP fill:#fff3e0,color:#000\n    style RUST_EXHAUSTIVE fill:#c8e6c9,color:#000\n    style RUST_STACK fill:#c8e6c9,color:#000\n    style RUST_ZERO fill:#c8e6c9,color:#000\n```\n\n***\n\n## Enums and Pattern Matching\n\nRust enums are much more powerful than C# enums - they can hold data and are the foundation of type-safe programming.\n\n### C# Enum Limitations\n```csharp\n// C# enum - just named constants\npublic enum Status\n{\n    Pending,\n    Approved,\n    Rejected\n}\n\n// C# enum with backing values\npublic enum HttpStatusCode\n{\n    OK = 200,\n    NotFound = 404,\n    InternalServerError = 500\n}\n\n// Need separate classes for complex data\npublic abstract class Result\n{\n    public abstract bool IsSuccess { get; }\n}\n\npublic class Success : Result\n{\n    public string Value { get; }\n    public override bool IsSuccess => true;\n    \n    public Success(string value)\n    {\n        Value = value;\n    }\n}\n\npublic class Error : Result\n{\n    public string Message { get; }\n    public override bool IsSuccess => false;\n    \n    public Error(string message)\n    {\n        Message = message;\n    }\n}\n```\n\n### Rust Enum Power\n```rust\n// Simple enum (like C# enum)\n#[derive(Debug, PartialEq)]\nenum Status {\n    Pending,\n    Approved,\n    Rejected,\n}\n\n// Enum with data (this is where Rust shines!)\n#[derive(Debug)]\nenum Result<T, E> {\n    Ok(T),      // Success variant holding value of type T\n    Err(E),     // Error variant holding error of type E\n}\n\n// Complex enum with different data types\n#[derive(Debug)]\nenum Message {\n    Quit,                       // No data\n    Move { x: i32, y: i32 },   // Struct-like variant\n    Write(String),             // Tuple-like variant\n    ChangeColor(i32, i32, i32), // Multiple values\n}\n\n// Real-world example: HTTP Response\n#[derive(Debug)]\nenum HttpResponse {\n    Ok { body: String, headers: Vec<String> },\n    NotFound { path: String },\n    InternalError { message: String, code: u16 },\n    Redirect { location: String },\n}\n```\n\n### Pattern Matching with Match\n```csharp\n// C# switch statement (limited)\npublic string HandleStatus(Status status)\n{\n    switch (status)\n    {\n        case Status.Pending:\n            return \"Waiting for approval\";\n        case Status.Approved:\n            return \"Request approved\";\n        case Status.Rejected:\n            return \"Request rejected\";\n        default:\n            return \"Unknown status\"; // Always need default\n    }\n}\n\n// C# pattern matching (C# 8+)\npublic string HandleResult(Result result)\n{\n    return result switch\n    {\n        Success success => $\"Success: {success.Value}\",\n        Error error => $\"Error: {error.Message}\",\n        _ => \"Unknown result\" // Still need catch-all\n    };\n}\n```\n\n```rust\n// Rust match - exhaustive and powerful\nfn handle_status(status: Status) -> String {\n    match status {\n        Status::Pending => \"Waiting for approval\".to_string(),\n        Status::Approved => \"Request approved\".to_string(),\n        Status::Rejected => \"Request rejected\".to_string(),\n        // No default needed - compiler ensures exhaustiveness\n    }\n}\n\n// Pattern matching with data extraction\nfn handle_result<T, E>(result: Result<T, E>) -> String \nwhere \n    T: std::fmt::Debug,\n    E: std::fmt::Debug,\n{\n    match result {\n        Result::Ok(value) => format!(\"Success: {:?}\", value),\n        Result::Err(error) => format!(\"Error: {:?}\", error),\n        // Exhaustive - no default needed\n    }\n}\n\n// Complex pattern matching\nfn handle_message(msg: Message) -> String {\n    match msg {\n        Message::Quit => \"Goodbye!\".to_string(),\n        Message::Move { x, y } => format!(\"Move to ({}, {})\", x, y),\n        Message::Write(text) => format!(\"Write: {}\", text),\n        Message::ChangeColor(r, g, b) => format!(\"Change color to RGB({}, {}, {})\", r, g, b),\n    }\n}\n\n// HTTP response handling\nfn handle_http_response(response: HttpResponse) -> String {\n    match response {\n        HttpResponse::Ok { body, headers } => {\n            format!(\"Success! Body: {}, Headers: {:?}\", body, headers)\n        },\n        HttpResponse::NotFound { path } => {\n            format!(\"404: Path '{}' not found\", path)\n        },\n        HttpResponse::InternalError { message, code } => {\n            format!(\"Error {}: {}\", code, message)\n        },\n        HttpResponse::Redirect { location } => {\n            format!(\"Redirect to: {}\", location)\n        },\n    }\n}\n```\n\n### Guards and Advanced Patterns\n```rust\n// Pattern matching with guards\nfn describe_number(x: i32) -> String {\n    match x {\n        n if n < 0 => \"negative\".to_string(),\n        0 => \"zero\".to_string(),\n        n if n < 10 => \"single digit\".to_string(),\n        n if n < 100 => \"double digit\".to_string(),\n        _ => \"large number\".to_string(),\n    }\n}\n\n// Matching ranges\nfn describe_age(age: u32) -> String {\n    match age {\n        0..=12 => \"child\".to_string(),\n        13..=19 => \"teenager\".to_string(),\n        20..=64 => \"adult\".to_string(),\n        65.. => \"senior\".to_string(),\n    }\n}\n\n// Destructuring structs and tuples\n```\n\n<details>\n<summary><strong>🏋️ Exercise: Command Parser</strong> (click to expand)</summary>\n\n**Challenge**: Model a CLI command system using Rust enums. Parse string input into a `Command` enum and execute each variant. Handle unknown commands with proper error handling.\n\n```rust\n// Starter code — fill in the blanks\n#[derive(Debug)]\nenum Command {\n    // TODO: Add variants for Quit, Echo(String), Move { x: i32, y: i32 }, Count(u32)\n}\n\nfn parse_command(input: &str) -> Result<Command, String> {\n    let parts: Vec<&str> = input.splitn(2, ' ').collect();\n    // TODO: match on parts[0] and parse arguments\n    todo!()\n}\n\nfn execute(cmd: &Command) -> String {\n    // TODO: match on each variant and return a description\n    todo!()\n}\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\n#[derive(Debug)]\nenum Command {\n    Quit,\n    Echo(String),\n    Move { x: i32, y: i32 },\n    Count(u32),\n}\n\nfn parse_command(input: &str) -> Result<Command, String> {\n    let parts: Vec<&str> = input.splitn(2, ' ').collect();\n    match parts[0] {\n        \"quit\" => Ok(Command::Quit),\n        \"echo\" => {\n            let msg = parts.get(1).unwrap_or(&\"\").to_string();\n            Ok(Command::Echo(msg))\n        }\n        \"move\" => {\n            let args = parts.get(1).ok_or(\"move requires 'x y'\")?;\n            let coords: Vec<&str> = args.split_whitespace().collect();\n            let x = coords.get(0).ok_or(\"missing x\")?.parse::<i32>().map_err(|e| e.to_string())?;\n            let y = coords.get(1).ok_or(\"missing y\")?.parse::<i32>().map_err(|e| e.to_string())?;\n            Ok(Command::Move { x, y })\n        }\n        \"count\" => {\n            let n = parts.get(1).ok_or(\"count requires a number\")?\n                .parse::<u32>().map_err(|e| e.to_string())?;\n            Ok(Command::Count(n))\n        }\n        other => Err(format!(\"Unknown command: {other}\")),\n    }\n}\n\nfn execute(cmd: &Command) -> String {\n    match cmd {\n        Command::Quit           => \"Goodbye!\".to_string(),\n        Command::Echo(msg)      => msg.clone(),\n        Command::Move { x, y }  => format!(\"Moving to ({x}, {y})\"),\n        Command::Count(n)       => format!(\"Counted to {n}\"),\n    }\n}\n```\n\n**Key takeaways**:\n- Each enum variant can hold different data — no need for class hierarchies\n- `match` forces you to handle every variant, preventing forgotten cases\n- `?` operator chains error propagation cleanly — no nested try-catch\n\n</details>\n</details>\n\n\n",
+  "contentPlain": "Algebraic Data Types vs C# Unions What you'll learn: Rust's algebraic data types (enums with data) vs C#'s limited discriminated unions, match expressions with exhaustive checking, guard clauses, and nested pattern destructuring. Difficulty: 🟡 Intermediate C# Discriminated Unions (Limited) Rust Algebraic Data Types (Enums) Enums and Pattern Matching Rust enums are much more powerful than C# enums - they can hold data and are the foundation of type-safe programming. C# Enum Limitations Rust Enum Power Pattern Matching with Match Guards and Advanced Patterns 🏋️ Exercise: Command Parser (click to expand) Challenge: Model a CLI command system using Rust enums. Parse string input into a Command enum and execute each variant. Handle unknown commands with proper error handling. 🔑 Solution Key takeaways: - Each enum variant can hold different data — no need for class hierarchies - match forces you to handle every variant, preventing forgotten cases - ? operator chains error propagation cleanly — no nested try-catch",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "algebraic-data-types-vs-c-unions",
+      "text": "Algebraic Data Types vs C# Unions"
+    },
+    {
+      "depth": 3,
+      "slug": "c-discriminated-unions-limited",
+      "text": "C# Discriminated Unions (Limited)"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-algebraic-data-types-enums",
+      "text": "Rust Algebraic Data Types (Enums)"
+    },
+    {
+      "depth": 2,
+      "slug": "enums-and-pattern-matching",
+      "text": "Enums and Pattern Matching"
+    },
+    {
+      "depth": 3,
+      "slug": "c-enum-limitations",
+      "text": "C# Enum Limitations"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-enum-power",
+      "text": "Rust Enum Power"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-matching-with-match",
+      "text": "Pattern Matching with Match"
+    },
+    {
+      "depth": 3,
+      "slug": "guards-and-advanced-patterns",
+      "text": "Guards and Advanced Patterns"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 11,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 6,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "algebraic-data-types-vs-c-unions",
+      "text": "Algebraic Data Types vs C# Unions"
+    },
+    {
+      "depth": 3,
+      "slug": "c-discriminated-unions-limited",
+      "text": "C# Discriminated Unions (Limited)"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-algebraic-data-types-enums",
+      "text": "Rust Algebraic Data Types (Enums)"
+    },
+    {
+      "depth": 2,
+      "slug": "enums-and-pattern-matching",
+      "text": "Enums and Pattern Matching"
+    },
+    {
+      "depth": 3,
+      "slug": "c-enum-limitations",
+      "text": "C# Enum Limitations"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-enum-power",
+      "text": "Rust Enum Power"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-matching-with-match",
+      "text": "Pattern Matching with Match"
+    },
+    {
+      "depth": 3,
+      "slug": "guards-and-advanced-patterns",
+      "text": "Guards and Advanced Patterns"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch06-enums-and-pattern-matching.md",
+  "summaryLabel": "6. Enums and Pattern Matching",
+  "title": "Algebraic Data Types vs C# Unions",
+  "titleRaw": "Algebraic Data Types vs C# Unions",
+  "totalCodeBlockCount": 20,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 157
+}

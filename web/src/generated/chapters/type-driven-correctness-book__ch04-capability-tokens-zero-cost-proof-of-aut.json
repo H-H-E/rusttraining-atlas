@@ -1,0 +1,152 @@
+{
+  "bookSlug": "type-driven-correctness-book",
+  "bookTitle": "Type-Driven Correctness in Rust",
+  "chapterId": "type-driven-correctness-book:ch04-capability-tokens-zero-cost-proof-of-aut",
+  "chapterSlug": "ch04-capability-tokens-zero-cost-proof-of-aut",
+  "codeLanguages": [
+    "c",
+    "mermaid"
+  ],
+  "content": "# Capability Tokens — Zero-Cost Proof of Authority 🟡\n\n> **What you'll learn:** How zero-sized types (ZSTs) act as compile-time proof tokens, enforcing privilege hierarchies, power sequencing, and revocable authority — all at zero runtime cost.\n>\n> **Cross-references:** [ch03](ch03-single-use-types-cryptographic-guarantee.md) (single-use types), [ch05](ch05-protocol-state-machines-type-state-for-r.md) (type-state), [ch08](ch08-capability-mixins-compile-time-hardware-.md) (mixins), [ch10](ch10-putting-it-all-together-a-complete-diagn.md) (integration)\n\n## The Problem: Who Is Allowed to Do What?\n\nIn hardware diagnostics, some operations are **dangerous**:\n\n- Programming BMC firmware\n- Resetting PCIe links\n- Writing OTP fuses\n- Enabling high-voltage test modes\n\nIn C/C++, these are guarded by runtime checks:\n\n```c\n// C — runtime permission check\nint reset_pcie_link(bmc_handle_t bmc, int slot) {\n    if (!bmc->is_admin) {        // runtime check\n        return -EPERM;\n    }\n    if (!bmc->link_trained) {    // another runtime check\n        return -EINVAL;\n    }\n    // ... do the dangerous thing ...\n    return 0;\n}\n```\n\nEvery function that does something dangerous must repeat these checks. Forget one,\nand you have a privilege escalation bug.\n\n## Zero-Sized Types as Proof Tokens\n\nA **capability token** is a zero-sized type (ZST) that proves the caller has\nthe authority to perform an action. It costs **zero bytes** at runtime — it exists\nonly in the type system:\n\n```rust,ignore\nuse std::marker::PhantomData;\n\n/// Proof that the caller has admin privileges.\n/// Zero-sized — compiles away completely.\n/// Not Clone, not Copy — must be explicitly passed.\npub struct AdminToken {\n    _private: (),   // prevents construction outside this module\n}\n\n/// Proof that the PCIe link is trained and ready.\npub struct LinkTrainedToken {\n    _private: (),\n}\n\npub struct BmcController { /* ... */ }\n\nimpl BmcController {\n    /// Authenticate as admin — returns a capability token.\n    /// This is the ONLY way to create an AdminToken.\n    pub fn authenticate_admin(\n        &mut self,\n        credentials: &[u8],\n    ) -> Result<AdminToken, &'static str> {\n        // ... validate credentials ...\n        # let valid = true;\n        if valid {\n            Ok(AdminToken { _private: () })\n        } else {\n            Err(\"authentication failed\")\n        }\n    }\n\n    /// Train the PCIe link — returns proof that it's trained.\n    pub fn train_link(&mut self) -> Result<LinkTrainedToken, &'static str> {\n        // ... perform link training ...\n        Ok(LinkTrainedToken { _private: () })\n    }\n\n    /// Reset a PCIe link — requires BOTH admin + link-trained proof.\n    /// No runtime checks needed — the tokens ARE the proof.\n    pub fn reset_pcie_link(\n        &mut self,\n        _admin: &AdminToken,         // zero-cost proof of authority\n        _trained: &LinkTrainedToken,  // zero-cost proof of state\n        slot: u32,\n    ) -> Result<(), &'static str> {\n        println!(\"Resetting PCIe link on slot {slot}\");\n        Ok(())\n    }\n}\n```\n\nUsage — the type system enforces the workflow:\n\n```rust,ignore\nfn maintenance_workflow(bmc: &mut BmcController) -> Result<(), &'static str> {\n    // Step 1: Authenticate — get admin proof\n    let admin = bmc.authenticate_admin(b\"secret\")?;\n\n    // Step 2: Train link — get trained proof\n    let trained = bmc.train_link()?;\n\n    // Step 3: Reset — compiler requires both tokens\n    bmc.reset_pcie_link(&admin, &trained, 0)?;\n\n    Ok(())\n}\n\n// This WON'T compile:\nfn unprivileged_attempt(bmc: &mut BmcController) -> Result<(), &'static str> {\n    let trained = bmc.train_link()?;\n    // bmc.reset_pcie_link(???, &trained, 0)?;\n    //                     ^^^ no AdminToken — can't call this\n    Ok(())\n}\n```\n\nThe `AdminToken` and `LinkTrainedToken` are **zero bytes** in the compiled binary.\nThey exist only during type-checking. The function signature `fn reset_pcie_link(&mut self, _admin: &AdminToken, ...)` is a **proof obligation** — \"you may only\ncall this if you can produce an `AdminToken`\" — and the only way to produce one is\nthrough `authenticate_admin()`.\n\n## Power Sequencing Authority\n\nServer power sequencing has strict ordering: standby → auxiliary → main → CPU.\nReversing the sequence can damage hardware. Capability tokens enforce ordering:\n\n```rust,ignore\n/// State tokens — each one proves the previous step completed.\npub struct StandbyOn { _p: () }\npub struct AuxiliaryOn { _p: () }\npub struct MainOn { _p: () }\npub struct CpuPowered { _p: () }\n\npub struct PowerController { /* ... */ }\n\nimpl PowerController {\n    /// Step 1: Enable standby power. No precondition.\n    pub fn enable_standby(&mut self) -> Result<StandbyOn, &'static str> {\n        println!(\"Standby power ON\");\n        Ok(StandbyOn { _p: () })\n    }\n\n    /// Step 2: Enable auxiliary — requires standby proof.\n    pub fn enable_auxiliary(\n        &mut self,\n        _standby: &StandbyOn,\n    ) -> Result<AuxiliaryOn, &'static str> {\n        println!(\"Auxiliary power ON\");\n        Ok(AuxiliaryOn { _p: () })\n    }\n\n    /// Step 3: Enable main — requires auxiliary proof.\n    pub fn enable_main(\n        &mut self,\n        _aux: &AuxiliaryOn,\n    ) -> Result<MainOn, &'static str> {\n        println!(\"Main power ON\");\n        Ok(MainOn { _p: () })\n    }\n\n    /// Step 4: Power CPU — requires main proof.\n    pub fn power_cpu(\n        &mut self,\n        _main: &MainOn,\n    ) -> Result<CpuPowered, &'static str> {\n        println!(\"CPU powered ON\");\n        Ok(CpuPowered { _p: () })\n    }\n}\n\nfn power_on_sequence(ctrl: &mut PowerController) -> Result<CpuPowered, &'static str> {\n    let standby = ctrl.enable_standby()?;\n    let aux = ctrl.enable_auxiliary(&standby)?;\n    let main = ctrl.enable_main(&aux)?;\n    let cpu = ctrl.power_cpu(&main)?;\n    Ok(cpu)\n}\n\n// Trying to skip a step:\n// fn wrong_order(ctrl: &mut PowerController) {\n//     ctrl.power_cpu(???);  // ❌ can't produce MainOn without enable_main()\n// }\n```\n\n## Hierarchical Capabilities\n\nReal systems have **hierarchies** — an admin can do everything a user can do,\nplus more. Model this with a trait hierarchy:\n\n```rust,ignore\n/// Base capability — anyone who is authenticated.\npub trait Authenticated {\n    fn token_id(&self) -> u64;\n}\n\n/// Operator can read sensors and run non-destructive diagnostics.\npub trait Operator: Authenticated {}\n\n/// Admin can do everything an operator can, plus destructive operations.\npub trait Admin: Operator {}\n\n// Concrete tokens:\npub struct UserToken { id: u64 }\npub struct OperatorToken { id: u64 }\npub struct AdminCapToken { id: u64 }\n\nimpl Authenticated for UserToken { fn token_id(&self) -> u64 { self.id } }\nimpl Authenticated for OperatorToken { fn token_id(&self) -> u64 { self.id } }\nimpl Operator for OperatorToken {}\nimpl Authenticated for AdminCapToken { fn token_id(&self) -> u64 { self.id } }\nimpl Operator for AdminCapToken {}\nimpl Admin for AdminCapToken {}\n\npub struct Bmc { /* ... */ }\n\nimpl Bmc {\n    /// Anyone authenticated can read sensors.\n    pub fn read_sensor(&self, _who: &impl Authenticated, id: u32) -> f64 {\n        42.0 // stub\n    }\n\n    /// Only operators and above can run diagnostics.\n    pub fn run_diag(&mut self, _who: &impl Operator, test: &str) -> bool {\n        true // stub\n    }\n\n    /// Only admins can flash firmware.\n    pub fn flash_firmware(&mut self, _who: &impl Admin, image: &[u8]) -> Result<(), &'static str> {\n        Ok(()) // stub\n    }\n}\n```\n\nAn `AdminCapToken` can be passed to any function — it satisfies `Authenticated`,\n`Operator`, and `Admin`. A `UserToken` can only call `read_sensor()`. The compiler\nenforces the entire privilege model **at zero runtime cost**.\n\n## Lifetime-Bounded Capability Tokens\n\nSometimes a capability should be **scoped** — valid only within a certain lifetime.\nRust's borrow checker handles this naturally:\n\n```rust,ignore\n/// A scoped admin session. The token borrows the session,\n/// so it cannot outlive it.\npub struct AdminSession {\n    _active: bool,\n}\n\npub struct ScopedAdminToken<'session> {\n    _session: &'session AdminSession,\n}\n\nimpl AdminSession {\n    pub fn begin(credentials: &[u8]) -> Result<Self, &'static str> {\n        // ... authenticate ...\n        Ok(AdminSession { _active: true })\n    }\n\n    /// Create a scoped token — lives only as long as the session.\n    pub fn token(&self) -> ScopedAdminToken<'_> {\n        ScopedAdminToken { _session: self }\n    }\n}\n\nfn scoped_example() -> Result<(), &'static str> {\n    let session = AdminSession::begin(b\"credentials\")?;\n    let token = session.token();\n\n    // Use token within this scope...\n    // When session drops, token is invalidated by the borrow checker.\n    // No need for runtime expiry checks.\n\n    // drop(session);\n    // ❌ ERROR: cannot move out of `session` because it is borrowed\n    //    (by `token`, which holds &session)\n    //\n    // Even if we skip drop() and just try to use `token` after\n    // session goes out of scope — same error: lifetime mismatch.\n\n    Ok(())\n}\n```\n\n### When to Use Capability Tokens\n\n| Scenario | Pattern |\n|----------|---------|\n| Privileged hardware operations | ZST proof token (AdminToken) |\n| Multi-step sequencing | Chain of state tokens (StandbyOn → AuxiliaryOn → ...) |\n| Role-based access control | Trait hierarchy (Authenticated → Operator → Admin) |\n| Time-limited privileges | Lifetime-bounded tokens (`ScopedAdminToken<'a>`) |\n| Cross-module authority | Public token type, private constructor |\n\n### Cost Summary\n\n| What | Runtime cost |\n|------|:------:|\n| ZST token in memory | 0 bytes |\n| Token parameter passing | Optimised away by LLVM |\n| Trait hierarchy dispatch | Static dispatch (monomorphised) |\n| Lifetime enforcement | Compile-time only |\n\n**Total runtime overhead: zero.** The privilege model exists only in the type system.\n\n## Capability Token Hierarchy\n\n```mermaid\nflowchart TD\n    AUTH[\"authenticate(user, pass)\"] -->|returns| AT[\"AdminToken\"]\n    AT -->|\"&AdminToken\"| FW[\"firmware_update()\"]\n    AT -->|\"&AdminToken\"| RST[\"reset_pcie_link()\"]\n    AT -->|downgrade| OP[\"OperatorToken\"]\n    OP -->|\"&OperatorToken\"| RD[\"read_sensors()\"]\n    OP -.->|\"attempt firmware_update\"| ERR[\"❌ Compile Error\"]\n    style AUTH fill:#e1f5fe,color:#000\n    style AT fill:#c8e6c9,color:#000\n    style OP fill:#fff3e0,color:#000\n    style FW fill:#e8f5e9,color:#000\n    style RST fill:#e8f5e9,color:#000\n    style RD fill:#fff3e0,color:#000\n    style ERR fill:#ffcdd2,color:#000\n```\n\n## Exercise: Tiered Diagnostic Permissions\n\nDesign a three-tier capability system: `ViewerToken`, `TechToken`, `EngineerToken`.\n- Viewers can call `read_status()`\n- Techs can also call `run_quick_diag()`\n- Engineers can also call `flash_firmware()`\n- Higher tiers can do everything lower tiers can (use trait bounds or token conversion).\n\n<details>\n<summary>Solution</summary>\n\n```rust,ignore\n// Tokens — zero-sized, private constructors\npub struct ViewerToken { _private: () }\npub struct TechToken { _private: () }\npub struct EngineerToken { _private: () }\n\n// Capability traits — hierarchical\npub trait CanView {}\npub trait CanDiag: CanView {}\npub trait CanFlash: CanDiag {}\n\nimpl CanView for ViewerToken {}\nimpl CanView for TechToken {}\nimpl CanView for EngineerToken {}\nimpl CanDiag for TechToken {}\nimpl CanDiag for EngineerToken {}\nimpl CanFlash for EngineerToken {}\n\npub fn read_status(_tok: &impl CanView) -> String {\n    \"status: OK\".into()\n}\n\npub fn run_quick_diag(_tok: &impl CanDiag) -> String {\n    \"diag: PASS\".into()\n}\n\npub fn flash_firmware(_tok: &impl CanFlash, _image: &[u8]) {\n    // Only engineers reach here\n}\n```\n\n</details>\n\n## Key Takeaways\n\n1. **ZST tokens cost zero bytes** — they exist only in the type system; LLVM optimises them away completely.\n2. **Private constructors = unforgeable** — only your module's `authenticate()` can mint a token.\n3. **Trait hierarchies model permission levels** — `CanFlash: CanDiag: CanView` mirrors real RBAC.\n4. **Lifetime-bounded tokens revoke automatically** — `ScopedAdminToken<'session>` can't outlive the session.\n5. **Combine with type-state (ch05)** for protocols that require authentication *and* sequenced operations.\n\n---\n\n",
+  "contentPlain": "Capability Tokens — Zero-Cost Proof of Authority 🟡 What you'll learn: How zero-sized types (ZSTs) act as compile-time proof tokens, enforcing privilege hierarchies, power sequencing, and revocable authority — all at zero runtime cost. Cross-references: ch03 (single-use types), ch05 (type-state), ch08 (mixins), ch10 (integration) The Problem: Who Is Allowed to Do What? In hardware diagnostics, some operations are dangerous: - Programming BMC firmware - Resetting PCIe links - Writing OTP fuses - Enabling high-voltage test modes In C/C++, these are guarded by runtime checks: Every function that does something dangerous must repeat these checks. Forget one, and you have a privilege escalation bug. Zero-Sized Types as Proof Tokens A capability token is a zero-sized type (ZST) that proves the caller has the authority to perform an action. It costs zero bytes at runtime — it exists only in the type system: Usage — the type system enforces the workflow: The AdminToken and LinkTrainedToken are zero bytes in the compiled binary. They exist only during type-checking. The function signature fn resetpcielink(&mut self, admin: &AdminToken, ...) is a proof obligation — \"you may only call this if you can produce an AdminToken\" — and the only way to produce one is through authenticateadmin(). Power Sequencing Authority Server power sequencing has strict ordering: standby → auxiliary → main → CPU. Reversing the sequence can damage hardware. Capability tokens enforce ordering: Hierarchical Capabilities Real systems have hierarchies — an admin can do everything a user can do, plus more. Model this with a trait hierarchy: An AdminCapToken can be passed to any function — it satisfies Authenticated, Operator, and Admin. A UserToken can only call readsensor(). The compiler enforces the entire privilege model at zero runtime cost. Lifetime-Bounded Capability Tokens Sometimes a capability should be scoped — valid only within a certain lifetime. Rust's borrow checker handles this naturally: When to Use Capability Tokens | Scenario | Pattern | |----------|---------| | Privileged hardware operations | ZST proof token (AdminToken) | | Multi-step sequencing | Chain of state tokens (StandbyOn → AuxiliaryOn → ...) | | Role-based access control | Trait hierarchy (Authenticated → Operator → Admin) | | Time-limited privileges | Lifetime-bounded tokens (ScopedAdminToken ) | | Cross-module authority | Public token type, private constructor | Cost Summary | What | Runtime cost | |------|:------:| | ZST token in memory | 0 bytes | | Token parameter passing | Optimised away by LLVM | | Trait hierarchy dispatch | Static dispatch (monomorphised) | | Lifetime enforcement | Compile-time only | Total runtime overhead: zero. The privilege model exists only in the type system. Capability Token Hierarchy Exercise: Tiered Diagnostic Permissions Design a three-tier capability system: ViewerToken, TechToken, EngineerToken. - Viewers can call readstatus() - Techs can also call runquickdiag() - Engineers can also call flashfirmware() - Higher tiers can do everything lower tiers can (use trait bounds or token conversion). Solution Key Takeaways 1. ZST tokens cost zero bytes — they exist only in the type system; LLVM optimises them away completely. 2. Private constructors = unforgeable — only your module's authenticate() can mint a token. 3. Trait hierarchies model permission levels — CanFlash: CanDiag: CanView mirrors real RBAC. 4. Lifetime-bounded tokens revoke automatically — ScopedAdminToken can't outlive the session. 5. Combine with type-state (ch05) for protocols that require authentication and sequenced operations. ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "capability-tokens--zero-cost-proof-of-authority-",
+      "text": "Capability Tokens — Zero-Cost Proof of Authority 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "the-problem-who-is-allowed-to-do-what",
+      "text": "The Problem: Who Is Allowed to Do What?"
+    },
+    {
+      "depth": 2,
+      "slug": "zero-sized-types-as-proof-tokens",
+      "text": "Zero-Sized Types as Proof Tokens"
+    },
+    {
+      "depth": 2,
+      "slug": "power-sequencing-authority",
+      "text": "Power Sequencing Authority"
+    },
+    {
+      "depth": 2,
+      "slug": "hierarchical-capabilities",
+      "text": "Hierarchical Capabilities"
+    },
+    {
+      "depth": 2,
+      "slug": "lifetime-bounded-capability-tokens",
+      "text": "Lifetime-Bounded Capability Tokens"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-capability-tokens",
+      "text": "When to Use Capability Tokens"
+    },
+    {
+      "depth": 3,
+      "slug": "cost-summary",
+      "text": "Cost Summary"
+    },
+    {
+      "depth": 2,
+      "slug": "capability-token-hierarchy",
+      "text": "Capability Token Hierarchy"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-tiered-diagnostic-permissions",
+      "text": "Exercise: Tiered Diagnostic Permissions"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/type-driven-correctness-book/ch03-single-use-types-cryptographic-guarantee",
+    "/books/type-driven-correctness-book/ch05-protocol-state-machines-type-state-for-r",
+    "/books/type-driven-correctness-book/ch08-capability-mixins-compile-time-hardware-",
+    "/books/type-driven-correctness-book/ch10-putting-it-all-together-a-complete-diagn"
+  ],
+  "mermaidCount": 1,
+  "order": 5,
+  "partTitle": "Part II — Core Patterns",
+  "pathSlug": "correctness",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-problem-who-is-allowed-to-do-what",
+      "text": "The Problem: Who Is Allowed to Do What?"
+    },
+    {
+      "depth": 2,
+      "slug": "zero-sized-types-as-proof-tokens",
+      "text": "Zero-Sized Types as Proof Tokens"
+    },
+    {
+      "depth": 2,
+      "slug": "power-sequencing-authority",
+      "text": "Power Sequencing Authority"
+    },
+    {
+      "depth": 2,
+      "slug": "hierarchical-capabilities",
+      "text": "Hierarchical Capabilities"
+    },
+    {
+      "depth": 2,
+      "slug": "lifetime-bounded-capability-tokens",
+      "text": "Lifetime-Bounded Capability Tokens"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-capability-tokens",
+      "text": "When to Use Capability Tokens"
+    },
+    {
+      "depth": 3,
+      "slug": "cost-summary",
+      "text": "Cost Summary"
+    },
+    {
+      "depth": 2,
+      "slug": "capability-token-hierarchy",
+      "text": "Capability Token Hierarchy"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-tiered-diagnostic-permissions",
+      "text": "Exercise: Tiered Diagnostic Permissions"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "type-driven-correctness-book/src/ch04-capability-tokens-zero-cost-proof-of-aut.md",
+  "summaryLabel": "4. Capability Tokens — Zero-Cost Proof of Authority",
+  "title": "Capability Tokens — Zero-Cost Proof of Authority",
+  "titleRaw": "Capability Tokens — Zero-Cost Proof of Authority 🟡",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 550
+}

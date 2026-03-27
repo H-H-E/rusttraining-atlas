@@ -1,0 +1,114 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch14-testing-and-benchmarking-patterns",
+  "chapterSlug": "ch14-testing-and-benchmarking-patterns",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "# 13. Testing and Benchmarking Patterns 🟢\n\n> **What you'll learn:**\n> - Rust's three test tiers: unit, integration, and doc tests\n> - Property-based testing with proptest for discovering edge cases\n> - Benchmarking with criterion for reliable performance measurement\n> - Mocking strategies without heavyweight frameworks\n\n## Unit Tests, Integration Tests, Doc Tests\n\nRust has three testing tiers built into the language:\n\n```rust\n// --- Unit tests: in the same file as the code ---\npub fn factorial(n: u64) -> u64 {\n    (1..=n).product()\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn test_factorial_zero() {\n        // (1..=0).product() returns 1 — the multiplication identity for empty ranges\n        assert_eq!(factorial(0), 1);\n    }\n\n    #[test]\n    fn test_factorial_five() {\n        assert_eq!(factorial(5), 120);\n    }\n\n    #[test]\n    #[cfg(debug_assertions)] // overflow checks are only enabled in debug mode\n    #[should_panic(expected = \"overflow\")]\n    fn test_factorial_overflow() {\n        // ⚠️ This test only passes in debug mode (overflow checks enabled).\n        // In release mode (`cargo test --release`), u64 arithmetic wraps\n        // silently and no panic occurs. Use `checked_mul` or the\n        // `overflow-checks = true` profile setting for release-mode safety.\n        factorial(100); // Should panic on overflow\n    }\n\n    #[test]\n    fn test_with_result() -> Result<(), Box<dyn std::error::Error>> {\n        // Tests can return Result — ? works inside!\n        let value: u64 = \"42\".parse()?;\n        assert_eq!(value, 42);\n        Ok(())\n    }\n}\n```\n\n```rust\n// --- Integration tests: in tests/ directory ---\n// tests/integration_test.rs\n// These test your crate's PUBLIC API only\n\nuse my_crate::factorial;\n\n#[test]\nfn test_factorial_from_outside() {\n    assert_eq!(factorial(10), 3_628_800);\n}\n```\n\n```rust\n// --- Doc tests: in documentation comments ---\n/// Computes the factorial of `n`.\n///\n/// # Examples\n///\n/// ```\n/// use my_crate::factorial;\n/// assert_eq!(factorial(5), 120);\n/// ```\n///\n/// # Panics\n///\n/// Panics if the result overflows `u64`.\n///\n/// ```should_panic\n/// my_crate::factorial(100);\n/// ```\npub fn factorial(n: u64) -> u64 {\n    (1..=n).product()\n}\n// Doc tests are compiled and run by `cargo test` — they keep examples honest.\n```\n\n### Test Fixtures and Setup\n\n```rust\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    // Shared setup — create a helper function\n    fn setup_database() -> TestDb {\n        let db = TestDb::new_in_memory();\n        db.run_migrations();\n        db.seed_test_data();\n        db\n    }\n\n    #[test]\n    fn test_user_creation() {\n        let db = setup_database();\n        let user = db.create_user(\"Alice\", \"alice@test.com\").unwrap();\n        assert_eq!(user.name, \"Alice\");\n    }\n\n    #[test]\n    fn test_user_deletion() {\n        let db = setup_database();\n        db.create_user(\"Bob\", \"bob@test.com\").unwrap();\n        assert!(db.delete_user(\"Bob\").is_ok());\n        assert!(db.get_user(\"Bob\").is_none());\n    }\n\n    // Cleanup with Drop (RAII):\n    struct TempDir {\n        path: std::path::PathBuf,\n    }\n\n    impl TempDir {\n        fn new() -> Self {\n            // Cargo.toml: rand = \"0.8\"\n            let path = std::env::temp_dir().join(format!(\"test_{}\", rand::random::<u32>()));\n            std::fs::create_dir_all(&path).unwrap();\n            TempDir { path }\n        }\n    }\n\n    impl Drop for TempDir {\n        fn drop(&mut self) {\n            let _ = std::fs::remove_dir_all(&self.path);\n        }\n    }\n\n    #[test]\n    fn test_file_operations() {\n        let dir = TempDir::new(); // Created\n        std::fs::write(dir.path.join(\"test.txt\"), \"hello\").unwrap();\n        assert!(dir.path.join(\"test.txt\").exists());\n    } // dir dropped here → temp directory cleaned up\n}\n```\n\n### Property-Based Testing (proptest)\n\nInstead of testing specific values, test *properties* that should always hold:\n\n```rust\n// Cargo.toml: proptest = \"1\"\nuse proptest::prelude::*;\n\nfn reverse(v: &[i32]) -> Vec<i32> {\n    v.iter().rev().cloned().collect()\n}\n\nproptest! {\n    #[test]\n    fn test_reverse_twice_is_identity(v in prop::collection::vec(any::<i32>(), 0..100)) {\n        // Property: reversing twice gives back the original\n        assert_eq!(reverse(&reverse(&v)), v);\n    }\n\n    #[test]\n    fn test_reverse_preserves_length(v in prop::collection::vec(any::<i32>(), 0..100)) {\n        assert_eq!(reverse(&v).len(), v.len());\n    }\n\n    #[test]\n    fn test_sort_is_idempotent(mut v in prop::collection::vec(any::<i32>(), 0..100)) {\n        v.sort();\n        let sorted_once = v.clone();\n        v.sort();\n        assert_eq!(v, sorted_once); // Sorting twice = sorting once\n    }\n\n    #[test]\n    fn test_parse_roundtrip(x in any::<f64>().prop_filter(\"finite\", |x| x.is_finite())) {\n        // Property: formatting then parsing gives back the same value\n        let s = format!(\"{x}\");\n        let parsed: f64 = s.parse().unwrap();\n        prop_assert!((x - parsed).abs() < f64::EPSILON);\n    }\n}\n```\n\n> **When to use proptest**: When you're testing a function with a large input\n> space and want confidence it works for edge cases you didn't think of.\n> proptest generates hundreds of random inputs and shrinks failures to the\n> minimal reproducing case.\n\n### Benchmarking with criterion\n\n```rust\n// Cargo.toml:\n// [dev-dependencies]\n// criterion = { version = \"0.5\", features = [\"html_reports\"] }\n//\n// [[bench]]\n// name = \"my_benchmarks\"\n// harness = false\n\n// benches/my_benchmarks.rs\nuse criterion::{criterion_group, criterion_main, Criterion, black_box};\n\nfn fibonacci(n: u64) -> u64 {\n    match n {\n        0 | 1 => n,\n        _ => fibonacci(n - 1) + fibonacci(n - 2),\n    }\n}\n\nfn bench_fibonacci(c: &mut Criterion) {\n    c.bench_function(\"fibonacci 20\", |b| {\n        b.iter(|| fibonacci(black_box(20)))\n    });\n\n    // Compare different implementations:\n    let mut group = c.benchmark_group(\"fibonacci_compare\");\n    for size in [10, 15, 20, 25] {\n        group.bench_with_input(\n            criterion::BenchmarkId::from_parameter(size),\n            &size,\n            |b, &size| b.iter(|| fibonacci(black_box(size))),\n        );\n    }\n    group.finish();\n}\n\ncriterion_group!(benches, bench_fibonacci);\ncriterion_main!(benches);\n\n// Run: cargo bench\n// Produces HTML reports in target/criterion/\n```\n\n### Mocking Strategies without Frameworks\n\nRust's trait system provides natural dependency injection — no mocking framework required:\n\n```rust\n// Define behavior as a trait\ntrait Clock {\n    fn now(&self) -> std::time::Instant;\n}\n\ntrait HttpClient {\n    fn get(&self, url: &str) -> Result<String, String>;\n}\n\n// Production implementations\nstruct RealClock;\nimpl Clock for RealClock {\n    fn now(&self) -> std::time::Instant { std::time::Instant::now() }\n}\n\n// Service depends on abstractions\nstruct CacheService<C: Clock, H: HttpClient> {\n    clock: C,\n    client: H,\n    ttl: std::time::Duration,\n}\n\nimpl<C: Clock, H: HttpClient> CacheService<C, H> {\n    fn fetch(&self, url: &str) -> Result<String, String> {\n        // Uses self.clock and self.client — injectable\n        self.client.get(url)\n    }\n}\n\n// Test with mock implementations — no framework needed!\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    struct MockClock {\n        fixed_time: std::time::Instant,\n    }\n    impl Clock for MockClock {\n        fn now(&self) -> std::time::Instant { self.fixed_time }\n    }\n\n    struct MockHttpClient {\n        response: String,\n    }\n    impl HttpClient for MockHttpClient {\n        fn get(&self, _url: &str) -> Result<String, String> {\n            Ok(self.response.clone())\n        }\n    }\n\n    #[test]\n    fn test_cache_service() {\n        let service = CacheService {\n            clock: MockClock { fixed_time: std::time::Instant::now() },\n            client: MockHttpClient { response: \"cached data\".into() },\n            ttl: std::time::Duration::from_secs(300),\n        };\n\n        assert_eq!(service.fetch(\"http://example.com\").unwrap(), \"cached data\");\n    }\n}\n```\n\n> **Test philosophy**: Prefer real dependencies in integration tests, trait-based\n> mocks in unit tests. Avoid mocking frameworks unless your dependency graph is\n> complex — Rust's trait generics handle most cases naturally.\n\n> **Key Takeaways — Testing**\n> - Doc tests (`///`) double as documentation and regression tests — they're compiled and run\n> - `proptest` generates random inputs to find edge cases you'd never write manually\n> - `criterion` provides statistically rigorous benchmarks with HTML reports\n> - Mock via trait generics + test doubles, not mock frameworks\n\n> **See also:** [Ch 12 — Macros](ch12-macros-code-that-writes-code.md) for testing macro-generated code. [Ch 14 — API Design](ch14-crate-architecture-and-api-design.md) for how module layout affects test organization.\n\n---\n\n### Exercise: Property-Based Testing with proptest ★★ (~25 min)\n\nWrite a `SortedVec<T: Ord>` wrapper that maintains a sorted invariant. Use `proptest` to verify that:\n1. After any sequence of insertions, the internal vec is always sorted\n2. `contains()` agrees with the stdlib `Vec::contains()`\n3. The length equals the number of insertions\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust,ignore\n#[derive(Debug)]\nstruct SortedVec<T: Ord> {\n    inner: Vec<T>,\n}\n\nimpl<T: Ord> SortedVec<T> {\n    fn new() -> Self { SortedVec { inner: Vec::new() } }\n\n    fn insert(&mut self, value: T) {\n        let pos = self.inner.binary_search(&value).unwrap_or_else(|p| p);\n        self.inner.insert(pos, value);\n    }\n\n    fn contains(&self, value: &T) -> bool {\n        self.inner.binary_search(value).is_ok()\n    }\n\n    fn len(&self) -> usize { self.inner.len() }\n    fn as_slice(&self) -> &[T] { &self.inner }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use proptest::prelude::*;\n\n    proptest! {\n        #[test]\n        fn always_sorted(values in proptest::collection::vec(-1000i32..1000, 0..100)) {\n            let mut sv = SortedVec::new();\n            for v in &values {\n                sv.insert(*v);\n            }\n            for w in sv.as_slice().windows(2) {\n                prop_assert!(w[0] <= w[1]);\n            }\n            prop_assert_eq!(sv.len(), values.len());\n        }\n\n        #[test]\n        fn contains_matches_stdlib(values in proptest::collection::vec(0i32..50, 1..30)) {\n            let mut sv = SortedVec::new();\n            for v in &values {\n                sv.insert(*v);\n            }\n            for v in &values {\n                prop_assert!(sv.contains(v));\n            }\n            prop_assert!(!sv.contains(&9999));\n        }\n    }\n}\n```\n\n</details>\n\n***\n\n",
+  "contentPlain": "13. Testing and Benchmarking Patterns 🟢 What you'll learn: - Rust's three test tiers: unit, integration, and doc tests - Property-based testing with proptest for discovering edge cases - Benchmarking with criterion for reliable performance measurement - Mocking strategies without heavyweight frameworks Unit Tests, Integration Tests, Doc Tests Rust has three testing tiers built into the language: /// use mycrate::factorial; /// asserteq!(factorial(5), 120); /// shouldpanic /// mycrate::factorial(100); /// Test Fixtures and Setup Property-Based Testing (proptest) Instead of testing specific values, test properties that should always hold: When to use proptest: When you're testing a function with a large input space and want confidence it works for edge cases you didn't think of. proptest generates hundreds of random inputs and shrinks failures to the minimal reproducing case. Benchmarking with criterion Mocking Strategies without Frameworks Rust's trait system provides natural dependency injection — no mocking framework required: Test philosophy: Prefer real dependencies in integration tests, trait-based mocks in unit tests. Avoid mocking frameworks unless your dependency graph is complex — Rust's trait generics handle most cases naturally. Key Takeaways — Testing - Doc tests (///) double as documentation and regression tests — they're compiled and run - proptest generates random inputs to find edge cases you'd never write manually - criterion provides statistically rigorous benchmarks with HTML reports - Mock via trait generics + test doubles, not mock frameworks See also: Ch 12 — Macros for testing macro-generated code. Ch 14 — API Design for how module layout affects test organization. --- Exercise: Property-Based Testing with proptest ★★ (25 min) Write a SortedVec wrapper that maintains a sorted invariant. Use proptest to verify that: 1. After any sequence of insertions, the internal vec is always sorted 2. contains() agrees with the stdlib Vec::contains() 3. The length equals the number of insertions 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": "Rust has three testing tiers built into the language:",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "13-testing-and-benchmarking-patterns-",
+      "text": "13. Testing and Benchmarking Patterns 🟢"
+    },
+    {
+      "depth": 2,
+      "slug": "unit-tests-integration-tests-doc-tests",
+      "text": "Unit Tests, Integration Tests, Doc Tests"
+    },
+    {
+      "depth": 3,
+      "slug": "test-fixtures-and-setup",
+      "text": "Test Fixtures and Setup"
+    },
+    {
+      "depth": 3,
+      "slug": "property-based-testing-proptest",
+      "text": "Property-Based Testing (proptest)"
+    },
+    {
+      "depth": 3,
+      "slug": "benchmarking-with-criterion",
+      "text": "Benchmarking with criterion"
+    },
+    {
+      "depth": 3,
+      "slug": "mocking-strategies-without-frameworks",
+      "text": "Mocking Strategies without Frameworks"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-property-based-testing-with-proptest--25-min",
+      "text": "Exercise: Property-Based Testing with proptest ★★ (~25 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch12-macros-code-that-writes-code",
+    "/books/rust-patterns-book/ch14-crate-architecture-and-api-design"
+  ],
+  "mermaidCount": 0,
+  "order": 15,
+  "partTitle": "Part III: Systems & Production",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 7,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "unit-tests-integration-tests-doc-tests",
+      "text": "Unit Tests, Integration Tests, Doc Tests"
+    },
+    {
+      "depth": 3,
+      "slug": "test-fixtures-and-setup",
+      "text": "Test Fixtures and Setup"
+    },
+    {
+      "depth": 3,
+      "slug": "property-based-testing-proptest",
+      "text": "Property-Based Testing (proptest)"
+    },
+    {
+      "depth": 3,
+      "slug": "benchmarking-with-criterion",
+      "text": "Benchmarking with criterion"
+    },
+    {
+      "depth": 3,
+      "slug": "mocking-strategies-without-frameworks",
+      "text": "Mocking Strategies without Frameworks"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-property-based-testing-with-proptest--25-min",
+      "text": "Exercise: Property-Based Testing with proptest ★★ (~25 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch14-testing-and-benchmarking-patterns.md",
+  "summaryLabel": "14. Testing and Benchmarking Patterns",
+  "title": "Testing and Benchmarking Patterns",
+  "titleRaw": "13. Testing and Benchmarking Patterns 🟢",
+  "totalCodeBlockCount": 15,
+  "whatYouWillLearn": [
+    "Rust's three test tiers: unit, integration, and doc tests",
+    "Property-based testing with proptest for discovering edge cases",
+    "Benchmarking with criterion for reliable performance measurement",
+    "Mocking strategies without heavyweight frameworks"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 301
+}

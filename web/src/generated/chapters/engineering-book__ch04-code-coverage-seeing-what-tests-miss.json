@@ -1,0 +1,349 @@
+{
+  "bookSlug": "engineering-book",
+  "bookTitle": "Rust Engineering Practices — Beyond cargo build",
+  "chapterId": "engineering-book:ch04-code-coverage-seeing-what-tests-miss",
+  "chapterSlug": "ch04-code-coverage-seeing-what-tests-miss",
+  "codeLanguages": [
+    "bash",
+    "text",
+    "yaml",
+    "rust",
+    "toml",
+    "mermaid"
+  ],
+  "content": "# Code Coverage — Seeing What Tests Miss 🟢\n\n> **What you'll learn:**\n> - Source-based coverage with `cargo-llvm-cov` (the most accurate Rust coverage tool)\n> - Quick coverage checks with `cargo-tarpaulin` and Mozilla's `grcov`\n> - Setting up coverage gates in CI with Codecov and Coveralls\n> - A coverage-guided testing strategy that prioritizes high-risk blind spots\n>\n> **Cross-references:** [Miri and Sanitizers](ch05-miri-valgrind-and-sanitizers-verifying-u.md) — coverage finds untested code, Miri finds UB in tested code · [Benchmarking](ch03-benchmarking-measuring-what-matters.md) — coverage shows *what's tested*, benchmarks show *what's fast* · [CI/CD Pipeline](ch11-putting-it-all-together-a-production-cic.md) — coverage gate in the pipeline\n\nCode coverage measures which lines, branches, or functions your tests actually\nexecute. It doesn't prove correctness (a covered line can still have bugs), but\nit reliably reveals **blind spots** — code paths that no test exercises at all.\n\nWith 1,006 tests across many crates, the project has substantial test investment.\nCoverage analysis answers: \"Is that investment reaching the code that matters?\"\n\n### Source-Based Coverage with `llvm-cov`\n\nRust uses LLVM, which provides source-based coverage instrumentation — the most\naccurate coverage method available. The recommended tool is\n[`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov):\n\n```bash\n# Install\ncargo install cargo-llvm-cov\n\n# Or via rustup component (for the raw llvm tools)\nrustup component add llvm-tools-preview\n```\n\n**Basic usage:**\n\n```bash\n# Run tests and show per-file coverage summary\ncargo llvm-cov\n\n# Generate HTML report (browsable, line-by-line highlighting)\ncargo llvm-cov --html\n# Output: target/llvm-cov/html/index.html\n\n# Generate LCOV format (for CI integrations)\ncargo llvm-cov --lcov --output-path lcov.info\n\n# Workspace-wide coverage (all crates)\ncargo llvm-cov --workspace\n\n# Include only specific packages\ncargo llvm-cov --package accel_diag --package topology_lib\n\n# Coverage including doc tests\ncargo llvm-cov --doctests\n```\n\n**Reading the HTML report:**\n\n```text\ntarget/llvm-cov/html/index.html\n├── Filename          │ Function │ Line   │ Branch │ Region\n├─ accel_diag/src/lib.rs │  78.5%  │ 82.3% │ 61.2% │  74.1%\n├─ sel_mgr/src/parse.rs│  95.2%  │ 96.8% │ 88.0% │  93.5%\n├─ topology_lib/src/.. │  91.0%  │ 93.4% │ 79.5% │  89.2%\n└─ ...\n\nGreen = covered    Red = not covered    Yellow = partially covered (branch)\n```\n\n**Coverage types explained:**\n\n| Type | What It Measures | Significance |\n|------|------------------|-------------|\n| **Line coverage** | Which source lines were executed | Basic \"was this code reached?\" |\n| **Branch coverage** | Which `if`/`match` arms were taken | Catches untested conditions |\n| **Function coverage** | Which functions were called | Finds dead code |\n| **Region coverage** | Which code regions (sub-expressions) were hit | Most granular |\n\n### cargo-tarpaulin — The Quick Path\n\n[`cargo-tarpaulin`](https://github.com/xd009642/tarpaulin) is a Linux-specific\ncoverage tool that's simpler to set up (no LLVM components needed):\n\n```bash\n# Install\ncargo install cargo-tarpaulin\n\n# Basic coverage report\ncargo tarpaulin\n\n# HTML output\ncargo tarpaulin --out Html\n\n# With specific options\ncargo tarpaulin \\\n    --workspace \\\n    --timeout 120 \\\n    --out Xml Html \\\n    --output-dir coverage/ \\\n    --exclude-files \"*/tests/*\" \"*/benches/*\" \\\n    --ignore-panics\n\n# Skip certain crates\ncargo tarpaulin --workspace --exclude diag_tool  # exclude the binary crate\n```\n\n**tarpaulin vs llvm-cov comparison:**\n\n| Feature | cargo-llvm-cov | cargo-tarpaulin |\n|---------|----------------|-----------------|\n| Accuracy | Source-based (most accurate) | Ptrace-based (occasional overcounting) |\n| Platform | Any (llvm-based) | Linux only |\n| Branch coverage | Yes | Limited |\n| Doc tests | Yes | No |\n| Setup | Needs `llvm-tools-preview` | Self-contained |\n| Speed | Faster (compile-time instrumentation) | Slower (ptrace overhead) |\n| Stability | Very stable | Occasional false positives |\n\n**Recommendation**: Use `cargo-llvm-cov` for accuracy. Use `cargo-tarpaulin` when\nyou need a quick check without installing LLVM tools.\n\n### grcov — Mozilla's Coverage Tool\n\n[`grcov`](https://github.com/mozilla/grcov) is Mozilla's coverage aggregator.\nIt consumes raw LLVM profiling data and produces reports in multiple formats:\n\n```bash\n# Install\ncargo install grcov\n\n# Step 1: Build with coverage instrumentation\nexport RUSTFLAGS=\"-Cinstrument-coverage\"\nexport LLVM_PROFILE_FILE=\"target/coverage/%p-%m.profraw\"\ncargo build --tests\n\n# Step 2: Run tests (generates .profraw files)\ncargo test\n\n# Step 3: Aggregate with grcov\ngrcov target/coverage/ \\\n    --binary-path target/debug/ \\\n    --source-dir . \\\n    --output-types html,lcov \\\n    --output-path target/coverage/report \\\n    --branch \\\n    --ignore-not-existing \\\n    --ignore \"*/tests/*\" \\\n    --ignore \"*/.cargo/*\"\n\n# Step 4: View report\nopen target/coverage/report/html/index.html\n```\n\n**When to use grcov**: It's most useful when you need to **merge coverage from\nmultiple test runs** (e.g., unit tests + integration tests + fuzz tests) into a\nsingle report.\n\n### Coverage in CI: Codecov and Coveralls\n\nUpload coverage data to a tracking service for historical trends and PR annotations:\n\n```yaml\n# .github/workflows/coverage.yml\nname: Code Coverage\n\non: [push, pull_request]\n\njobs:\n  coverage:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          components: llvm-tools-preview\n\n      - name: Install cargo-llvm-cov\n        uses: taiki-e/install-action@cargo-llvm-cov\n\n      - name: Generate coverage\n        run: cargo llvm-cov --workspace --lcov --output-path lcov.info\n\n      - name: Upload to Codecov\n        uses: codecov/codecov-action@v4\n        with:\n          files: lcov.info\n          token: ${{ secrets.CODECOV_TOKEN }}\n          fail_ci_if_error: true\n\n      # Optional: enforce minimum coverage\n      - name: Check coverage threshold\n        run: |\n          cargo llvm-cov --workspace --fail-under-lines 80\n          # Fails the build if line coverage drops below 80%\n```\n\n**Coverage gates** — enforce minimums per crate by reading the JSON output:\n\n```bash\n# Get per-crate coverage as JSON\ncargo llvm-cov --workspace --json | jq '.data[0].totals.lines.percent'\n\n# Fail if below threshold\ncargo llvm-cov --workspace --fail-under-lines 80\ncargo llvm-cov --workspace --fail-under-functions 70\ncargo llvm-cov --workspace --fail-under-regions 60\n```\n\n### Coverage-Guided Testing Strategy\n\nCoverage numbers alone are meaningless without a strategy. Here's how to use\ncoverage data effectively:\n\n**Step 1: Triage by risk**\n\n```text\nHigh coverage, high risk     → ✅ Good — maintain it\nHigh coverage, low risk      → 🔄 Possibly over-tested — skip if slow\nLow coverage, high risk      → 🔴 Write tests NOW — this is where bugs hide\nLow coverage, low risk       → 🟡 Track but don't panic\n```\n\n**Step 2: Focus on branch coverage, not line coverage**\n\n```rust\n// 100% line coverage, 50% branch coverage — still risky!\npub fn classify_temperature(temp_c: i32) -> ThermalState {\n    if temp_c > 105 {       // ← tested with temp=110 → Critical\n        ThermalState::Critical\n    } else if temp_c > 85 { // ← tested with temp=90 → Warning\n        ThermalState::Warning\n    } else if temp_c < -10 { // ← NEVER TESTED → sensor error case missed\n        ThermalState::SensorError\n    } else {\n        ThermalState::Normal  // ← tested with temp=25 → Normal\n    }\n}\n```\n\n**Step 3: Exclude noise**\n\n```bash\n# Exclude test code from coverage (it's always \"covered\")\ncargo llvm-cov --workspace --ignore-filename-regex 'tests?\\.rs$|benches/'\n\n# Exclude generated code\ncargo llvm-cov --workspace --ignore-filename-regex 'target/'\n```\n\nIn code, mark untestable sections:\n\n```rust\n// Coverage tools recognize this pattern\n#[cfg(not(tarpaulin_include))]  // tarpaulin\nfn unreachable_hardware_path() {\n    // This path requires actual GPU hardware to trigger\n}\n\n// For llvm-cov, use a more targeted approach:\n// Simply accept that some paths need integration/hardware tests,\n// not unit tests. Track them in a coverage exceptions list.\n```\n\n### Complementary Testing Tools\n\n**`proptest` — Property-Based Testing** finds edge cases that hand-written tests miss:\n\n```toml\n[dev-dependencies]\nproptest = \"1\"\n```\n\n```rust\nuse proptest::prelude::*;\n\nproptest! {\n    #[test]\n    fn parse_never_panics(input in \"\\\\PC*\") {\n        // proptest generates thousands of random strings\n        // If parse_gpu_csv panics on any input, the test fails\n        // and proptest minimizes the failing case for you.\n        let _ = parse_gpu_csv(&input);\n    }\n\n    #[test]\n    fn temperature_roundtrip(raw in 0u16..4096) {\n        let temp = Temperature::from_raw(raw);\n        let md = temp.millidegrees_c();\n        // Property: millidegrees should always be derivable from raw\n        assert_eq!(md, (raw as i32) * 625 / 10);\n    }\n}\n```\n\n**`insta` — Snapshot Testing** for large structured outputs (JSON, text reports):\n\n```toml\n[dev-dependencies]\ninsta = { version = \"1\", features = [\"json\"] }\n```\n\n```rust\n#[test]\nfn test_der_report_format() {\n    let report = generate_der_report(&test_results);\n    // First run: creates a snapshot file. Subsequent runs: compares against it.\n    // Run `cargo insta review` to accept changes interactively.\n    insta::assert_json_snapshot!(report);\n}\n```\n\n> **When to add proptest/insta**: If your unit tests are all \"happy path\" examples,\n> proptest will find the edge cases you missed. If you're testing large output\n> formats (JSON reports, DER records), insta snapshots are faster to write and\n> maintain than hand-written assertions.\n\n### Application: 1,000+ Tests Coverage Map\n\nThe project has 1,000+ tests but no coverage tracking. Adding it\nreveals the testing investment distribution. Uncovered paths are prime candidates\nfor [Miri and sanitizer](ch05-miri-valgrind-and-sanitizers-verifying-u.md) verification:\n\n**Recommended coverage configuration:**\n\n```bash\n# Quick workspace coverage (proposed CI command)\ncargo llvm-cov --workspace \\\n    --ignore-filename-regex 'tests?\\.rs$' \\\n    --fail-under-lines 75 \\\n    --html\n\n# Per-crate coverage for targeted improvement\nfor crate in accel_diag event_log topology_lib network_diag compute_diag fan_diag; do\n    echo \"=== $crate ===\"\n    cargo llvm-cov --package \"$crate\" --json 2>/dev/null | \\\n        jq -r '.data[0].totals | \"Lines: \\(.lines.percent | round)%  Branches: \\(.branches.percent | round)%\"'\ndone\n```\n\n**Expected high-coverage crates** (based on test density):\n- `topology_lib` — 922-line golden-file test suite\n- `event_log` — registry with `create_test_record()` helpers\n- `cable_diag` — `make_test_event()` / `make_test_context()` patterns\n\n**Expected coverage gaps** (based on code inspection):\n- Error handling arms in IPMI communication paths\n- GPU hardware-specific branches (require actual GPU)\n- `dmesg` parsing edge cases (platform-dependent output)\n\n> **The 80/20 rule of coverage**: Getting from 0% to 80% coverage is straightforward.\n> Getting from 80% to 95% requires increasingly contrived test scenarios. Getting\n> from 95% to 100% requires `#[cfg(not(...))]` exclusions and is rarely worth the\n> effort. Target **80% line coverage and 70% branch coverage** as a practical floor.\n\n### Troubleshooting Coverage\n\n| Symptom | Cause | Fix |\n|---------|-------|-----|\n| `llvm-cov` shows 0% for all files | Instrumentation not applied | Ensure you run `cargo llvm-cov`, not `cargo test` + `llvm-cov` separately |\n| Coverage counts `unreachable!()` as uncovered | Those branches exist in compiled code | Use `#[cfg(not(tarpaulin_include))]` or add to exclusion regex |\n| Test binary crashes under coverage | Instrumentation + sanitizer conflict | Don't combine `cargo llvm-cov` with `-Zsanitizer=address`; run them separately |\n| Coverage differs between `llvm-cov` and `tarpaulin` | Different instrumentation techniques | Use `llvm-cov` as source of truth (compiler-native); file issues for large discrepancies |\n| `error: profraw file is malformed` | Test binary crashed mid-execution | Fix the test failure first; profraw files are corrupt when the process exits abnormally |\n| Branch coverage seems impossibly low | Optimizer creates branches for match arms, unwrap, etc. | Focus on *line* coverage for practical thresholds; branch coverage is inherently lower |\n\n### Try It Yourself\n\n1. **Measure coverage on your project**: Run `cargo llvm-cov --workspace --html`\n   and open the report. Find the three files with the lowest coverage. Are they\n   untested, or inherently hard to test (hardware-dependent code)?\n\n2. **Set a coverage gate**: Add `cargo llvm-cov --workspace --fail-under-lines 60`\n   to your CI. Intentionally comment out a test and verify CI fails. Then raise\n   the threshold to your project's actual coverage level minus 2%.\n\n3. **Branch vs. line coverage**: Write a function with a 3-arm `match` and\n   test only 2 arms. Compare line coverage (may show 66%) vs. branch coverage\n   (may show 50%). Which metric is more useful for your project?\n\n### Coverage Tool Selection\n\n```mermaid\nflowchart TD\n    START[\"Need code coverage?\"] --> ACCURACY{\"Priority?\"}\n    \n    ACCURACY -->|\"Most accurate\"| LLVM[\"cargo-llvm-cov\\nSource-based, compiler-native\"]\n    ACCURACY -->|\"Quick check\"| TARP[\"cargo-tarpaulin\\nLinux only, fast\"]\n    ACCURACY -->|\"Multi-run aggregate\"| GRCOV[\"grcov\\nMozilla, combines profiles\"]\n    \n    LLVM --> CI_GATE[\"CI coverage gate\\n--fail-under-lines 80\"]\n    TARP --> CI_GATE\n    \n    CI_GATE --> UPLOAD{\"Upload to?\"}\n    UPLOAD -->|\"Codecov\"| CODECOV[\"codecov/codecov-action\"]\n    UPLOAD -->|\"Coveralls\"| COVERALLS[\"coverallsapp/github-action\"]\n    \n    style LLVM fill:#91e5a3,color:#000\n    style TARP fill:#e3f2fd,color:#000\n    style GRCOV fill:#e3f2fd,color:#000\n    style CI_GATE fill:#ffd43b,color:#000\n```\n\n### 🏋️ Exercises\n\n#### 🟢 Exercise 1: First Coverage Report\n\nInstall `cargo-llvm-cov`, run it on any Rust project, and open the HTML report. Find the three files with the lowest line coverage.\n\n<details>\n<summary>Solution</summary>\n\n```bash\ncargo install cargo-llvm-cov\ncargo llvm-cov --workspace --html --open\n# The report sorts files by coverage — lowest at the bottom\n# Look for files under 50% — those are your blind spots\n```\n</details>\n\n#### 🟡 Exercise 2: CI Coverage Gate\n\nAdd a coverage gate to a GitHub Actions workflow that fails if line coverage drops below 60%. Verify it works by commenting out a test.\n\n<details>\n<summary>Solution</summary>\n\n```yaml\n# .github/workflows/coverage.yml\nname: Coverage\non: [push, pull_request]\njobs:\n  coverage:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          components: llvm-tools-preview\n      - run: cargo install cargo-llvm-cov\n      - run: cargo llvm-cov --workspace --fail-under-lines 60\n```\n\nComment out a test, push, and watch the workflow fail.\n</details>\n\n### Key Takeaways\n\n- `cargo-llvm-cov` is the most accurate coverage tool for Rust — it uses the compiler's own instrumentation\n- Coverage doesn't prove correctness, but **zero coverage proves zero testing** — use it to find blind spots\n- Set a coverage gate in CI (e.g., `--fail-under-lines 80`) to prevent regressions\n- Don't chase 100% coverage — focus on high-risk code paths (error handling, unsafe, parsing)\n- Never combine coverage instrumentation with sanitizers in the same run\n\n---\n\n",
+  "contentPlain": "Code Coverage — Seeing What Tests Miss 🟢 What you'll learn: - Source-based coverage with cargo-llvm-cov (the most accurate Rust coverage tool) - Quick coverage checks with cargo-tarpaulin and Mozilla's grcov - Setting up coverage gates in CI with Codecov and Coveralls - A coverage-guided testing strategy that prioritizes high-risk blind spots Cross-references: Miri and Sanitizers — coverage finds untested code, Miri finds UB in tested code · Benchmarking — coverage shows what's tested, benchmarks show what's fast · CI/CD Pipeline — coverage gate in the pipeline Code coverage measures which lines, branches, or functions your tests actually execute. It doesn't prove correctness (a covered line can still have bugs), but it reliably reveals blind spots — code paths that no test exercises at all. With 1,006 tests across many crates, the project has substantial test investment. Coverage analysis answers: \"Is that investment reaching the code that matters?\" Source-Based Coverage with llvm-cov Rust uses LLVM, which provides source-based coverage instrumentation — the most accurate coverage method available. The recommended tool is cargo-llvm-cov: Basic usage: Reading the HTML report: Coverage types explained: | Type | What It Measures | Significance | |------|------------------|-------------| | Line coverage | Which source lines were executed | Basic \"was this code reached?\" | | Branch coverage | Which if/match arms were taken | Catches untested conditions | | Function coverage | Which functions were called | Finds dead code | | Region coverage | Which code regions (sub-expressions) were hit | Most granular | cargo-tarpaulin — The Quick Path cargo-tarpaulin is a Linux-specific coverage tool that's simpler to set up (no LLVM components needed): tarpaulin vs llvm-cov comparison: | Feature | cargo-llvm-cov | cargo-tarpaulin | |---------|----------------|-----------------| | Accuracy | Source-based (most accurate) | Ptrace-based (occasional overcounting) | | Platform | Any (llvm-based) | Linux only | | Branch coverage | Yes | Limited | | Doc tests | Yes | No | | Setup | Needs llvm-tools-preview | Self-contained | | Speed | Faster (compile-time instrumentation) | Slower (ptrace overhead) | | Stability | Very stable | Occasional false positives | Recommendation: Use cargo-llvm-cov for accuracy. Use cargo-tarpaulin when you need a quick check without installing LLVM tools. grcov — Mozilla's Coverage Tool grcov is Mozilla's coverage aggregator. It consumes raw LLVM profiling data and produces reports in multiple formats: When to use grcov: It's most useful when you need to merge coverage from multiple test runs (e.g., unit tests + integration tests + fuzz tests) into a single report. Coverage in CI: Codecov and Coveralls Upload coverage data to a tracking service for historical trends and PR annotations: Coverage gates — enforce minimums per crate by reading the JSON output: Coverage-Guided Testing Strategy Coverage numbers alone are meaningless without a strategy. Here's how to use coverage data effectively: Step 1: Triage by risk Step 2: Focus on branch coverage, not line coverage Step 3: Exclude noise In code, mark untestable sections: Complementary Testing Tools proptest — Property-Based Testing finds edge cases that hand-written tests miss: insta — Snapshot Testing for large structured outputs (JSON, text reports): When to add proptest/insta: If your unit tests are all \"happy path\" examples, proptest will find the edge cases you missed. If you're testing large output formats (JSON reports, DER records), insta snapshots are faster to write and maintain than hand-written assertions. Application: 1,000+ Tests Coverage Map The project has 1,000+ tests but no coverage tracking. Adding it reveals the testing investment distribution. Uncovered paths are prime candidates for Miri and sanitizer verification: Recommended coverage configuration: Expected high-coverage crates (based on test density): - topologylib — 922-line golden-file test suite - eventlog — registry with createtestrecord() helpers - cablediag — maketestevent() / maketestcontext() patterns Expected coverage gaps (based on code inspection): - Error handling arms in IPMI communication paths - GPU hardware-specific branches (require actual GPU) - dmesg parsing edge cases (platform-dependent output) The 80/20 rule of coverage: Getting from 0% to 80% coverage is straightforward. Getting from 80% to 95% requires increasingly contrived test scenarios. Getting from 95% to 100% requires #[cfg(not(...))] exclusions and is rarely worth the effort. Target 80% line coverage and 70% branch coverage as a practical floor. Troubleshooting Coverage | Symptom | Cause | Fix | |---------|-------|-----| | llvm-cov shows 0% for all files | Instrumentation not applied | Ensure you run cargo llvm-cov, not cargo test + llvm-cov separately | | Coverage counts unreachable!() as uncovered | Those branches exist in compiled code | Use #[cfg(not(tarpaulininclude))] or add to exclusion regex | | Test binary crashes under coverage | Instrumentation + sanitizer conflict | Don't combine cargo llvm-cov with -Zsanitizer=address; run them separately | | Coverage differs between llvm-cov and tarpaulin | Different instrumentation techniques | Use llvm-cov as source of truth (compiler-native); file issues for large discrepancies | | error: profraw file is malformed | Test binary crashed mid-execution | Fix the test failure first; profraw files are corrupt when the process exits abnormally | | Branch coverage seems impossibly low | Optimizer creates branches for match arms, unwrap, etc. | Focus on line coverage for practical thresholds; branch coverage is inherently lower | Try It Yourself 1. Measure coverage on your project: Run cargo llvm-cov --workspace --html and open the report. Find the three files with the lowest coverage. Are they untested, or inherently hard to test (hardware-dependent code)? 2. Set a coverage gate: Add cargo llvm-cov --workspace --fail-under-lines 60 to your CI. Intentionally comment out a test and verify CI fails. Then raise the threshold to your project's actual coverage level minus 2%. 3. Branch vs. line coverage: Write a function with a 3-arm match and test only 2 arms. Compare line coverage (may show 66%) vs. branch coverage (may show 50%). Which metric is more useful for your project? Coverage Tool Selection 🏋️ Exercises 🟢 Exercise 1: First Coverage Report Install cargo-llvm-cov, run it on any Rust project, and open the HTML report. Find the three files with the lowest line coverage. Solution 🟡 Exercise 2: CI Coverage Gate Add a coverage gate to a GitHub Actions workflow that fails if line coverage drops below 60%. Verify it works by commenting out a test. Solution Comment out a test, push, and watch the workflow fail. Key Takeaways - cargo-llvm-cov is the most accurate coverage tool for Rust — it uses the compiler's own instrumentation - Coverage doesn't prove correctness, but zero coverage proves zero testing — use it to find blind spots - Set a coverage gate in CI (e.g., --fail-under-lines 80) to prevent regressions - Don't chase 100% coverage — focus on high-risk code paths (error handling, unsafe, parsing) - Never combine coverage instrumentation with sanitizers in the same run ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://github.com/taiki-e/cargo-llvm-cov",
+    "https://github.com/xd009642/tarpaulin",
+    "https://github.com/mozilla/grcov"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "code-coverage--seeing-what-tests-miss-",
+      "text": "Code Coverage — Seeing What Tests Miss 🟢"
+    },
+    {
+      "depth": 3,
+      "slug": "source-based-coverage-with-llvm-cov",
+      "text": "Source-Based Coverage with llvm-cov"
+    },
+    {
+      "depth": 1,
+      "slug": "install",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "or-via-rustup-component-for-the-raw-llvm-tools",
+      "text": "Or via rustup component (for the raw llvm tools)"
+    },
+    {
+      "depth": 1,
+      "slug": "run-tests-and-show-per-file-coverage-summary",
+      "text": "Run tests and show per-file coverage summary"
+    },
+    {
+      "depth": 1,
+      "slug": "generate-html-report-browsable-line-by-line-highlighting",
+      "text": "Generate HTML report (browsable, line-by-line highlighting)"
+    },
+    {
+      "depth": 1,
+      "slug": "output-targetllvm-covhtmlindexhtml",
+      "text": "Output: target/llvm-cov/html/index.html"
+    },
+    {
+      "depth": 1,
+      "slug": "generate-lcov-format-for-ci-integrations",
+      "text": "Generate LCOV format (for CI integrations)"
+    },
+    {
+      "depth": 1,
+      "slug": "workspace-wide-coverage-all-crates",
+      "text": "Workspace-wide coverage (all crates)"
+    },
+    {
+      "depth": 1,
+      "slug": "include-only-specific-packages",
+      "text": "Include only specific packages"
+    },
+    {
+      "depth": 1,
+      "slug": "coverage-including-doc-tests",
+      "text": "Coverage including doc tests"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-tarpaulin--the-quick-path",
+      "text": "cargo-tarpaulin — The Quick Path"
+    },
+    {
+      "depth": 1,
+      "slug": "install-1",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "basic-coverage-report",
+      "text": "Basic coverage report"
+    },
+    {
+      "depth": 1,
+      "slug": "html-output",
+      "text": "HTML output"
+    },
+    {
+      "depth": 1,
+      "slug": "with-specific-options",
+      "text": "With specific options"
+    },
+    {
+      "depth": 1,
+      "slug": "skip-certain-crates",
+      "text": "Skip certain crates"
+    },
+    {
+      "depth": 3,
+      "slug": "grcov--mozillas-coverage-tool",
+      "text": "grcov — Mozilla's Coverage Tool"
+    },
+    {
+      "depth": 1,
+      "slug": "install-2",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "step-1-build-with-coverage-instrumentation",
+      "text": "Step 1: Build with coverage instrumentation"
+    },
+    {
+      "depth": 1,
+      "slug": "step-2-run-tests-generates-profraw-files",
+      "text": "Step 2: Run tests (generates .profraw files)"
+    },
+    {
+      "depth": 1,
+      "slug": "step-3-aggregate-with-grcov",
+      "text": "Step 3: Aggregate with grcov"
+    },
+    {
+      "depth": 1,
+      "slug": "step-4-view-report",
+      "text": "Step 4: View report"
+    },
+    {
+      "depth": 3,
+      "slug": "coverage-in-ci-codecov-and-coveralls",
+      "text": "Coverage in CI: Codecov and Coveralls"
+    },
+    {
+      "depth": 1,
+      "slug": "githubworkflowscoverageyml",
+      "text": ".github/workflows/coverage.yml"
+    },
+    {
+      "depth": 1,
+      "slug": "get-per-crate-coverage-as-json",
+      "text": "Get per-crate coverage as JSON"
+    },
+    {
+      "depth": 1,
+      "slug": "fail-if-below-threshold",
+      "text": "Fail if below threshold"
+    },
+    {
+      "depth": 3,
+      "slug": "coverage-guided-testing-strategy",
+      "text": "Coverage-Guided Testing Strategy"
+    },
+    {
+      "depth": 1,
+      "slug": "exclude-test-code-from-coverage-its-always-covered",
+      "text": "Exclude test code from coverage (it's always \"covered\")"
+    },
+    {
+      "depth": 1,
+      "slug": "exclude-generated-code",
+      "text": "Exclude generated code"
+    },
+    {
+      "depth": 3,
+      "slug": "complementary-testing-tools",
+      "text": "Complementary Testing Tools"
+    },
+    {
+      "depth": 3,
+      "slug": "application-1000-tests-coverage-map",
+      "text": "Application: 1,000+ Tests Coverage Map"
+    },
+    {
+      "depth": 1,
+      "slug": "quick-workspace-coverage-proposed-ci-command",
+      "text": "Quick workspace coverage (proposed CI command)"
+    },
+    {
+      "depth": 1,
+      "slug": "per-crate-coverage-for-targeted-improvement",
+      "text": "Per-crate coverage for targeted improvement"
+    },
+    {
+      "depth": 3,
+      "slug": "troubleshooting-coverage",
+      "text": "Troubleshooting Coverage"
+    },
+    {
+      "depth": 3,
+      "slug": "try-it-yourself",
+      "text": "Try It Yourself"
+    },
+    {
+      "depth": 3,
+      "slug": "coverage-tool-selection",
+      "text": "Coverage Tool Selection"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-first-coverage-report",
+      "text": "🟢 Exercise 1: First Coverage Report"
+    },
+    {
+      "depth": 1,
+      "slug": "the-report-sorts-files-by-coverage--lowest-at-the-bottom",
+      "text": "The report sorts files by coverage — lowest at the bottom"
+    },
+    {
+      "depth": 1,
+      "slug": "look-for-files-under-50--those-are-your-blind-spots",
+      "text": "Look for files under 50% — those are your blind spots"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-ci-coverage-gate",
+      "text": "🟡 Exercise 2: CI Coverage Gate"
+    },
+    {
+      "depth": 1,
+      "slug": "githubworkflowscoverageyml-1",
+      "text": ".github/workflows/coverage.yml"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/engineering-book/ch05-miri-valgrind-and-sanitizers-verifying-u",
+    "/books/engineering-book/ch03-benchmarking-measuring-what-matters",
+    "/books/engineering-book/ch11-putting-it-all-together-a-production-cic"
+  ],
+  "mermaidCount": 1,
+  "order": 5,
+  "partTitle": "Part II — Measure & Verify",
+  "pathSlug": "engineering",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 5,
+  "rustBlockCount": 4,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "source-based-coverage-with-llvm-cov",
+      "text": "Source-Based Coverage with llvm-cov"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-tarpaulin--the-quick-path",
+      "text": "cargo-tarpaulin — The Quick Path"
+    },
+    {
+      "depth": 3,
+      "slug": "grcov--mozillas-coverage-tool",
+      "text": "grcov — Mozilla's Coverage Tool"
+    },
+    {
+      "depth": 3,
+      "slug": "coverage-in-ci-codecov-and-coveralls",
+      "text": "Coverage in CI: Codecov and Coveralls"
+    },
+    {
+      "depth": 3,
+      "slug": "coverage-guided-testing-strategy",
+      "text": "Coverage-Guided Testing Strategy"
+    },
+    {
+      "depth": 3,
+      "slug": "complementary-testing-tools",
+      "text": "Complementary Testing Tools"
+    },
+    {
+      "depth": 3,
+      "slug": "application-1000-tests-coverage-map",
+      "text": "Application: 1,000+ Tests Coverage Map"
+    },
+    {
+      "depth": 3,
+      "slug": "troubleshooting-coverage",
+      "text": "Troubleshooting Coverage"
+    },
+    {
+      "depth": 3,
+      "slug": "try-it-yourself",
+      "text": "Try It Yourself"
+    },
+    {
+      "depth": 3,
+      "slug": "coverage-tool-selection",
+      "text": "Coverage Tool Selection"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-first-coverage-report",
+      "text": "🟢 Exercise 1: First Coverage Report"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-ci-coverage-gate",
+      "text": "🟡 Exercise 2: CI Coverage Gate"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "engineering-book/src/ch04-code-coverage-seeing-what-tests-miss.md",
+  "summaryLabel": "4. Code Coverage — Seeing What Tests Miss",
+  "title": "Code Coverage — Seeing What Tests Miss",
+  "titleRaw": "Code Coverage — Seeing What Tests Miss 🟢",
+  "totalCodeBlockCount": 38,
+  "whatYouWillLearn": [
+    "Source-based coverage with cargo-llvm-cov (the most accurate Rust coverage tool)",
+    "Quick coverage checks with cargo-tarpaulin and Mozilla's grcov",
+    "Setting up coverage gates in CI with Codecov and Coveralls",
+    "A coverage-guided testing strategy that prioritizes high-risk blind spots"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 1113
+}

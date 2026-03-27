@@ -1,0 +1,226 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch01-1-why-c-cpp-developers-need-rust",
+  "chapterSlug": "ch01-1-why-c-cpp-developers-need-rust",
+  "codeLanguages": [
+    "c",
+    "mermaid",
+    "cpp",
+    "rust"
+  ],
+  "content": "# Why C/C++ Developers Need Rust\n\n> **What you'll learn:**\n> - The full list of problems Rust eliminates — memory safety, undefined behavior, data races, and more\n> - Why `shared_ptr`, `unique_ptr`, and other C++ mitigations are bandaids, not solutions\n> - Concrete C and C++ vulnerability examples that are structurally impossible in safe Rust\n\n> **Want to skip straight to code?** Jump to [Show me some code](ch02-getting-started.md#enough-talk-already-show-me-some-code)\n\n## What Rust Eliminates — The Complete List\n\nBefore diving into examples, here's the executive summary. Safe Rust **structurally prevents** every issue in this list — not through discipline, tooling, or code review, but through the type system and compiler:\n\n| **Eliminated Issue** | **C** | **C++** | **How Rust Prevents It** |\n|----------------------|:-----:|:-------:|--------------------------|\n| Buffer overflows / underflows | ✅ | ✅ | All arrays, slices, and strings carry bounds; indexing is checked at runtime |\n| Memory leaks (no GC needed) | ✅ | ✅ | `Drop` trait = RAII done right; automatic cleanup, no Rule of Five |\n| Dangling pointers | ✅ | ✅ | Lifetime system proves references outlive their referent at compile time |\n| Use-after-free | ✅ | ✅ | Ownership system makes this a compile error |\n| Use-after-move | — | ✅ | Moves are **destructive** — the original binding ceases to exist |\n| Uninitialized variables | ✅ | ✅ | All variables must be initialized before use; compiler enforces it |\n| Integer overflow / underflow UB | ✅ | ✅ | Debug builds panic on overflow; release builds wrap (defined behavior either way) |\n| NULL pointer dereferences / SEGVs | ✅ | ✅ | No null pointers; `Option<T>` forces explicit handling |\n| Data races | ✅ | ✅ | `Send`/`Sync` traits + borrow checker make data races a compile error |\n| Uncontrolled side-effects | ✅ | ✅ | Immutability by default; mutation requires explicit `mut` |\n| No inheritance (better maintainability) | — | ✅ | Traits + composition replace class hierarchies; promotes reuse without coupling |\n| No exceptions; predictable control flow | — | ✅ | Errors are values (`Result<T, E>`); impossible to ignore, no hidden `throw` paths |\n| Iterator invalidation | — | ✅ | Borrow checker forbids mutating a collection while iterating |\n| Reference cycles / leaked finalizers | — | ✅ | Ownership is tree-shaped; `Rc` cycles are opt-in and catchable with `Weak` |\n| No forgotten mutex unlocks | ✅ | ✅ | `Mutex<T>` wraps the data; lock guard is the only way to access it |\n| Undefined behavior (general) | ✅ | ✅ | Safe Rust has **zero** undefined behavior; `unsafe` blocks are explicit and auditable |\n\n> **Bottom line:** These aren't aspirational goals enforced by coding standards. They are **compile-time guarantees**. If your code compiles, these bugs cannot exist.\n\n---\n\n## The Problems Shared by C and C++\n\n> **Want to skip the examples?** Jump to [How Rust Addresses All of This](#how-rust-addresses-all-of-this) or straight to [Show me some code](ch02-getting-started.md#enough-talk-already-show-me-some-code)\n\nBoth languages share a core set of memory safety problems that are the root cause of over 70% of CVEs (Common Vulnerabilities and Exposures):\n\n### Buffer overflows\n\nC arrays, pointers, and strings have no intrinsic bounds. It is trivially easy to exceed them:\n\n```c\n#include <stdlib.h>\n#include <string.h>\n\nvoid buffer_dangers() {\n    char buffer[10];\n    strcpy(buffer, \"This string is way too long!\");  // Buffer overflow\n\n    int arr[5] = {1, 2, 3, 4, 5};\n    int *ptr = arr;           // Loses size information\n    ptr[10] = 42;             // No bounds check — undefined behavior\n}\n```\n\nIn C++, `std::vector::operator[]` still performs no bounds checking. Only `.at()` does — and who catches the exception?\n\n### Dangling pointers and use-after-free\n\n```c\nint *bar() {\n    int i = 42;\n    return &i;    // Returns address of stack variable — dangling!\n}\n\nvoid use_after_free() {\n    char *p = (char *)malloc(20);\n    free(p);\n    *p = '\\0';   // Use after free — undefined behavior\n}\n```\n\n### Uninitialized variables and undefined behavior\n\nC and C++ both allow uninitialized variables. The resulting values are indeterminate, and reading them is undefined behavior:\n\n```c\nint x;               // Uninitialized\nif (x > 0) { ... }  // UB — x could be anything\n```\n\nInteger overflow is **defined** in C for unsigned types but **undefined** for signed types. In C++, signed overflow is also undefined behavior. Both compilers can and do exploit this for \"optimizations\" that break programs in surprising ways.\n\n### NULL pointer dereferences\n\n```c\nint *ptr = NULL;\n*ptr = 42;           // SEGV — but the compiler won't stop you\n```\n\nIn C++, `std::optional<T>` helps but is verbose and often bypassed with `.value()` which throws.\n\n### The visualization: shared problems\n\n```mermaid\ngraph TD\n    ROOT[\"C/C++ Memory Safety Issues\"] --> BUF[\"Buffer Overflows\"]\n    ROOT --> DANGLE[\"Dangling Pointers\"]\n    ROOT --> UAF[\"Use-After-Free\"]\n    ROOT --> UNINIT[\"Uninitialized Variables\"]\n    ROOT --> NULL[\"NULL Dereferences\"]\n    ROOT --> UB[\"Undefined Behavior\"]\n    ROOT --> RACE[\"Data Races\"]\n\n    BUF --> BUF1[\"No bounds on arrays/pointers\"]\n    DANGLE --> DANGLE1[\"Returning stack addresses\"]\n    UAF --> UAF1[\"Reusing freed memory\"]\n    UNINIT --> UNINIT1[\"Indeterminate values\"]\n    NULL --> NULL1[\"No forced null checks\"]\n    UB --> UB1[\"Signed overflow, aliasing\"]\n    RACE --> RACE1[\"No compile-time safety\"]\n\n    style ROOT fill:#ff6b6b,color:#000\n    style BUF fill:#ffa07a,color:#000\n    style DANGLE fill:#ffa07a,color:#000\n    style UAF fill:#ffa07a,color:#000\n    style UNINIT fill:#ffa07a,color:#000\n    style NULL fill:#ffa07a,color:#000\n    style UB fill:#ffa07a,color:#000\n    style RACE fill:#ffa07a,color:#000\n```\n\n---\n\n## C++ Adds More Problems on Top\n\n> **C audience**: You can [skip ahead to How Rust Addresses These Issues](#how-rust-addresses-all-of-this) if you don't use C++.\n>\n> **Want to skip straight to code?** Jump to [Show me some code](ch02-getting-started.md#enough-talk-already-show-me-some-code)\n\nC++ introduced smart pointers, RAII, move semantics, and exceptions to address C's problems. These are **bandaids, not cures** — they shift the failure mode from \"crash at runtime\" to \"subtler bug at runtime\":\n\n### `unique_ptr` and `shared_ptr` — bandaids, not solutions\n\nC++ smart pointers are a significant improvement over raw `malloc`/`free`, but they don't solve the underlying problems:\n\n| C++ Mitigation | What It Fixes | What It **Doesn't** Fix |\n|----------------|---------------|------------------------|\n| `std::unique_ptr` | Prevents leaks via RAII | **Use-after-move** still compiles; leaves a zombie nullptr |\n| `std::shared_ptr` | Shared ownership | **Reference cycles** leak silently; `weak_ptr` discipline is manual |\n| `std::optional` | Replaces some null use | `.value()` **throws** if empty — hidden control flow |\n| `std::string_view` | Avoids copies | **Dangling** if the source string is freed — no lifetime checking |\n| Move semantics | Efficient transfers | Moved-from objects are in a **\"valid but unspecified state\"** — UB waiting to happen |\n| RAII | Automatic cleanup | Requires the **Rule of Five** to get right; one mistake breaks everything |\n\n```cpp\n// unique_ptr: use-after-move compiles cleanly\nstd::unique_ptr<int> ptr = std::make_unique<int>(42);\nstd::unique_ptr<int> ptr2 = std::move(ptr);\nstd::cout << *ptr;  // Compiles! Undefined behavior at runtime.\n                     // In Rust, this is a compile error: \"value used after move\"\n```\n\n```cpp\n// shared_ptr: reference cycles leak silently\nstruct Node {\n    std::shared_ptr<Node> next;\n    std::shared_ptr<Node> parent;  // Cycle! Destructor never called.\n};\nauto a = std::make_shared<Node>();\nauto b = std::make_shared<Node>();\na->next = b;\nb->parent = a;  // Memory leak — ref count never reaches 0\n                 // In Rust, Rc<T> + Weak<T> makes cycles explicit and breakable\n```\n\n### Use-after-move — the silent killer\n\nC++ `std::move` is not a move — it's a cast. The original object remains in a \"valid but unspecified state\". The compiler lets you keep using it:\n\n```cpp\nauto vec = std::make_unique<std::vector<int>>({1, 2, 3});\nauto vec2 = std::move(vec);\nvec->size();  // Compiles! But dereferencing nullptr — crash at runtime\n```\n\nIn Rust, moves are **destructive**. The original binding is gone:\n\n```rust\nlet vec = vec![1, 2, 3];\nlet vec2 = vec;           // Move — vec is consumed\n// vec.len();             // Compile error: value used after move\n```\n\n### Iterator invalidation — real bugs from production C++\n\nThese aren't contrived examples — they represent **real bug patterns** found in large C++ codebases:\n\n```cpp\n// BUG 1: erase without reassigning iterator (undefined behavior)\nwhile (it != pending_faults.end()) {\n    if (*it != nullptr && (*it)->GetId() == fault->GetId()) {\n        pending_faults.erase(it);   // ← iterator invalidated!\n        removed_count++;            //   next loop uses dangling iterator\n    } else {\n        ++it;\n    }\n}\n// Fix: it = pending_faults.erase(it);\n```\n\n```cpp\n// BUG 2: index-based erase skips elements\nfor (auto i = 0; i < entries.size(); i++) {\n    if (config_status == ConfigDisable::Status::Disabled) {\n        entries.erase(entries.begin() + i);  // ← shifts elements\n    }                                         //   i++ skips the shifted one\n}\n```\n\n```cpp\n// BUG 3: one erase path correct, the other isn't\nwhile (it != incomplete_ids.end()) {\n    if (current_action == nullptr) {\n        incomplete_ids.erase(it);  // ← BUG: iterator not reassigned\n        continue;\n    }\n    it = incomplete_ids.erase(it); // ← Correct path\n}\n```\n\n**These compile without any warning.** In Rust, the borrow checker makes all three a compile error — you cannot mutate a collection while iterating over it, period.\n\n### Exception safety and the `dynamic_cast`/`new` pattern\n\nModern C++ codebases still lean heavily on patterns that have no compile-time safety:\n\n```cpp\n// Typical C++ factory pattern — every branch is a potential bug\nDriverBase* driver = nullptr;\nif (dynamic_cast<ModelA*>(device)) {\n    driver = new DriverForModelA(framework);\n} else if (dynamic_cast<ModelB*>(device)) {\n    driver = new DriverForModelB(framework);\n}\n// What if driver is still nullptr? What if new throws? Who owns driver?\n```\n\nIn a typical 100K-line C++ codebase you might find hundreds of `dynamic_cast` calls (each a potential runtime failure), hundreds of raw `new` calls (each a potential leak), and hundreds of `virtual`/`override` methods (vtable overhead everywhere).\n\n### Dangling references and lambda captures\n\n```cpp\nint& get_reference() {\n    int x = 42;\n    return x;  // Dangling reference — compiles, UB at runtime\n}\n\nauto make_closure() {\n    int local = 42;\n    return [&local]() { return local; };  // Dangling capture!\n}\n```\n\n### The visualization: C++ additional problems\n\n```mermaid\ngraph TD\n    ROOT[\"C++ Additional Problems<br/>(on top of C issues)\"] --> UAM[\"Use-After-Move\"]\n    ROOT --> CYCLE[\"Reference Cycles\"]\n    ROOT --> ITER[\"Iterator Invalidation\"]\n    ROOT --> EXC[\"Exception Safety\"]\n    ROOT --> TMPL[\"Template Error Messages\"]\n\n    UAM --> UAM1[\"std::move leaves zombie<br/>Compiles without warning\"]\n    CYCLE --> CYCLE1[\"shared_ptr cycles leak<br/>Destructor never called\"]\n    ITER --> ITER1[\"erase() invalidates iterators<br/>Real production bugs\"]\n    EXC --> EXC1[\"Partial construction<br/>new without try/catch\"]\n    TMPL --> TMPL1[\"30+ lines of nested<br/>template instantiation errors\"]\n\n    style ROOT fill:#ff6b6b,color:#000\n    style UAM fill:#ffa07a,color:#000\n    style CYCLE fill:#ffa07a,color:#000\n    style ITER fill:#ffa07a,color:#000\n    style EXC fill:#ffa07a,color:#000\n    style TMPL fill:#ffa07a,color:#000\n```\n\n---\n\n## How Rust Addresses All of This\n\nEvery problem listed above — from both C and C++ — is prevented by Rust's compile-time guarantees:\n\n| Problem | Rust's Solution |\n|---------|-----------------|\n| Buffer overflows | Slices carry length; indexing is bounds-checked |\n| Dangling pointers / use-after-free | Lifetime system proves references are valid at compile time |\n| Use-after-move | Moves are destructive — compiler refuses to let you touch the original |\n| Memory leaks | `Drop` trait = RAII without the Rule of Five; automatic, correct cleanup |\n| Reference cycles | Ownership is tree-shaped; `Rc` + `Weak` makes cycles explicit |\n| Iterator invalidation | Borrow checker forbids mutating a collection while borrowing it |\n| NULL pointers | No null. `Option<T>` forces explicit handling via pattern matching |\n| Data races | `Send`/`Sync` traits make data races a compile error |\n| Uninitialized variables | All variables must be initialized; compiler enforces it |\n| Integer UB | Debug panics on overflow; release wraps (both defined behavior) |\n| Exceptions | No exceptions; `Result<T, E>` is visible in type signatures, propagated with `?` |\n| Inheritance complexity | Traits + composition; no Diamond Problem, no vtable fragility |\n| Forgotten mutex unlocks | `Mutex<T>` wraps the data; lock guard is the only access path |\n\n```rust\nfn rust_prevents_everything() {\n    // ✅ No buffer overflow — bounds checked\n    let arr = [1, 2, 3, 4, 5];\n    // arr[10];  // panic at runtime, never UB\n\n    // ✅ No use-after-move — compile error\n    let data = vec![1, 2, 3];\n    let moved = data;\n    // data.len();  // error: value used after move\n\n    // ✅ No dangling pointer — lifetime error\n    // let r;\n    // { let x = 5; r = &x; }  // error: x does not live long enough\n\n    // ✅ No null — Option forces handling\n    let maybe: Option<i32> = None;\n    // maybe.unwrap();  // panic, but you'd use match or if let instead\n\n    // ✅ No data race — compile error\n    // let mut shared = vec![1, 2, 3];\n    // std::thread::spawn(|| shared.push(4));  // error: closure may outlive\n    // shared.push(5);                         //   borrowed value\n}\n```\n\n### Rust's safety model — the full picture\n\n```mermaid\ngraph TD\n    RUST[\"Rust Safety Guarantees\"] --> OWN[\"Ownership System\"]\n    RUST --> BORROW[\"Borrow Checker\"]\n    RUST --> TYPES[\"Type System\"]\n    RUST --> TRAITS[\"Send/Sync Traits\"]\n\n    OWN --> OWN1[\"No use-after-free<br/>No use-after-move<br/>No double-free\"]\n    BORROW --> BORROW1[\"No dangling references<br/>No iterator invalidation<br/>No data races through refs\"]\n    TYPES --> TYPES1[\"No NULL (Option&lt;T&gt;)<br/>No exceptions (Result&lt;T,E&gt;)<br/>No uninitialized values\"]\n    TRAITS --> TRAITS1[\"No data races<br/>Send = safe to transfer<br/>Sync = safe to share\"]\n\n    style RUST fill:#51cf66,color:#000\n    style OWN fill:#91e5a3,color:#000\n    style BORROW fill:#91e5a3,color:#000\n    style TYPES fill:#91e5a3,color:#000\n    style TRAITS fill:#91e5a3,color:#000\n```\n\n## Quick Reference: C vs C++ vs Rust\n\n| **Concept** | **C** | **C++** | **Rust** | **Key Difference** |\n|-------------|-------|---------|----------|-------------------|\n| Memory management | `malloc()/free()` | `unique_ptr`, `shared_ptr` | `Box<T>`, `Rc<T>`, `Arc<T>` | Automatic, no cycles, no zombies |\n| Arrays | `int arr[10]` | `std::vector<T>`, `std::array<T>` | `Vec<T>`, `[T; N]` | Bounds checking by default |\n| Strings | `char*` with `\\0` | `std::string`, `string_view` | `String`, `&str` | UTF-8 guaranteed, lifetime-checked |\n| References | `int*` (raw) | `T&`, `T&&` (move) | `&T`, `&mut T` | Lifetime + borrow checking |\n| Polymorphism | Function pointers | Virtual functions, inheritance | Traits, trait objects | Composition over inheritance |\n| Generics | Macros / `void*` | Templates | Generics + trait bounds | Clear error messages |\n| Error handling | Return codes, `errno` | Exceptions, `std::optional` | `Result<T, E>`, `Option<T>` | No hidden control flow |\n| NULL safety | `ptr == NULL` | `nullptr`, `std::optional<T>` | `Option<T>` | Forced null checking |\n| Thread safety | Manual (pthreads) | Manual (`std::mutex`, etc.) | Compile-time `Send`/`Sync` | Data races impossible |\n| Build system | Make, CMake | CMake, Make, etc. | Cargo | Integrated toolchain |\n| Undefined behavior | Rampant | Subtle (signed overflow, aliasing) | Zero in safe code | Safety guaranteed |\n\n***\n",
+  "contentPlain": "Why C/C++ Developers Need Rust What you'll learn: - The full list of problems Rust eliminates — memory safety, undefined behavior, data races, and more - Why sharedptr, uniqueptr, and other C++ mitigations are bandaids, not solutions - Concrete C and C++ vulnerability examples that are structurally impossible in safe Rust Want to skip straight to code? Jump to Show me some code What Rust Eliminates — The Complete List Before diving into examples, here's the executive summary. Safe Rust structurally prevents every issue in this list — not through discipline, tooling, or code review, but through the type system and compiler: | Eliminated Issue | C | C++ | How Rust Prevents It | |----------------------|:-----:|:-------:|--------------------------| | Buffer overflows / underflows | ✅ | ✅ | All arrays, slices, and strings carry bounds; indexing is checked at runtime | | Memory leaks (no GC needed) | ✅ | ✅ | Drop trait = RAII done right; automatic cleanup, no Rule of Five | | Dangling pointers | ✅ | ✅ | Lifetime system proves references outlive their referent at compile time | | Use-after-free | ✅ | ✅ | Ownership system makes this a compile error | | Use-after-move | — | ✅ | Moves are destructive — the original binding ceases to exist | | Uninitialized variables | ✅ | ✅ | All variables must be initialized before use; compiler enforces it | | Integer overflow / underflow UB | ✅ | ✅ | Debug builds panic on overflow; release builds wrap (defined behavior either way) | | NULL pointer dereferences / SEGVs | ✅ | ✅ | No null pointers; Option forces explicit handling | | Data races | ✅ | ✅ | Send/Sync traits + borrow checker make data races a compile error | | Uncontrolled side-effects | ✅ | ✅ | Immutability by default; mutation requires explicit mut | | No inheritance (better maintainability) | — | ✅ | Traits + composition replace class hierarchies; promotes reuse without coupling | | No exceptions; predictable control flow | — | ✅ | Errors are values (Result ); impossible to ignore, no hidden throw paths | | Iterator invalidation | — | ✅ | Borrow checker forbids mutating a collection while iterating | | Reference cycles / leaked finalizers | — | ✅ | Ownership is tree-shaped; Rc cycles are opt-in and catchable with Weak | | No forgotten mutex unlocks | ✅ | ✅ | Mutex wraps the data; lock guard is the only way to access it | | Undefined behavior (general) | ✅ | ✅ | Safe Rust has zero undefined behavior; unsafe blocks are explicit and auditable | Bottom line: These aren't aspirational goals enforced by coding standards. They are compile-time guarantees. If your code compiles, these bugs cannot exist. --- The Problems Shared by C and C++ Want to skip the examples? Jump to How Rust Addresses All of This or straight to Show me some code Both languages share a core set of memory safety problems that are the root cause of over 70% of CVEs (Common Vulnerabilities and Exposures): Buffer overflows C arrays, pointers, and strings have no intrinsic bounds. It is trivially easy to exceed them: In C++, std::vector::operator[] still performs no bounds checking. Only .at() does — and who catches the exception? Dangling pointers and use-after-free Uninitialized variables and undefined behavior C and C++ both allow uninitialized variables. The resulting values are indeterminate, and reading them is undefined behavior: Integer overflow is defined in C for unsigned types but undefined for signed types. In C++, signed overflow is also undefined behavior. Both compilers can and do exploit this for \"optimizations\" that break programs in surprising ways. NULL pointer dereferences In C++, std::optional helps but is verbose and often bypassed with .value() which throws. The visualization: shared problems --- C++ Adds More Problems on Top C audience: You can skip ahead to How Rust Addresses These Issues if you don't use C++. Want to skip straight to code? Jump to Show me some code C++ introduced smart pointers, RAII, move semantics, and exceptions to address C's problems. These are bandaids, not cures — they shift the failure mode from \"crash at runtime\" to \"subtler bug at runtime\": uniqueptr and sharedptr — bandaids, not solutions C++ smart pointers are a significant improvement over raw malloc/free, but they don't solve the underlying problems: | C++ Mitigation | What It Fixes | What It Doesn't Fix | |----------------|---------------|------------------------| | std::uniqueptr | Prevents leaks via RAII | Use-after-move still compiles; leaves a zombie nullptr | | std::sharedptr | Shared ownership | Reference cycles leak silently; weakptr discipline is manual | | std::optional | Replaces some null use | .value() throws if empty — hidden control flow | | std::stringview | Avoids copies | Dangling if the source string is freed — no lifetime checking | | Move semantics | Efficient transfers | Moved-from objects are in a \"valid but unspecified state\" — UB waiting to happen | | RAII | Automatic cleanup | Requires the Rule of Five to get right; one mistake breaks everything | Use-after-move — the silent killer C++ std::move is not a move — it's a cast. The original object remains in a \"valid but unspecified state\". The compiler lets you keep using it: In Rust, moves are destructive. The original binding is gone: Iterator invalidation — real bugs from production C++ These aren't contrived examples — they represent real bug patterns found in large C++ codebases: These compile without any warning. In Rust, the borrow checker makes all three a compile error — you cannot mutate a collection while iterating over it, period. Exception safety and the dynamiccast/new pattern Modern C++ codebases still lean heavily on patterns that have no compile-time safety: In a typical 100K-line C++ codebase you might find hundreds of dynamiccast calls (each a potential runtime failure), hundreds of raw new calls (each a potential leak), and hundreds of virtual/override methods (vtable overhead everywhere). Dangling references and lambda captures The visualization: C++ additional problems --- How Rust Addresses All of This Every problem listed above — from both C and C++ — is prevented by Rust's compile-time guarantees: | Problem | Rust's Solution | |---------|-----------------| | Buffer overflows | Slices carry length; indexing is bounds-checked | | Dangling pointers / use-after-free | Lifetime system proves references are valid at compile time | | Use-after-move | Moves are destructive — compiler refuses to let you touch the original | | Memory leaks | Drop trait = RAII without the Rule of Five; automatic, correct cleanup | | Reference cycles | Ownership is tree-shaped; Rc + Weak makes cycles explicit | | Iterator invalidation | Borrow checker forbids mutating a collection while borrowing it | | NULL pointers | No null. Option forces explicit handling via pattern matching | | Data races | Send/Sync traits make data races a compile error | | Uninitialized variables | All variables must be initialized; compiler enforces it | | Integer UB | Debug panics on overflow; release wraps (both defined behavior) | | Exceptions | No exceptions; Result is visible in type signatures, propagated with ? | | Inheritance complexity | Traits + composition; no Diamond Problem, no vtable fragility | | Forgotten mutex unlocks | Mutex wraps the data; lock guard is the only access path | Rust's safety model — the full picture Quick Reference: C vs C++ vs Rust | Concept | C | C++ | Rust | Key Difference | |-------------|-------|---------|----------|-------------------| | Memory management | malloc()/free() | uniqueptr, sharedptr | Box , Rc , Arc | Automatic, no cycles, no zombies | | Arrays | int arr[10] | std::vector , std::array | Vec , [T; N] | Bounds checking by default | | Strings | char with \\0 | std::string, stringview | String, &str | UTF-8 guaranteed, lifetime-checked | | References | int (raw) | T&, T&& (move) | &T, &mut T | Lifetime + borrow checking | | Polymorphism | Function pointers | Virtual functions, inheritance | Traits, trait objects | Composition over inheritance | | Generics | Macros / void | Templates | Generics + trait bounds | Clear error messages | | Error handling | Return codes, errno | Exceptions, std::optional | Result , Option | No hidden control flow | | NULL safety | ptr == NULL | nullptr, std::optional | Option | Forced null checking | | Thread safety | Manual (pthreads) | Manual (std::mutex, etc.) | Compile-time Send/Sync | Data races impossible | | Build system | Make, CMake | CMake, Make, etc. | Cargo | Integrated toolchain | | Undefined behavior | Rampant | Subtle (signed overflow, aliasing) | Zero in safe code | Safety guaranteed |",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "Before diving into examples, here's the executive summary. Safe Rust structurally prevents every issue in this list — not through discipline, tooling, or code review, but through the type system and compiler:",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "why-cc-developers-need-rust",
+      "text": "Why C/C++ Developers Need Rust"
+    },
+    {
+      "depth": 2,
+      "slug": "what-rust-eliminates--the-complete-list",
+      "text": "What Rust Eliminates — The Complete List"
+    },
+    {
+      "depth": 2,
+      "slug": "the-problems-shared-by-c-and-c",
+      "text": "The Problems Shared by C and C++"
+    },
+    {
+      "depth": 3,
+      "slug": "buffer-overflows",
+      "text": "Buffer overflows"
+    },
+    {
+      "depth": 3,
+      "slug": "dangling-pointers-and-use-after-free",
+      "text": "Dangling pointers and use-after-free"
+    },
+    {
+      "depth": 3,
+      "slug": "uninitialized-variables-and-undefined-behavior",
+      "text": "Uninitialized variables and undefined behavior"
+    },
+    {
+      "depth": 3,
+      "slug": "null-pointer-dereferences",
+      "text": "NULL pointer dereferences"
+    },
+    {
+      "depth": 3,
+      "slug": "the-visualization-shared-problems",
+      "text": "The visualization: shared problems"
+    },
+    {
+      "depth": 2,
+      "slug": "c-adds-more-problems-on-top",
+      "text": "C++ Adds More Problems on Top"
+    },
+    {
+      "depth": 3,
+      "slug": "unique_ptr-and-shared_ptr--bandaids-not-solutions",
+      "text": "unique_ptr and shared_ptr — bandaids, not solutions"
+    },
+    {
+      "depth": 3,
+      "slug": "use-after-move--the-silent-killer",
+      "text": "Use-after-move — the silent killer"
+    },
+    {
+      "depth": 3,
+      "slug": "iterator-invalidation--real-bugs-from-production-c",
+      "text": "Iterator invalidation — real bugs from production C++"
+    },
+    {
+      "depth": 3,
+      "slug": "exception-safety-and-the-dynamic_castnew-pattern",
+      "text": "Exception safety and the dynamic_cast/new pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "dangling-references-and-lambda-captures",
+      "text": "Dangling references and lambda captures"
+    },
+    {
+      "depth": 3,
+      "slug": "the-visualization-c-additional-problems",
+      "text": "The visualization: C++ additional problems"
+    },
+    {
+      "depth": 2,
+      "slug": "how-rust-addresses-all-of-this",
+      "text": "How Rust Addresses All of This"
+    },
+    {
+      "depth": 3,
+      "slug": "rusts-safety-model--the-full-picture",
+      "text": "Rust's safety model — the full picture"
+    },
+    {
+      "depth": 2,
+      "slug": "quick-reference-c-vs-c-vs-rust",
+      "text": "Quick Reference: C vs C++ vs Rust"
+    }
+  ],
+  "localLinks": [
+    "/books/c-cpp-book/ch02-getting-started#enough-talk-already-show-me-some-code",
+    "/books/c-cpp-book/ch01-1-why-c-cpp-developers-need-rust#how-rust-addresses-all-of-this"
+  ],
+  "mermaidCount": 3,
+  "order": 3,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 7,
+  "rustBlockCount": 2,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "what-rust-eliminates--the-complete-list",
+      "text": "What Rust Eliminates — The Complete List"
+    },
+    {
+      "depth": 2,
+      "slug": "the-problems-shared-by-c-and-c",
+      "text": "The Problems Shared by C and C++"
+    },
+    {
+      "depth": 3,
+      "slug": "buffer-overflows",
+      "text": "Buffer overflows"
+    },
+    {
+      "depth": 3,
+      "slug": "dangling-pointers-and-use-after-free",
+      "text": "Dangling pointers and use-after-free"
+    },
+    {
+      "depth": 3,
+      "slug": "uninitialized-variables-and-undefined-behavior",
+      "text": "Uninitialized variables and undefined behavior"
+    },
+    {
+      "depth": 3,
+      "slug": "null-pointer-dereferences",
+      "text": "NULL pointer dereferences"
+    },
+    {
+      "depth": 3,
+      "slug": "the-visualization-shared-problems",
+      "text": "The visualization: shared problems"
+    },
+    {
+      "depth": 2,
+      "slug": "c-adds-more-problems-on-top",
+      "text": "C++ Adds More Problems on Top"
+    },
+    {
+      "depth": 3,
+      "slug": "unique_ptr-and-shared_ptr--bandaids-not-solutions",
+      "text": "unique_ptr and shared_ptr — bandaids, not solutions"
+    },
+    {
+      "depth": 3,
+      "slug": "use-after-move--the-silent-killer",
+      "text": "Use-after-move — the silent killer"
+    },
+    {
+      "depth": 3,
+      "slug": "iterator-invalidation--real-bugs-from-production-c",
+      "text": "Iterator invalidation — real bugs from production C++"
+    },
+    {
+      "depth": 3,
+      "slug": "exception-safety-and-the-dynamic_castnew-pattern",
+      "text": "Exception safety and the dynamic_cast/new pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "dangling-references-and-lambda-captures",
+      "text": "Dangling references and lambda captures"
+    },
+    {
+      "depth": 3,
+      "slug": "the-visualization-c-additional-problems",
+      "text": "The visualization: C++ additional problems"
+    },
+    {
+      "depth": 2,
+      "slug": "how-rust-addresses-all-of-this",
+      "text": "How Rust Addresses All of This"
+    },
+    {
+      "depth": 3,
+      "slug": "rusts-safety-model--the-full-picture",
+      "text": "Rust's safety model — the full picture"
+    },
+    {
+      "depth": 2,
+      "slug": "quick-reference-c-vs-c-vs-rust",
+      "text": "Quick Reference: C vs C++ vs Rust"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "c-cpp-book/src/ch01-1-why-c-cpp-developers-need-rust.md",
+  "summaryLabel": "Why C/C++ Developers Need Rust",
+  "title": "Why C/C++ Developers Need Rust",
+  "titleRaw": "Why C/C++ Developers Need Rust",
+  "totalCodeBlockCount": 34,
+  "whatYouWillLearn": [
+    "The full list of problems Rust eliminates — memory safety, undefined behavior, data races, and more",
+    "Why shared_ptr, unique_ptr, and other C++ mitigations are bandaids, not solutions",
+    "Concrete C and C++ vulnerability examples that are structurally impossible in safe Rust"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 1457
+}

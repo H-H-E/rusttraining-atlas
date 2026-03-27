@@ -1,0 +1,133 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch04-control-flow",
+  "chapterSlug": "ch04-control-flow",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Functions vs Methods\n\n> **What you'll learn:** Functions and methods in Rust vs C#, the critical distinction between\n> expressions and statements, `if`/`match`/`loop`/`while`/`for` syntax, and how Rust's\n> expression-oriented design eliminates the need for ternary operators.\n>\n> **Difficulty:** 🟢 Beginner\n\n### C# Function Declaration\n```csharp\n// C# - Methods in classes\npublic class Calculator\n{\n    // Instance method\n    public int Add(int a, int b)\n    {\n        return a + b;\n    }\n    \n    // Static method\n    public static int Multiply(int a, int b)\n    {\n        return a * b;\n    }\n    \n    // Method with ref parameter\n    public void Increment(ref int value)\n    {\n        value++;\n    }\n}\n```\n\n### Rust Function Declaration\n```rust\n// Rust - Standalone functions\nfn add(a: i32, b: i32) -> i32 {\n    a + b  // No 'return' needed for final expression\n}\n\nfn multiply(a: i32, b: i32) -> i32 {\n    return a * b;  // Explicit return is also fine\n}\n\n// Function with mutable reference\nfn increment(value: &mut i32) {\n    *value += 1;\n}\n\nfn main() {\n    let result = add(5, 3);\n    println!(\"5 + 3 = {}\", result);\n    \n    let mut x = 10;\n    increment(&mut x);\n    println!(\"After increment: {}\", x);\n}\n```\n\n### Expression vs Statement (Important!)\n\n```mermaid\ngraph LR\n    subgraph \"C# — Statements\"\n        CS1[\"if (cond)\"] --> CS2[\"return 42;\"]\n        CS1 --> CS3[\"return 0;\"]\n        CS2 --> CS4[\"Value exits via return\"]\n        CS3 --> CS4\n    end\n    subgraph \"Rust — Expressions\"\n        RS1[\"if cond\"] --> RS2[\"42  (no semicolon)\"]\n        RS1 --> RS3[\"0  (no semicolon)\"]\n        RS2 --> RS4[\"Block IS the value\"]\n        RS3 --> RS4\n    end\n\n    style CS4 fill:#bbdefb,color:#000\n    style RS4 fill:#c8e6c9,color:#000\n```\n\n```csharp\n// C# - Statements vs expressions\npublic int GetValue()\n{\n    if (condition)\n    {\n        return 42;  // Statement\n    }\n    return 0;       // Statement\n}\n```\n\n```rust\n// Rust - Everything can be an expression\nfn get_value(condition: bool) -> i32 {\n    if condition {\n        42  // Expression (no semicolon)\n    } else {\n        0   // Expression (no semicolon)\n    }\n    // The if-else block itself is an expression that returns a value\n}\n\n// Or even simpler\nfn get_value_ternary(condition: bool) -> i32 {\n    if condition { 42 } else { 0 }\n}\n```\n\n### Function Parameters and Return Types\n```rust\n// No parameters, no return value (returns unit type ())\nfn say_hello() {\n    println!(\"Hello!\");\n}\n\n// Multiple parameters\nfn greet(name: &str, age: u32) {\n    println!(\"{} is {} years old\", name, age);\n}\n\n// Multiple return values using tuple\nfn divide_and_remainder(dividend: i32, divisor: i32) -> (i32, i32) {\n    (dividend / divisor, dividend % divisor)\n}\n\nfn main() {\n    let (quotient, remainder) = divide_and_remainder(10, 3);\n    println!(\"10 ÷ 3 = {} remainder {}\", quotient, remainder);\n}\n```\n\n***\n\n## Control Flow Basics\n\n### Conditional Statements\n```csharp\n// C# if statements\nint x = 5;\nif (x > 10)\n{\n    Console.WriteLine(\"Big number\");\n}\nelse if (x > 5)\n{\n    Console.WriteLine(\"Medium number\");\n}\nelse\n{\n    Console.WriteLine(\"Small number\");\n}\n\n// C# ternary operator\nstring message = x > 10 ? \"Big\" : \"Small\";\n```\n\n```rust\n// Rust if expressions\nlet x = 5;\nif x > 10 {\n    println!(\"Big number\");\n} else if x > 5 {\n    println!(\"Medium number\");\n} else {\n    println!(\"Small number\");\n}\n\n// Rust if as expression (like ternary)\nlet message = if x > 10 { \"Big\" } else { \"Small\" };\n\n// Multiple conditions\nlet message = if x > 10 {\n    \"Big\"\n} else if x > 5 {\n    \"Medium\"\n} else {\n    \"Small\"\n};\n```\n\n### Loops\n```csharp\n// C# loops\n// For loop\nfor (int i = 0; i < 5; i++)\n{\n    Console.WriteLine(i);\n}\n\n// Foreach loop\nvar numbers = new[] { 1, 2, 3, 4, 5 };\nforeach (var num in numbers)\n{\n    Console.WriteLine(num);\n}\n\n// While loop\nint count = 0;\nwhile (count < 3)\n{\n    Console.WriteLine(count);\n    count++;\n}\n```\n\n```rust\n// Rust loops\n// Range-based for loop\nfor i in 0..5 {  // 0 to 4 (exclusive end)\n    println!(\"{}\", i);\n}\n\n// Iterate over collection\nlet numbers = vec![1, 2, 3, 4, 5];\nfor num in numbers {  // Takes ownership\n    println!(\"{}\", num);\n}\n\n// Iterate over references (more common)\nlet numbers = vec![1, 2, 3, 4, 5];\nfor num in &numbers {  // Borrows elements\n    println!(\"{}\", num);\n}\n\n// While loop\nlet mut count = 0;\nwhile count < 3 {\n    println!(\"{}\", count);\n    count += 1;\n}\n\n// Infinite loop with break\nlet mut counter = 0;\nloop {\n    if counter >= 3 {\n        break;\n    }\n    println!(\"{}\", counter);\n    counter += 1;\n}\n```\n\n### Loop Control\n```csharp\n// C# loop control\nfor (int i = 0; i < 10; i++)\n{\n    if (i == 3) continue;\n    if (i == 7) break;\n    Console.WriteLine(i);\n}\n```\n\n```rust\n// Rust loop control\nfor i in 0..10 {\n    if i == 3 { continue; }\n    if i == 7 { break; }\n    println!(\"{}\", i);\n}\n\n// Loop labels (for nested loops)\n'outer: for i in 0..3 {\n    'inner: for j in 0..3 {\n        if i == 1 && j == 1 {\n            break 'outer;  // Break out of outer loop\n        }\n        println!(\"i: {}, j: {}\", i, j);\n    }\n}\n```\n\n***\n\n\n<details>\n<summary><strong>🏋️ Exercise: Temperature Converter</strong> (click to expand)</summary>\n\n**Challenge**: Convert this C# program to idiomatic Rust. Use expressions, pattern matching, and proper error handling.\n\n```csharp\n// C# — convert this to Rust\npublic static double Convert(double value, string from, string to)\n{\n    double celsius = from switch\n    {\n        \"F\" => (value - 32.0) * 5.0 / 9.0,\n        \"K\" => value - 273.15,\n        \"C\" => value,\n        _ => throw new ArgumentException($\"Unknown unit: {from}\")\n    };\n    return to switch\n    {\n        \"F\" => celsius * 9.0 / 5.0 + 32.0,\n        \"K\" => celsius + 273.15,\n        \"C\" => celsius,\n        _ => throw new ArgumentException($\"Unknown unit: {to}\")\n    };\n}\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\n#[derive(Debug, Clone, Copy)]\nenum TempUnit { Celsius, Fahrenheit, Kelvin }\n\nfn parse_unit(s: &str) -> Result<TempUnit, String> {\n    match s {\n        \"C\" => Ok(TempUnit::Celsius),\n        \"F\" => Ok(TempUnit::Fahrenheit),\n        \"K\" => Ok(TempUnit::Kelvin),\n        _   => Err(format!(\"Unknown unit: {s}\")),\n    }\n}\n\nfn convert(value: f64, from: TempUnit, to: TempUnit) -> f64 {\n    let celsius = match from {\n        TempUnit::Fahrenheit => (value - 32.0) * 5.0 / 9.0,\n        TempUnit::Kelvin     => value - 273.15,\n        TempUnit::Celsius    => value,\n    };\n    match to {\n        TempUnit::Fahrenheit => celsius * 9.0 / 5.0 + 32.0,\n        TempUnit::Kelvin     => celsius + 273.15,\n        TempUnit::Celsius    => celsius,\n    }\n}\n\nfn main() -> Result<(), String> {\n    let from = parse_unit(\"F\")?;\n    let to   = parse_unit(\"C\")?;\n    println!(\"212°F = {:.1}°C\", convert(212.0, from, to));\n    Ok(())\n}\n```\n\n**Key takeaways**:\n- Enums replace magic strings — exhaustive matching catches missing units at compile time\n- `Result<T, E>` replaces exceptions — the caller sees possible failures in the signature\n- `match` is an expression that returns a value — no `return` statements needed\n\n</details>\n</details>\n\n\n",
+  "contentPlain": "Functions vs Methods What you'll learn: Functions and methods in Rust vs C#, the critical distinction between expressions and statements, if/match/loop/while/for syntax, and how Rust's expression-oriented design eliminates the need for ternary operators. Difficulty: 🟢 Beginner C# Function Declaration Rust Function Declaration Expression vs Statement (Important!) Function Parameters and Return Types Control Flow Basics Conditional Statements Loops Loop Control 🏋️ Exercise: Temperature Converter (click to expand) Challenge: Convert this C# program to idiomatic Rust. Use expressions, pattern matching, and proper error handling. 🔑 Solution Key takeaways: - Enums replace magic strings — exhaustive matching catches missing units at compile time - Result replaces exceptions — the caller sees possible failures in the signature - match is an expression that returns a value — no return statements needed",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "functions-vs-methods",
+      "text": "Functions vs Methods"
+    },
+    {
+      "depth": 3,
+      "slug": "c-function-declaration",
+      "text": "C# Function Declaration"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-function-declaration",
+      "text": "Rust Function Declaration"
+    },
+    {
+      "depth": 3,
+      "slug": "expression-vs-statement-important",
+      "text": "Expression vs Statement (Important!)"
+    },
+    {
+      "depth": 3,
+      "slug": "function-parameters-and-return-types",
+      "text": "Function Parameters and Return Types"
+    },
+    {
+      "depth": 2,
+      "slug": "control-flow-basics",
+      "text": "Control Flow Basics"
+    },
+    {
+      "depth": 3,
+      "slug": "conditional-statements",
+      "text": "Conditional Statements"
+    },
+    {
+      "depth": 3,
+      "slug": "loops",
+      "text": "Loops"
+    },
+    {
+      "depth": 3,
+      "slug": "loop-control",
+      "text": "Loop Control"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 7,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 7,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "functions-vs-methods",
+      "text": "Functions vs Methods"
+    },
+    {
+      "depth": 3,
+      "slug": "c-function-declaration",
+      "text": "C# Function Declaration"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-function-declaration",
+      "text": "Rust Function Declaration"
+    },
+    {
+      "depth": 3,
+      "slug": "expression-vs-statement-important",
+      "text": "Expression vs Statement (Important!)"
+    },
+    {
+      "depth": 3,
+      "slug": "function-parameters-and-return-types",
+      "text": "Function Parameters and Return Types"
+    },
+    {
+      "depth": 2,
+      "slug": "control-flow-basics",
+      "text": "Control Flow Basics"
+    },
+    {
+      "depth": 3,
+      "slug": "conditional-statements",
+      "text": "Conditional Statements"
+    },
+    {
+      "depth": 3,
+      "slug": "loops",
+      "text": "Loops"
+    },
+    {
+      "depth": 3,
+      "slug": "loop-control",
+      "text": "Loop Control"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch04-control-flow.md",
+  "summaryLabel": "4. Control Flow",
+  "title": "Functions vs Methods",
+  "titleRaw": "Functions vs Methods",
+  "totalCodeBlockCount": 28,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 127
+}

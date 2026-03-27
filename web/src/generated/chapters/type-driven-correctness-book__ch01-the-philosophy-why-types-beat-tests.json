@@ -1,0 +1,133 @@
+{
+  "bookSlug": "type-driven-correctness-book",
+  "bookTitle": "Type-Driven Correctness in Rust",
+  "chapterId": "type-driven-correctness-book:ch01-the-philosophy-why-types-beat-tests",
+  "chapterSlug": "ch01-the-philosophy-why-types-beat-tests",
+  "codeLanguages": [],
+  "content": "# The Philosophy — Why Types Beat Tests 🟢\n\n> **What you'll learn:** The three levels of compile-time correctness (value, state, protocol), how generic function signatures act as compiler-checked guarantees, and when correct-by-construction patterns are — and aren't — worth the investment.\n>\n> **Cross-references:** [ch02](ch02-typed-command-interfaces-request-determi.md) (typed commands), [ch05](ch05-protocol-state-machines-type-state-for-r.md) (type-state), [ch13](ch13-reference-card.md) (reference card)\n\n## The Cost of Runtime Checking\n\nConsider a typical runtime guard in a diagnostics codebase:\n\n```rust,ignore\nfn read_sensor(sensor_type: &str, raw: &[u8]) -> f64 {\n    match sensor_type {\n        \"temperature\" => raw[0] as i8 as f64,          // signed byte\n        \"fan_speed\"   => u16::from_le_bytes([raw[0], raw[1]]) as f64,\n        \"voltage\"     => u16::from_le_bytes([raw[0], raw[1]]) as f64 / 1000.0,\n        _             => panic!(\"unknown sensor type: {sensor_type}\"),\n    }\n}\n```\n\nThis function has **four failure modes** the compiler cannot catch:\n\n1. Typo: `\"temperture\"` → panic at runtime\n2. Wrong `raw` length: `fan_speed` with 1 byte → panic at runtime\n3. Caller uses the returned `f64` as RPM when it's actually °C → logic bug, silent\n4. New sensor type added but this `match` not updated → panic at runtime\n\nEvery failure mode is discovered **after deployment**. Tests help, but they only cover the cases someone thought to write. The type system covers **all** cases, including ones nobody imagined.\n\n## Three Levels of Correctness\n\n### Level 1 — Value Correctness\n**Make invalid values unrepresentable.**\n\n```rust,ignore\n// ❌ Any u16 can be a \"port\" — 0 is invalid but compiles\nfn connect(port: u16) { /* ... */ }\n\n// ✅ Only validated ports can exist\npub struct Port(u16);  // private field\n\nimpl TryFrom<u16> for Port {\n    type Error = &'static str;\n    fn try_from(v: u16) -> Result<Self, Self::Error> {\n        if v > 0 { Ok(Port(v)) } else { Err(\"port must be > 0\") }\n    }\n}\n\nfn connect(port: Port) { /* ... */ }\n// Port(0) can never be constructed — invariant holds everywhere\n```\n\n**Hardware example:** `SensorId(u8)` — wraps a raw sensor number with validation that it's in the SDR range.\n\n### Level 2 — State Correctness\n**Make invalid transitions unrepresentable.**\n\n```rust,ignore\nuse std::marker::PhantomData;\n\nstruct Disconnected;\nstruct Connected;\n\nstruct Socket<State> {\n    fd: i32,\n    _state: PhantomData<State>,\n}\n\nimpl Socket<Disconnected> {\n    fn connect(self, addr: &str) -> Socket<Connected> {\n        // ... connect logic ...\n        Socket { fd: self.fd, _state: PhantomData }\n    }\n}\n\nimpl Socket<Connected> {\n    fn send(&mut self, data: &[u8]) { /* ... */ }\n    fn disconnect(self) -> Socket<Disconnected> {\n        Socket { fd: self.fd, _state: PhantomData }\n    }\n}\n\n// Socket<Disconnected> has no send() method — compile error if you try\n```\n\n**Hardware example:** GPIO pin modes — `Pin<Input>` has `read()` but not `write()`.\n\n### Level 3 — Protocol Correctness\n**Make invalid interactions unrepresentable.**\n\n```rust,ignore\nuse std::io;\n\ntrait IpmiCmd {\n    type Response;\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Self::Response>;\n}\n\n// Simplified for illustration — see ch02 for the full trait with\n// net_fn(), cmd_byte(), payload(), and parse_response().\n\nstruct ReadTemp { sensor_id: u8 }\nimpl IpmiCmd for ReadTemp {\n    type Response = Celsius;\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Celsius> {\n        Ok(Celsius(raw[0] as i8 as f64))\n    }\n}\n\n# #[derive(Debug)] struct Celsius(f64);\n\nfn execute<C: IpmiCmd>(cmd: &C, raw: &[u8]) -> io::Result<C::Response> {\n    cmd.parse_response(raw)\n}\n// ReadTemp always returns Celsius — can't accidentally get Rpm\n```\n\n**Hardware example:** IPMI, Redfish, NVMe Admin commands — the request type determines the response type.\n\n## Types as Compiler-Checked Guarantees\n\nWhen you write:\n\n```rust,ignore\nfn execute<C: IpmiCmd>(cmd: &C) -> io::Result<C::Response>\n```\n\nYou're not just writing a function — you're stating a **guarantee**: \"for any command type `C` that implements `IpmiCmd`, executing it produces exactly `C::Response`.\" The compiler **verifies** this guarantee every time it builds your code. If the types don't line up, the program won't compile.\n\nThis is why Rust's type system is so powerful — it's not just catching mistakes, it's **enforcing correctness at compile time**.\n\n## When NOT to Use These Patterns\n\nCorrect-by-construction is not always the right choice:\n\n| Situation | Recommendation |\n|-----------|---------------|\n| Safety-critical boundary (power sequencing, crypto) | ✅ Always — a bug here melts hardware or leaks secrets |\n| Cross-module public API | ✅ Usually — misuse should be a compile error |\n| State machine with 3+ states | ✅ Usually — type-state prevents wrong transitions |\n| Internal helper within one 50-line function | ❌ Overkill — a simple `assert!` suffices |\n| Prototyping / exploring unknown hardware | ❌ Raw types first — refine after behaviour is understood |\n| User-facing CLI parsing | ⚠️ `clap` + `TryFrom` at the boundary, raw types inside is fine |\n\nThe key question: **\"If this bug happens in production, how bad is it?\"**\n\n- Fan stops → GPU melts → **use types**\n- Wrong DER record → customer gets bad data → **use types**\n- Debug log message slightly wrong → **use `assert!`**\n\n## Key Takeaways\n\n1. **Three levels of correctness** — value (newtypes), state (type-state), protocol (associated types) — each eliminates a broader class of bugs.\n2. **Types as guarantees** — every generic function signature is a contract the compiler checks on each build.\n3. **The cost question** — \"if this bug ships, how bad is it?\" determines whether types or tests are the right tool.\n4. **Types complement tests** — they eliminate entire *categories*; tests cover specific *values* and edge cases.\n5. **Know when to stop** — internal helpers and throwaway prototypes rarely need type-level enforcement.\n\n---\n\n",
+  "contentPlain": "The Philosophy — Why Types Beat Tests 🟢 What you'll learn: The three levels of compile-time correctness (value, state, protocol), how generic function signatures act as compiler-checked guarantees, and when correct-by-construction patterns are — and aren't — worth the investment. Cross-references: ch02 (typed commands), ch05 (type-state), ch13 (reference card) The Cost of Runtime Checking Consider a typical runtime guard in a diagnostics codebase: This function has four failure modes the compiler cannot catch: 1. Typo: \"temperture\" → panic at runtime 2. Wrong raw length: fanspeed with 1 byte → panic at runtime 3. Caller uses the returned f64 as RPM when it's actually °C → logic bug, silent 4. New sensor type added but this match not updated → panic at runtime Every failure mode is discovered after deployment. Tests help, but they only cover the cases someone thought to write. The type system covers all cases, including ones nobody imagined. Three Levels of Correctness Level 1 — Value Correctness Make invalid values unrepresentable. Hardware example: SensorId(u8) — wraps a raw sensor number with validation that it's in the SDR range. Level 2 — State Correctness Make invalid transitions unrepresentable. Hardware example: GPIO pin modes — Pin has read() but not write(). Level 3 — Protocol Correctness Make invalid interactions unrepresentable. Hardware example: IPMI, Redfish, NVMe Admin commands — the request type determines the response type. Types as Compiler-Checked Guarantees When you write: You're not just writing a function — you're stating a guarantee: \"for any command type C that implements IpmiCmd, executing it produces exactly C::Response.\" The compiler verifies this guarantee every time it builds your code. If the types don't line up, the program won't compile. This is why Rust's type system is so powerful — it's not just catching mistakes, it's enforcing correctness at compile time. When NOT to Use These Patterns Correct-by-construction is not always the right choice: | Situation | Recommendation | |-----------|---------------| | Safety-critical boundary (power sequencing, crypto) | ✅ Always — a bug here melts hardware or leaks secrets | | Cross-module public API | ✅ Usually — misuse should be a compile error | | State machine with 3+ states | ✅ Usually — type-state prevents wrong transitions | | Internal helper within one 50-line function | ❌ Overkill — a simple assert! suffices | | Prototyping / exploring unknown hardware | ❌ Raw types first — refine after behaviour is understood | | User-facing CLI parsing | ⚠️ clap + TryFrom at the boundary, raw types inside is fine | The key question: \"If this bug happens in production, how bad is it?\" - Fan stops → GPU melts → use types - Wrong DER record → customer gets bad data → use types - Debug log message slightly wrong → use assert! Key Takeaways 1. Three levels of correctness — value (newtypes), state (type-state), protocol (associated types) — each eliminates a broader class of bugs. 2. Types as guarantees — every generic function signature is a contract the compiler checks on each build. 3. The cost question — \"if this bug ships, how bad is it?\" determines whether types or tests are the right tool. 4. Types complement tests — they eliminate entire categories; tests cover specific values and edge cases. 5. Know when to stop — internal helpers and throwaway prototypes rarely need type-level enforcement. ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "the-philosophy--why-types-beat-tests-",
+      "text": "The Philosophy — Why Types Beat Tests 🟢"
+    },
+    {
+      "depth": 2,
+      "slug": "the-cost-of-runtime-checking",
+      "text": "The Cost of Runtime Checking"
+    },
+    {
+      "depth": 2,
+      "slug": "three-levels-of-correctness",
+      "text": "Three Levels of Correctness"
+    },
+    {
+      "depth": 3,
+      "slug": "level-1--value-correctness",
+      "text": "Level 1 — Value Correctness"
+    },
+    {
+      "depth": 3,
+      "slug": "level-2--state-correctness",
+      "text": "Level 2 — State Correctness"
+    },
+    {
+      "depth": 3,
+      "slug": "level-3--protocol-correctness",
+      "text": "Level 3 — Protocol Correctness"
+    },
+    {
+      "depth": 1,
+      "slug": "derivedebug-struct-celsiusf64",
+      "text": "#[derive(Debug)] struct Celsius(f64);"
+    },
+    {
+      "depth": 2,
+      "slug": "types-as-compiler-checked-guarantees",
+      "text": "Types as Compiler-Checked Guarantees"
+    },
+    {
+      "depth": 2,
+      "slug": "when-not-to-use-these-patterns",
+      "text": "When NOT to Use These Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/type-driven-correctness-book/ch02-typed-command-interfaces-request-determi",
+    "/books/type-driven-correctness-book/ch05-protocol-state-machines-type-state-for-r",
+    "/books/type-driven-correctness-book/ch13-reference-card"
+  ],
+  "mermaidCount": 0,
+  "order": 2,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "correctness",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-cost-of-runtime-checking",
+      "text": "The Cost of Runtime Checking"
+    },
+    {
+      "depth": 2,
+      "slug": "three-levels-of-correctness",
+      "text": "Three Levels of Correctness"
+    },
+    {
+      "depth": 3,
+      "slug": "level-1--value-correctness",
+      "text": "Level 1 — Value Correctness"
+    },
+    {
+      "depth": 3,
+      "slug": "level-2--state-correctness",
+      "text": "Level 2 — State Correctness"
+    },
+    {
+      "depth": 3,
+      "slug": "level-3--protocol-correctness",
+      "text": "Level 3 — Protocol Correctness"
+    },
+    {
+      "depth": 2,
+      "slug": "types-as-compiler-checked-guarantees",
+      "text": "Types as Compiler-Checked Guarantees"
+    },
+    {
+      "depth": 2,
+      "slug": "when-not-to-use-these-patterns",
+      "text": "When NOT to Use These Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "type-driven-correctness-book/src/ch01-the-philosophy-why-types-beat-tests.md",
+  "summaryLabel": "1. The Philosophy — Why Types Beat Tests",
+  "title": "The Philosophy — Why Types Beat Tests",
+  "titleRaw": "The Philosophy — Why Types Beat Tests 🟢",
+  "totalCodeBlockCount": 5,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 557
+}

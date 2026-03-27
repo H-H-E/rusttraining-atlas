@@ -1,0 +1,216 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch05-data-structures",
+  "chapterSlug": "ch05-data-structures",
+  "codeLanguages": [
+    "rust",
+    "cpp"
+  ],
+  "content": "### Rust array type\n\n> **What you'll learn:** Rust's core data structures — arrays, tuples, slices, strings, structs, `Vec`, and `HashMap`. This is a dense chapter; focus on understanding `String` vs `&str` and how structs work. You'll revisit references and borrowing in depth in chapter 7.\n\n- Arrays contain a fixed number of elements of the same type\n    - Like all other Rust types, arrays are immutable by default (unless mut is used)\n    - Arrays are indexed using [] and are bounds checked. The len() method can be used to obtain the length of the array\n```rust\n    fn get_index(y : usize) -> usize {\n        y+1        \n    }\n    \n    fn main() {\n        // Initializes an array of 3 elements and sets all to 42\n        let a : [u8; 3] = [42; 3];\n        // Alternative syntax\n        // let a = [42u8, 42u8, 42u8];\n        for x in a {\n            println!(\"{x}\");\n        }\n        let y = get_index(a.len());\n        // Commenting out the below will cause a panic\n        //println!(\"{}\", a[y]);\n    }\n```\n\n----\n### Rust array type continued\n- Arrays can be nested\n    - Rust has several built-in formatters for printing. In the below, the ```:?``` is the ```debug``` print formatter. The ```:#?``` formatter can be used for ```pretty print```. These formatters can be customized per type (more on this later) \n```rust\n    fn main() {\n        let a = [\n            [40, 0], // Define a nested array\n            [41, 0],\n            [42, 1],\n        ];\n        for x in a {\n            println!(\"{x:?}\");\n        }\n    }\n```\n----\n### Rust tuples\n- Tuples have a fixed size and can group arbitrary types into a single compound type\n    - The constituent types can be indexed by their relative location (.0, .1, .2, ...). An empty tuple, i.e., () is called the unit value and is the equivalent of a void return value\n    - Rust supports tuple destructuring to make it easy to bind variables to individual elements\n```rust\nfn get_tuple() -> (u32, bool) {\n    (42, true)        \n}\n\nfn main() {\n   let t : (u8, bool) = (42, true);\n   let u : (u32, bool) = (43, false);\n   println!(\"{}, {}\", t.0, t.1);\n   println!(\"{}, {}\", u.0, u.1);\n   let (num, flag) = get_tuple(); // Tuple destructuring\n   println!(\"{num}, {flag}\");\n}\n```\n\n### Rust references\n- References in Rust are roughly equivalent to pointers in C with some key differences\n    - It is legal to have any number of read-only (immutable) references to a variable at any point of time. A reference cannot outlive the variable scope (this is a key concept called **lifetime**; discussed in detail later)\n    - Only a single writable (mutable) reference to a mutable variable is permitted and it must not overlap with any other reference.\n```rust\nfn main() {\n    let mut a = 42;\n    {\n        let b = &a;\n        let c = b;\n        println!(\"{} {}\", *b, *c); // The compiler automatically dereferences *c\n        // Illegal because b and still are still in scope\n        // let d = &mut a;\n    }\n    let d = &mut a; // Ok: b and c are not in scope\n    *d = 43;\n}\n```\n\n----\n# Rust slices\n- Rust references can be used to create subsets of arrays\n    - Unlike arrays, which have a static fixed length determined at compile time, slices can be of arbitrary size. Internally, slices are implemented as a \"fat-pointer\" that contains the length of the slice and a pointer to the starting element in the original array\n```rust\nfn main() {\n    let a = [40, 41, 42, 43];\n    let b = &a[1..a.len()]; // A slice starting with the second element in the original\n    let c = &a[1..]; // Same as the above\n    let d = &a[..]; // Same as &a[0..] or &a[0..a.len()]\n    println!(\"{b:?} {c:?} {d:?}\");\n}\n```\n----\n# Rust constants and statics\n- The ```const``` keyword can be used to define a constant value. Constant values are evaluated at **compile time** and are inlined into the program\n- The ```static``` keyword is used to define the equivalent of global variables in languages like C/C++ Static variables have an addressable memory location and are created once and last the entire lifetime of the program\n```rust\nconst SECRET_OF_LIFE: u32 = 42;\nstatic GLOBAL_VARIABLE : u32 = 2;\nfn main() {\n    println!(\"The secret of life is {}\", SECRET_OF_LIFE);\n    println!(\"Value of global variable is {GLOBAL_VARIABLE}\")\n}\n```\n\n----\n# Rust strings: String vs &str\n\n- Rust has **two** string types that serve different purposes\n    - `String` — owned, heap-allocated, growable (like C's `malloc`'d buffer, or C++'s `std::string`)\n    - `&str` — borrowed, lightweight reference (like C's `const char*` with length, or C++'s `std::string_view` — but `&str` is **lifetime-checked** so it can never dangle)\n    - Unlike C's null-terminated strings, Rust strings track their length and are guaranteed valid UTF-8\n\n> **For C++ developers:** `String` ≈ `std::string`, `&str` ≈ `std::string_view`. Unlike `std::string_view`, a `&str` is guaranteed valid for its entire lifetime by the borrow checker.\n\n## String vs &str: Owned vs Borrowed\n\n> **Production patterns**: See [JSON handling: nlohmann::json → serde](ch17-2-avoiding-unchecked-indexing.md#json-handling-nlohmannjson--serde) for how string handling works with serde in production code.\n\n| **Aspect** | **C `char*`** | **C++ `std::string`** | **Rust `String`** | **Rust `&str`** |\n|------------|--------------|----------------------|-------------------|----------------|\n| **Memory** | Manual (`malloc`/`free`) | Heap-allocated, owns buffer | Heap-allocated, auto-freed | Borrowed reference (lifetime-checked) |\n| **Mutability** | Always mutable via pointer | Mutable | Mutable with `mut` | Always immutable |\n| **Size info** | None (relies on `'\\0'`) | Tracks length and capacity | Tracks length and capacity | Tracks length (fat pointer) |\n| **Encoding** | Unspecified (usually ASCII) | Unspecified (usually ASCII) | Guaranteed valid UTF-8 | Guaranteed valid UTF-8 |\n| **Null terminator** | Required | Required (`c_str()`) | Not used | Not used |\n\n```rust\nfn main() {\n    // &str - string slice (borrowed, immutable, usually a string literal)\n    let greeting: &str = \"Hello\";  // Points to read-only memory\n\n    // String - owned, heap-allocated, growable\n    let mut owned = String::from(greeting);  // Copies data to heap\n    owned.push_str(\", World!\");        // Grow the string\n    owned.push('!');                   // Append a single character\n\n    // Converting between String and &str\n    let slice: &str = &owned;          // String -> &str (free, just a borrow)\n    let owned2: String = slice.to_string();  // &str -> String (allocates)\n    let owned3: String = String::from(slice); // Same as above\n\n    // String concatenation (note: + consumes the left operand)\n    let hello = String::from(\"Hello\");\n    let world = String::from(\", World!\");\n    let combined = hello + &world;  // hello is moved (consumed), world is borrowed\n    // println!(\"{hello}\");  // Won't compile: hello was moved\n\n    // Use format! to avoid move issues\n    let a = String::from(\"Hello\");\n    let b = String::from(\"World\");\n    let combined = format!(\"{a}, {b}!\");  // Neither a nor b is consumed\n\n    println!(\"{combined}\");\n}\n```\n\n## Why You Cannot Index Strings with `[]`\n```rust\nfn main() {\n    let s = String::from(\"hello\");\n    // let c = s[0];  // Won't compile! Rust strings are UTF-8, not byte arrays\n\n    // Safe alternatives:\n    let first_char = s.chars().next();           // Option<char>: Some('h')\n    let as_bytes = s.as_bytes();                 // &[u8]: raw UTF-8 bytes\n    let substring = &s[0..1];                    // &str: \"h\" (byte range, must be valid UTF-8 boundary)\n\n    println!(\"First char: {:?}\", first_char);\n    println!(\"Bytes: {:?}\", &as_bytes[..5]);\n}\n```\n\n## Exercise: String manipulation\n\n🟢 **Starter**\n- Write a function `fn count_words(text: &str) -> usize` that counts the number of whitespace-separated words in a string\n- Write a function `fn longest_word(text: &str) -> &str` that returns the longest word (hint: you'll need to think about lifetimes -- why does the return type need to be `&str` and not `String`?)\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nfn count_words(text: &str) -> usize {\n    text.split_whitespace().count()\n}\n\nfn longest_word(text: &str) -> &str {\n    text.split_whitespace()\n        .max_by_key(|word| word.len())\n        .unwrap_or(\"\")\n}\n\nfn main() {\n    let text = \"the quick brown fox jumps over the lazy dog\";\n    println!(\"Word count: {}\", count_words(text));       // 9\n    println!(\"Longest word: {}\", longest_word(text));     // \"jumps\"\n}\n```\n\n</details>\n\n# Rust structs\n- The ```struct``` keyword declares a user-defined struct type\n    - ```struct``` members can either be named, or anonymous (tuple structs)\n- Unlike languages like C++, there's no notion of \"data inheritance\" in Rust\n```rust\nfn main() {\n    struct MyStruct {\n        num: u32,\n        is_secret_of_life: bool,\n    }\n    let x = MyStruct {\n        num: 42,\n        is_secret_of_life: true,\n    };\n    let y = MyStruct {\n        num: x.num,\n        is_secret_of_life: x.is_secret_of_life,\n    };\n    let z = MyStruct { num: x.num, ..x }; // The .. means copy remaining\n    println!(\"{} {} {}\", x.num, y.is_secret_of_life, z.num);\n}\n```\n\n# Rust tuple structs\n- Rust tuple structs are similar to tuples and individual fields don't have names\n    - Like tuples, individual elements are accessed using .0, .1, .2, .... A common use case for tuple structs is to wrap primitive types to create custom types. **This can useful to avoid mixing differing values of the same type**\n```rust\nstruct WeightInGrams(u32);\nstruct WeightInMilligrams(u32);\nfn to_weight_in_grams(kilograms: u32) -> WeightInGrams {\n    WeightInGrams(kilograms * 1000)\n}\n\nfn to_weight_in_milligrams(w : WeightInGrams) -> WeightInMilligrams  {\n    WeightInMilligrams(w.0 * 1000)\n}\n\nfn main() {\n    let x = to_weight_in_grams(42);\n    let y = to_weight_in_milligrams(x);\n    // let z : WeightInGrams = x;  // Won't compile: x was moved into to_weight_in_milligrams()\n    // let a : WeightInGrams = y;   // Won't compile: type mismatch (WeightInMilligrams vs WeightInGrams)\n}\n```\n\n\n**Note**: The `#[derive(...)]` attribute automatically generates common trait implementations for structs and enums. You'll see this used throughout the course:\n```rust\n#[derive(Debug, Clone, PartialEq)]\nstruct Point { x: i32, y: i32 }\n\nfn main() {\n    let p = Point { x: 1, y: 2 };\n    println!(\"{:?}\", p);           // Debug: works because of #[derive(Debug)]\n    let p2 = p.clone();           // Clone: works because of #[derive(Clone)]\n    assert_eq!(p, p2);            // PartialEq: works because of #[derive(PartialEq)]\n}\n```\nWe'll cover the trait system in depth later, but `#[derive(Debug)]` is so useful that you should add it to nearly every `struct` and `enum` you create.\n\n# Rust Vec type\n- The ```Vec<T>``` type implements a dynamic heap allocated buffer (similar to manually managed `malloc`/`realloc` arrays in C, or C++'s `std::vector`)\n    - Unlike arrays with fixed size, `Vec` can grow and shrink at runtime\n    - `Vec` owns its data and automatically manages memory allocation/deallocation\n- Common operations: `push()`, `pop()`, `insert()`, `remove()`, `len()`, `capacity()`\n```rust\nfn main() {\n    let mut v = Vec::new();    // Empty vector, type inferred from usage\n    v.push(42);                // Add element to end - Vec<i32>\n    v.push(43);                \n    \n    // Safe iteration (preferred)\n    for x in &v {              // Borrow elements, don't consume vector\n        println!(\"{x}\");\n    }\n    \n    // Initialization shortcuts\n    let mut v2 = vec![1, 2, 3, 4, 5];           // Macro for initialization\n    let v3 = vec![0; 10];                       // 10 zeros\n    \n    // Safe access methods (preferred over indexing)\n    match v2.get(0) {\n        Some(first) => println!(\"First: {first}\"),\n        None => println!(\"Empty vector\"),\n    }\n    \n    // Useful methods\n    println!(\"Length: {}, Capacity: {}\", v2.len(), v2.capacity());\n    if let Some(last) = v2.pop() {             // Remove and return last element\n        println!(\"Popped: {last}\");\n    }\n    \n    // Dangerous: direct indexing (can panic!)\n    // println!(\"{}\", v2[100]);  // Would panic at runtime\n}\n```\n> **Production patterns**: See [Avoiding unchecked indexing](ch17-2-avoiding-unchecked-indexing.md#avoiding-unchecked-indexing) for safe `.get()` patterns from production Rust code.\n\n# Rust HashMap type\n- ```HashMap``` implements generic ```key``` -> ```value``` lookups (a.k.a. ```dictionary``` or ```map```)\n```rust\nfn main() {\n    use std::collections::HashMap;  // Need explicit import, unlike Vec\n    let mut map = HashMap::new();       // Allocate an empty HashMap\n    map.insert(40, false);  // Type is inferred as int -> bool\n    map.insert(41, false);\n    map.insert(42, true);\n    for (key, value) in map {\n        println!(\"{key} {value}\");\n    }\n    let map = HashMap::from([(40, false), (41, false), (42, true)]);\n    if let Some(x) = map.get(&43) {\n        println!(\"43 was mapped to {x:?}\");\n    } else {\n        println!(\"No mapping was found for 43\");\n    }\n    let x = map.get(&43).or(Some(&false));  // Default value if key isn't found\n    println!(\"{x:?}\"); \n}\n```\n\n# Exercise: Vec and HashMap\n\n🟢 **Starter**\n- Create a ```HashMap<u32, bool>``` with a few entries (make sure that some values are ```true``` and others are ```false```). Loop over all elements in the hashmap and put the keys into one ```Vec``` and the values into another\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nuse std::collections::HashMap;\n\nfn main() {\n    let map = HashMap::from([(1, true), (2, false), (3, true), (4, false)]);\n    let mut keys = Vec::new();\n    let mut values = Vec::new();\n    for (k, v) in &map {\n        keys.push(*k);\n        values.push(*v);\n    }\n    println!(\"Keys:   {keys:?}\");\n    println!(\"Values: {values:?}\");\n\n    // Alternative: use iterators with unzip()\n    let (keys2, values2): (Vec<u32>, Vec<bool>) = map.into_iter().unzip();\n    println!(\"Keys (unzip):   {keys2:?}\");\n    println!(\"Values (unzip): {values2:?}\");\n}\n```\n\n</details>\n\n---\n\n## Deep Dive: C++ References vs Rust References\n\n> **For C++ developers:** C++ programmers often assume Rust `&T` works like C++ `T&`. While superficially similar, there are fundamental differences that cause confusion. C developers can skip this section — Rust references are covered in [Ownership and Borrowing](ch07-ownership-and-borrowing.md).\n\n#### 1. No Rvalue References or Universal References\n\nIn C++, `&&` has two meanings depending on context:\n\n```cpp\n// C++: && means different things:\nint&& rref = 42;           // Rvalue reference — binds to temporaries\nvoid process(Widget&& w);   // Rvalue reference — caller must std::move\n\n// Universal (forwarding) reference — deduced template context:\ntemplate<typename T>\nvoid forward(T&& arg) {     // NOT an rvalue ref! Deduced as T& or T&&\n    inner(std::forward<T>(arg));  // Perfect forwarding\n}\n```\n\n**In Rust: none of this exists.** `&&` is simply the logical AND operator.\n\n```rust\n// Rust: && is just boolean AND\nlet a = true && false; // false\n\n// Rust has NO rvalue references, no universal references, no perfect forwarding.\n// Instead:\n//   - Move is the default for non-Copy types (no std::move needed)\n//   - Generics + trait bounds replace universal references\n//   - No temporary-binding distinction — values are values\n\nfn process(w: Widget) { }      // Takes ownership (like C++ value param + implicit move)\nfn process_ref(w: &Widget) { } // Borrows immutably (like C++ const T&)\nfn process_mut(w: &mut Widget) { } // Borrows mutably (like C++ T&, but exclusive)\n```\n\n| C++ Concept | Rust Equivalent | Notes |\n|-------------|-----------------|-------|\n| `T&` (lvalue ref) | `&T` or `&mut T` | Rust splits into shared vs exclusive |\n| `T&&` (rvalue ref) | Just `T` | Take by value = take ownership |\n| `T&&` in template (universal ref) | `impl Trait` or `<T: Trait>` | Generics replace forwarding |\n| `std::move(x)` | `x` (just use it) | Move is the default |\n| `std::forward<T>(x)` | No equivalent needed | No universal references to forward |\n\n#### 2. Moves Are Bitwise — No Move Constructors\n\nIn C++, moving is a *user-defined operation* (move constructor / move assignment). In Rust, moving is always a **bitwise memcpy** of the value, and the source is invalidated:\n\n```rust\n// Rust move = memcpy the bytes, mark source as invalid\nlet s1 = String::from(\"hello\");\nlet s2 = s1; // Bytes of s1 are copied to s2's stack slot\n              // s1 is now invalid — compiler enforces this\n// println!(\"{s1}\"); // ❌ Compile error: value used after move\n```\n\n```cpp\n// C++ move = call the move constructor (user-defined!)\nstd::string s1 = \"hello\";\nstd::string s2 = std::move(s1); // Calls string's move ctor\n// s1 is now a \"valid but unspecified state\" zombie\nstd::cout << s1; // Compiles! Prints... something (empty string, usually)\n```\n\n**Consequences**:\n- Rust has no Rule of Five (no copy ctor, move ctor, copy=, move=, destructor to define)\n- No moved-from \"zombie\" state — the compiler simply prevents access\n- No `noexcept` considerations for moves — bitwise copy can't throw\n\n#### 3. Auto-Deref: The Compiler Sees Through Indirection\n\nRust automatically dereferences through multiple layers of pointers/wrappers via the `Deref` trait. This has no C++ equivalent:\n\n```rust\nuse std::sync::{Arc, Mutex};\n\n// Nested wrapping: Arc<Mutex<Vec<String>>>\nlet data = Arc::new(Mutex::new(vec![\"hello\".to_string()]));\n\n// In C++, you'd need explicit unlocking and manual dereferencing at each layer.\n// In Rust, the compiler auto-derefs through Arc → Mutex → MutexGuard → Vec:\nlet guard = data.lock().unwrap(); // Arc auto-derefs to Mutex\nlet first: &str = &guard[0];      // MutexGuard→Vec (Deref), Vec[0] (Index),\n                                   // &String→&str (Deref coercion)\nprintln!(\"First: {first}\");\n\n// Method calls also auto-deref:\nlet boxed_string = Box::new(String::from(\"hello\"));\nprintln!(\"Length: {}\", boxed_string.len());  // Box→String, then String::len()\n// No need for (*boxed_string).len() or boxed_string->len()\n```\n\n**Deref coercion** also applies to function arguments — the compiler inserts dereferences to make types match:\n\n```rust\nfn greet(name: &str) {\n    println!(\"Hello, {name}\");\n}\n\nfn main() {\n    let owned = String::from(\"Alice\");\n    let boxed = Box::new(String::from(\"Bob\"));\n    let arced = std::sync::Arc::new(String::from(\"Carol\"));\n\n    greet(&owned);  // &String → &str  (1 deref coercion)\n    greet(&boxed);  // &Box<String> → &String → &str  (2 deref coercions)\n    greet(&arced);  // &Arc<String> → &String → &str  (2 deref coercions)\n    greet(\"Dave\");  // &str already — no coercion needed\n}\n// In C++ you'd need .c_str() or explicit conversions for each case.\n```\n\n**The Deref chain**: When you call `x.method()`, Rust's method resolution\ntries the receiver type `T`, then `&T`, then `&mut T`. If no match, it\ndereferences via the `Deref` trait and repeats with the target type.\nThis continues through multiple layers — which is why `Box<Vec<T>>`\n\"just works\" like a `Vec<T>`. Deref *coercion* (for function arguments)\nis a separate but related mechanism that automatically converts `&Box<String>`\nto `&str` by chaining `Deref` impls.\n\n#### 4. No Null References, No Optional References\n\n```cpp\n// C++: references can't be null, but pointers can, and the distinction is blurry\nWidget& ref = *ptr;  // If ptr is null → UB\nWidget* opt = nullptr;  // \"optional\" reference via pointer\n```\n\n```rust\n// Rust: references are ALWAYS valid — guaranteed by the borrow checker\n// No way to create a null or dangling reference in safe code\nlet r: &i32 = &42; // Always valid\n\n// \"Optional reference\" is explicit:\nlet opt: Option<&Widget> = None; // Clear intent, no null pointer\nif let Some(w) = opt {\n    w.do_something(); // Only reachable when present\n}\n```\n\n#### 5. References Cannot Be Reseated\n\n```cpp\n// C++: a reference is an alias — it can't be rebound\nint a = 1, b = 2;\nint& r = a;\nr = b;  // This ASSIGNS b's value to a — it does NOT rebind r!\n// a is now 2, r still refers to a\n```\n\n```rust\n// Rust: let bindings can shadow, but references follow different rules\nlet a = 1;\nlet b = 2;\nlet r = &a;\n// r = &b;   // ❌ Cannot assign to immutable variable\nlet r = &b;  // ✅ But you can SHADOW r with a new binding\n             // The old binding is gone, not reseated\n\n// With mut:\nlet mut r = &a;\nr = &b;      // ✅ r now points to b — this IS rebinding (not assignment through)\n```\n\n> **Mental model**: In C++, a reference is a permanent alias for one object.\n> In Rust, a reference is a value (a pointer with lifetime guarantees) that\n> follows normal variable binding rules — immutable by default, rebindable\n> only if declared `mut`.\n",
+  "contentPlain": "Rust array type What you'll learn: Rust's core data structures — arrays, tuples, slices, strings, structs, Vec, and HashMap. This is a dense chapter; focus on understanding String vs &str and how structs work. You'll revisit references and borrowing in depth in chapter 7. - Arrays contain a fixed number of elements of the same type - Like all other Rust types, arrays are immutable by default (unless mut is used) - Arrays are indexed using [] and are bounds checked. The len() method can be used to obtain the length of the array ---- Rust array type continued - Arrays can be nested - Rust has several built-in formatters for printing. In the below, the is the print formatter. The formatter can be used for . These formatters can be customized per type (more on this later) ---- Rust tuples - Tuples have a fixed size and can group arbitrary types into a single compound type - The constituent types can be indexed by their relative location (.0, .1, .2, ...). An empty tuple, i.e., () is called the unit value and is the equivalent of a void return value - Rust supports tuple destructuring to make it easy to bind variables to individual elements Rust references - References in Rust are roughly equivalent to pointers in C with some key differences - It is legal to have any number of read-only (immutable) references to a variable at any point of time. A reference cannot outlive the variable scope (this is a key concept called lifetime; discussed in detail later) - Only a single writable (mutable) reference to a mutable variable is permitted and it must not overlap with any other reference. ---- Rust slices - Rust references can be used to create subsets of arrays - Unlike arrays, which have a static fixed length determined at compile time, slices can be of arbitrary size. Internally, slices are implemented as a \"fat-pointer\" that contains the length of the slice and a pointer to the starting element in the original array ---- Rust constants and statics - The keyword can be used to define a constant value. Constant values are evaluated at compile time and are inlined into the program - The keyword is used to define the equivalent of global variables in languages like C/C++ Static variables have an addressable memory location and are created once and last the entire lifetime of the program ---- Rust strings: String vs &str - Rust has two string types that serve different purposes - String — owned, heap-allocated, growable (like C's malloc'd buffer, or C++'s std::string) - &str — borrowed, lightweight reference (like C's const char with length, or C++'s std::stringview — but &str is lifetime-checked so it can never dangle) - Unlike C's null-terminated strings, Rust strings track their length and are guaranteed valid UTF-8 For C++ developers: String ≈ std::string, &str ≈ std::stringview. Unlike std::stringview, a &str is guaranteed valid for its entire lifetime by the borrow checker. String vs &str: Owned vs Borrowed Production patterns: See JSON handling: nlohmann::json → serde for how string handling works with serde in production code. | Aspect | C char | C++ std::string | Rust String | Rust &str | |------------|--------------|----------------------|-------------------|----------------| | Memory | Manual (malloc/free) | Heap-allocated, owns buffer | Heap-allocated, auto-freed | Borrowed reference (lifetime-checked) | | Mutability | Always mutable via pointer | Mutable | Mutable with mut | Always immutable | | Size info | None (relies on '\\0') | Tracks length and capacity | Tracks length and capacity | Tracks length (fat pointer) | | Encoding | Unspecified (usually ASCII) | Unspecified (usually ASCII) | Guaranteed valid UTF-8 | Guaranteed valid UTF-8 | | Null terminator | Required | Required (cstr()) | Not used | Not used | Why You Cannot Index Strings with [] Exercise: String manipulation 🟢 Starter - Write a function fn countwords(text: &str) -> usize that counts the number of whitespace-separated words in a string - Write a function fn longestword(text: &str) -> &str that returns the longest word (hint: you'll need to think about lifetimes -- why does the return type need to be &str and not String?) Solution (click to expand) Rust structs - The keyword declares a user-defined struct type - members can either be named, or anonymous (tuple structs) - Unlike languages like C++, there's no notion of \"data inheritance\" in Rust Rust tuple structs - Rust tuple structs are similar to tuples and individual fields don't have names - Like tuples, individual elements are accessed using .0, .1, .2, .... A common use case for tuple structs is to wrap primitive types to create custom types. This can useful to avoid mixing differing values of the same type Note: The #[derive(...)] attribute automatically generates common trait implementations for structs and enums. You'll see this used throughout the course: We'll cover the trait system in depth later, but #[derive(Debug)] is so useful that you should add it to nearly every struct and enum you create. Rust Vec type - The type implements a dynamic heap allocated buffer (similar to manually managed malloc/realloc arrays in C, or C++'s std::vector) - Unlike arrays with fixed size, Vec can grow and shrink at runtime - Vec owns its data and automatically manages memory allocation/deallocation - Common operations: push(), pop(), insert(), remove(), len(), capacity() Production patterns: See Avoiding unchecked indexing for safe .get() patterns from production Rust code. Rust HashMap type - implements generic -> lookups (a.k.a. or ) Exercise: Vec and HashMap 🟢 Starter - Create a with a few entries (make sure that some values are and others are ). Loop over all elements in the hashmap and put the keys into one and the values into another Solution (click to expand) --- Deep Dive: C++ References vs Rust References For C++ developers: C++ programmers often assume Rust &T works like C++ T&. While superficially similar, there are fundamental differences that cause confusion. C developers can skip this section — Rust references are covered in Ownership and Borrowing. 1. No Rvalue References or Universal References In C++, && has two meanings depending on context: In Rust: none of this exists. && is simply the logical AND operator. | C++ Concept | Rust Equivalent | Notes | |-------------|-----------------|-------| | T& (lvalue ref) | &T or &mut T | Rust splits into shared vs exclusive | | T&& (rvalue ref) | Just T | Take by value = take ownership | | T&& in template (universal ref) | impl Trait or | Generics replace forwarding | | std::move(x) | x (just use it) | Move is the default | | std::forward (x) | No equivalent needed | No universal references to forward | 2. Moves Are Bitwise — No Move Constructors In C++, moving is a user-defined operation (move constructor / move assignment). In Rust, moving is always a bitwise memcpy of the value, and the source is invalidated: Consequences: - Rust has no Rule of Five (no copy ctor, move ctor, copy=, move=, destructor to define) - No moved-from \"zombie\" state — the compiler simply prevents access - No noexcept considerations for moves — bitwise copy can't throw 3. Auto-Deref: The Compiler Sees Through Indirection Rust automatically dereferences through multiple layers of pointers/wrappers via the Deref trait. This has no C++ equivalent: Deref coercion also applies to function arguments — the compiler inserts dereferences to make types match: The Deref chain: When you call x.method(), Rust's method resolution tries the receiver type T, then &T, then &mut T. If no match, it dereferences via the Deref trait and repeats with the target type. This continues through multiple layers — which is why Box > \"just works\" like a Vec . Deref coercion (for function arguments) is a separate but related mechanism that automatically converts &Box to &str by chaining Deref impls. 4. No Null References, No Optional References 5. References Cannot Be Reseated Mental model: In C++, a reference is a permanent alias for one object. In Rust, a reference is a value (a pointer with lifetime guarantees) that follows normal variable binding rules — immutable by default, rebindable only if declared mut.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "fn get_index(y : usize) -> usize {",
+  "exerciseCount": 2,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 3,
+      "slug": "rust-array-type",
+      "text": "Rust array type"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-array-type-continued",
+      "text": "Rust array type continued"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-tuples",
+      "text": "Rust tuples"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-references",
+      "text": "Rust references"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-slices",
+      "text": "Rust slices"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-constants-and-statics",
+      "text": "Rust constants and statics"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-strings-string-vs-str",
+      "text": "Rust strings: String vs &str"
+    },
+    {
+      "depth": 2,
+      "slug": "string-vs-str-owned-vs-borrowed",
+      "text": "String vs &str: Owned vs Borrowed"
+    },
+    {
+      "depth": 2,
+      "slug": "why-you-cannot-index-strings-with-",
+      "text": "Why You Cannot Index Strings with []"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-string-manipulation",
+      "text": "Exercise: String manipulation"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-structs",
+      "text": "Rust structs"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-tuple-structs",
+      "text": "Rust tuple structs"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-vec-type",
+      "text": "Rust Vec type"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-hashmap-type",
+      "text": "Rust HashMap type"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-vec-and-hashmap",
+      "text": "Exercise: Vec and HashMap"
+    },
+    {
+      "depth": 2,
+      "slug": "deep-dive-c-references-vs-rust-references",
+      "text": "Deep Dive: C++ References vs Rust References"
+    },
+    {
+      "depth": 4,
+      "slug": "1-no-rvalue-references-or-universal-references",
+      "text": "1. No Rvalue References or Universal References"
+    },
+    {
+      "depth": 4,
+      "slug": "2-moves-are-bitwise--no-move-constructors",
+      "text": "2. Moves Are Bitwise — No Move Constructors"
+    },
+    {
+      "depth": 4,
+      "slug": "3-auto-deref-the-compiler-sees-through-indirection",
+      "text": "3. Auto-Deref: The Compiler Sees Through Indirection"
+    },
+    {
+      "depth": 4,
+      "slug": "4-no-null-references-no-optional-references",
+      "text": "4. No Null References, No Optional References"
+    },
+    {
+      "depth": 4,
+      "slug": "5-references-cannot-be-reseated",
+      "text": "5. References Cannot Be Reseated"
+    }
+  ],
+  "localLinks": [
+    "/books/c-cpp-book/ch17-2-avoiding-unchecked-indexing#json-handling-nlohmannjson--serde",
+    "/books/c-cpp-book/ch17-2-avoiding-unchecked-indexing#avoiding-unchecked-indexing",
+    "/books/c-cpp-book/ch07-ownership-and-borrowing"
+  ],
+  "mermaidCount": 0,
+  "order": 7,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 6,
+  "rustBlockCount": 21,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "rust-array-type",
+      "text": "Rust array type"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-array-type-continued",
+      "text": "Rust array type continued"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-tuples",
+      "text": "Rust tuples"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-references",
+      "text": "Rust references"
+    },
+    {
+      "depth": 2,
+      "slug": "string-vs-str-owned-vs-borrowed",
+      "text": "String vs &str: Owned vs Borrowed"
+    },
+    {
+      "depth": 2,
+      "slug": "why-you-cannot-index-strings-with-",
+      "text": "Why You Cannot Index Strings with []"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-string-manipulation",
+      "text": "Exercise: String manipulation"
+    },
+    {
+      "depth": 2,
+      "slug": "deep-dive-c-references-vs-rust-references",
+      "text": "Deep Dive: C++ References vs Rust References"
+    },
+    {
+      "depth": 4,
+      "slug": "1-no-rvalue-references-or-universal-references",
+      "text": "1. No Rvalue References or Universal References"
+    },
+    {
+      "depth": 4,
+      "slug": "2-moves-are-bitwise--no-move-constructors",
+      "text": "2. Moves Are Bitwise — No Move Constructors"
+    },
+    {
+      "depth": 4,
+      "slug": "3-auto-deref-the-compiler-sees-through-indirection",
+      "text": "3. Auto-Deref: The Compiler Sees Through Indirection"
+    },
+    {
+      "depth": 4,
+      "slug": "4-no-null-references-no-optional-references",
+      "text": "4. No Null References, No Optional References"
+    },
+    {
+      "depth": 4,
+      "slug": "5-references-cannot-be-reseated",
+      "text": "5. References Cannot Be Reseated"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "c-cpp-book/src/ch05-data-structures.md",
+  "summaryLabel": "5. Data Structures",
+  "title": "Rust array type",
+  "titleRaw": "Rust array type",
+  "totalCodeBlockCount": 50,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 1360
+}

@@ -1,0 +1,323 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch08-functional-vs-imperative-when-elegance-wins",
+  "chapterSlug": "ch08-functional-vs-imperative-when-elegance-wins",
+  "codeLanguages": [
+    "rust",
+    "mermaid"
+  ],
+  "content": "# Chapter 8 — Functional vs. Imperative: When Elegance Wins (and When It Doesn't)\n\n> **Difficulty:** 🟡 Intermediate | **Time:** 2–3 hours | **Prerequisites:** [Ch 7 — Closures](ch07-closures-and-higher-order-functions.md)\n\nRust gives you genuine parity between functional and imperative styles. Unlike Haskell (functional by fiat) or C (imperative by default), Rust lets you choose — and the right choice depends on what you're expressing. This chapter builds the judgment to pick well.\n\n**The core principle:** Functional style shines when you're *transforming data through a pipeline*. Imperative style shines when you're *managing state transitions with side effects*. Most real code has both, and the skill is knowing where the boundary falls.\n\n---\n\n## 8.1 The Combinator You Didn't Know You Wanted\n\nMany Rust developers write this:\n\n```rust\nlet value = if let Some(x) = maybe_config() {\n    x\n} else {\n    default_config()\n};\nprocess(value);\n```\n\nWhen they could write this:\n\n```rust\nprocess(maybe_config().unwrap_or_else(default_config));\n```\n\nOr this common pattern:\n\n```rust\nlet display_name = if let Some(name) = user.nickname() {\n    name.to_uppercase()\n} else {\n    \"ANONYMOUS\".to_string()\n};\n```\n\nWhich is:\n\n```rust\nlet display_name = user.nickname()\n    .map(|n| n.to_uppercase())\n    .unwrap_or_else(|| \"ANONYMOUS\".to_string());\n```\n\nThe functional version isn't just shorter — it tells you *what* is happening (transform, then default) without making you trace control flow. The `if let` version makes you read the branches to figure out that both paths end up in the same place.\n\n### The Option combinator family\n\nHere's the mental model: `Option<T>` is a one-element-or-empty collection. Every combinator on `Option` has an analogy to a collection operation.\n\n| You write... | Instead of... | What it communicates |\n|---|---|---|\n| `opt.unwrap_or(default)` | `if let Some(x) = opt { x } else { default }` | \"Use this value or fall back\" |\n| `opt.unwrap_or_else(\\|\\| expensive())` | `if let Some(x) = opt { x } else { expensive() }` | Same, but default is lazy |\n| `opt.map(f)` | `match opt { Some(x) => Some(f(x)), None => None }` | \"Transform the inside, propagate absence\" |\n| `opt.and_then(f)` | `match opt { Some(x) => f(x), None => None }` | \"Chain fallible operations\" (flatmap) |\n| `opt.filter(\\|x\\| pred(x))` | `match opt { Some(x) if pred(&x) => Some(x), _ => None }` | \"Keep only if it passes\" |\n| `opt.zip(other)` | `if let (Some(a), Some(b)) = (opt, other) { Some((a,b)) } else { None }` | \"Both or neither\" |\n| `opt.or(fallback)` | `if opt.is_some() { opt } else { fallback }` | \"First available\" |\n| `opt.or_else(\\|\\| try_another())` | `if opt.is_some() { opt } else { try_another() }` | \"Try alternatives in order\" |\n| `opt.map_or(default, f)` | `if let Some(x) = opt { f(x) } else { default }` | \"Transform or default\" — one-liner |\n| `opt.map_or_else(default_fn, f)` | `if let Some(x) = opt { f(x) } else { default_fn() }` | Same, both sides are closures |\n| `opt?` | `match opt { Some(x) => x, None => return None }` | \"Propagate absence upward\" |\n\n### The Result combinator family\n\nThe same pattern applies to `Result<T, E>`:\n\n| You write... | Instead of... | What it communicates |\n|---|---|---|\n| `res.map(f)` | `match res { Ok(x) => Ok(f(x)), Err(e) => Err(e) }` | Transform the success path |\n| `res.map_err(f)` | `match res { Ok(x) => Ok(x), Err(e) => Err(f(e)) }` | Transform the error |\n| `res.and_then(f)` | `match res { Ok(x) => f(x), Err(e) => Err(e) }` | Chain fallible operations |\n| `res.unwrap_or_else(\\|e\\| default(e))` | `match res { Ok(x) => x, Err(e) => default(e) }` | Recover from error |\n| `res.ok()` | `match res { Ok(x) => Some(x), Err(_) => None }` | \"I don't care about the error\" |\n| `res?` | `match res { Ok(x) => x, Err(e) => return Err(e.into()) }` | Propagate errors upward |\n\n### When `if let` IS better\n\nThe combinators lose when:\n\n- **You need multiple statements in the `Some` branch.** A map closure with 5 lines is worse than an `if let` with 5 lines.\n- **The control flow is the point.** `if let Some(connection) = pool.try_get() { /* use it */ } else { /* log, retry, alert */ }` — the two branches are genuinely different code paths, not a transform-or-default.\n- **Side effects dominate.** If both branches do I/O with different error handling, the combinator version obscures the important differences.\n\n**Rule of thumb:** If the `else` branch produces the *same type* as the `Some` branch and the bodies are short expressions, use a combinator. If the branches do fundamentally different things, use `if let` or `match`.\n\n---\n\n## 8.2 Bool Combinators: `.then()` and `.then_some()`\n\nAnother pattern that's more common than it should be:\n\n```rust\nlet label = if is_admin {\n    Some(\"ADMIN\")\n} else {\n    None\n};\n```\n\nRust 1.62+ gives you:\n\n```rust\nlet label = is_admin.then_some(\"ADMIN\");\n```\n\nOr with a computed value:\n\n```rust\nlet permissions = is_admin.then(|| compute_admin_permissions());\n```\n\nThis is especially powerful in chains:\n\n```rust\n// Imperative\nlet mut tags = Vec::new();\nif user.is_admin { tags.push(\"admin\"); }\nif user.is_verified { tags.push(\"verified\"); }\nif user.score > 100 { tags.push(\"power-user\"); }\n\n// Functional\nlet tags: Vec<&str> = [\n    user.is_admin.then_some(\"admin\"),\n    user.is_verified.then_some(\"verified\"),\n    (user.score > 100).then_some(\"power-user\"),\n]\n.into_iter()\n.flatten()\n.collect();\n```\n\nThe functional version makes the pattern explicit: \"build a list from conditional elements.\" The imperative version makes you read each `if` to confirm they all do the same thing (push a tag).\n\n---\n\n## 8.3 Iterator Chains vs. Loops: The Decision Framework\n\nCh 7 showed the mechanics. This section builds the judgment.\n\n### When iterators win\n\n**Data pipelines** — transforming a collection through a series of steps:\n\n```rust\n// Imperative: 8 lines, 2 mutable variables\nlet mut results = Vec::new();\nfor item in inventory {\n    if item.category == Category::Server {\n        if let Some(temp) = item.last_temperature() {\n            if temp > 80.0 {\n                results.push((item.id, temp));\n            }\n        }\n    }\n}\n\n// Functional: 6 lines, 0 mutable variables, one pipeline\nlet results: Vec<_> = inventory.iter()\n    .filter(|item| item.category == Category::Server)\n    .filter_map(|item| item.last_temperature().map(|t| (item.id, t)))\n    .filter(|(_, temp)| *temp > 80.0)\n    .collect();\n```\n\nThe functional version wins because:\n- Each filter is independently readable\n- No `mut` — the data flows in one direction\n- You can add/remove/reorder pipeline stages without restructuring\n- LLVM inlines iterator adapters to the same machine code as the loop\n\n**Aggregation** — computing a single value from a collection:\n\n```rust\n// Imperative\nlet mut total_power = 0.0;\nlet mut count = 0;\nfor server in fleet {\n    total_power += server.power_draw();\n    count += 1;\n}\nlet avg = total_power / count as f64;\n\n// Functional\nlet (total_power, count) = fleet.iter()\n    .map(|s| s.power_draw())\n    .fold((0.0, 0usize), |(sum, n), p| (sum + p, n + 1));\nlet avg = total_power / count as f64;\n```\n\nOr even simpler if you just need the sum:\n\n```rust\nlet total: f64 = fleet.iter().map(|s| s.power_draw()).sum();\n```\n\n### When loops win\n\n**Early exit with complex state:**\n\n```rust\n// This is clear and direct\nlet mut best_candidate = None;\nfor server in fleet {\n    let score = evaluate(server);\n    if score > threshold {\n        if server.is_available() {\n            best_candidate = Some(server);\n            break; // Found one — stop immediately\n        }\n    }\n}\n\n// The functional version is strained\nlet best_candidate = fleet.iter()\n    .filter(|s| evaluate(s) > threshold)\n    .find(|s| s.is_available());\n```\n\nWait — that functional version is actually pretty clean. Let's try a case where it genuinely loses:\n\n**Building multiple outputs simultaneously:**\n\n```rust\n// Imperative: clear, each branch does something different\nlet mut warnings = Vec::new();\nlet mut errors = Vec::new();\nlet mut stats = Stats::default();\n\nfor event in log_stream {\n    match event.severity {\n        Severity::Warn => {\n            warnings.push(event.clone());\n            stats.warn_count += 1;\n        }\n        Severity::Error => {\n            errors.push(event.clone());\n            stats.error_count += 1;\n            if event.is_critical() {\n                alert_oncall(&event);\n            }\n        }\n        _ => stats.other_count += 1,\n    }\n}\n\n// Functional version: forced, awkward, nobody wants to read this\nlet (warnings, errors, stats) = log_stream.iter().fold(\n    (Vec::new(), Vec::new(), Stats::default()),\n    |(mut w, mut e, mut s), event| {\n        match event.severity {\n            Severity::Warn => { w.push(event.clone()); s.warn_count += 1; }\n            Severity::Error => {\n                e.push(event.clone()); s.error_count += 1;\n                if event.is_critical() { alert_oncall(event); }\n            }\n            _ => s.other_count += 1,\n        }\n        (w, e, s)\n    },\n);\n```\n\nThe fold version is *longer*, *harder to read*, and has mutation anyway (the `mut` deconstructed accumulators). The loop wins because:\n- Multiple outputs being built in parallel\n- Side effects (alerting) mixed into the logic\n- Branch bodies are statements, not expressions\n\n**State machines with I/O:**\n\n```rust\n// A parser that reads tokens — the loop IS the algorithm\nlet mut state = ParseState::Start;\nloop {\n    let token = lexer.next_token()?;\n    state = match state {\n        ParseState::Start => match token {\n            Token::Keyword(k) => ParseState::GotKeyword(k),\n            Token::Eof => break,\n            _ => return Err(ParseError::UnexpectedToken(token)),\n        },\n        ParseState::GotKeyword(k) => match token {\n            Token::Ident(name) => ParseState::GotName(k, name),\n            _ => return Err(ParseError::ExpectedIdentifier),\n        },\n        // ...more states\n    };\n}\n```\n\nNo functional equivalent is cleaner. The loop with `match state` is the natural expression of a state machine.\n\n### The decision flowchart\n\n```mermaid\nflowchart TB\n    START{What are you doing?}\n\n    START -->|\"Transforming a collection\\ninto another collection\"| PIPE[Use iterator chain]\n    START -->|\"Computing a single value\\nfrom a collection\"| AGG{How complex?}\n    START -->|\"Multiple outputs from\\none pass\"| LOOP[Use a for loop]\n    START -->|\"State machine with\\nI/O or side effects\"| LOOP\n    START -->|\"One Option/Result\\ntransform + default\"| COMB[Use combinators]\n\n    AGG -->|\"Sum, count, min, max\"| BUILTIN[\"Use .sum(), .count(),\\n.min(), .max()\"]\n    AGG -->|\"Custom accumulation\"| FOLD{Accumulator has mutation\\nor side effects?}\n    FOLD -->|\"No\"| FOLDF[\"Use .fold()\"]\n    FOLD -->|\"Yes\"| LOOP\n\n    style PIPE fill:#d4efdf,stroke:#27ae60,color:#000\n    style COMB fill:#d4efdf,stroke:#27ae60,color:#000\n    style BUILTIN fill:#d4efdf,stroke:#27ae60,color:#000\n    style FOLDF fill:#d4efdf,stroke:#27ae60,color:#000\n    style LOOP fill:#fef9e7,stroke:#f1c40f,color:#000\n```\n\n### Sidebar: Scoped mutability — imperative inside, functional outside\n\nRust blocks are expressions. This lets you confine mutation to a construction phase and\nbind the result immutably:\n\n```rust\nuse rand::random;\n\nlet samples = {\n    let mut buf = Vec::with_capacity(10);\n    while buf.len() < 10 {\n        let reading: f64 = random();\n        buf.push(reading);\n        if random::<u8>() % 3 == 0 { break; } // randomly stop early\n    }\n    buf\n};\n// samples is immutable — contains between 1 and 10 elements\n```\n\nThe inner `buf` is mutable only inside the block. Once the block yields, the outer binding\n`samples` is immutable and the compiler will reject any later `samples.push(...)`.\n\n**Why not an iterator chain?** You might try:\n\n```rust\nlet samples: Vec<f64> = std::iter::from_fn(|| Some(random()))\n    .take(10)\n    .take_while(|_| random::<u8>() % 3 != 0)\n    .collect();\n```\n\nBut `take_while` *excludes* the element that fails the predicate, producing anywhere from\nzero to nine elements instead of the guaranteed-at-least-one the imperative version provides. You can work around it with `scan` or `chain`, but the imperative version\nis clearer.\n\n**When scoped mutability genuinely wins:**\n\n| Scenario | Why iterators struggle |\n|---|---|\n| **Sort-then-freeze** (`sort_unstable()` + `dedup()`) | Both return `()` — no chainable output (itertools offers `.sorted().dedup()` if available) |\n| **Stateful termination** (stop on a condition unrelated to the data) | `take_while` drops the boundary element |\n| **Multi-step struct population** (field-by-field from different sources) | No natural single pipeline |\n\n**Honest calibration:** For most collection-building tasks, iterator chains or\n[itertools](https://docs.rs/itertools) are preferred. Reach for scoped mutability when the\nconstruction logic has branching, early exit, or in-place mutation that doesn't map to a\nsingle pipeline. The pattern's real value is teaching that *mutation scope can be smaller\nthan variable lifetime* — a Rust fundamental that surprises developers coming from\nC++, C#, and Python.\n\n---\n\n## 8.4 The `?` Operator: Where Functional Meets Imperative\n\nThe `?` operator is Rust's most elegant synthesis of both styles. It's essentially `.and_then()` combined with early return:\n\n```rust\n// This chain of and_then...\nfn load_config() -> Result<Config, Error> {\n    read_file(\"config.toml\")\n        .and_then(|contents| parse_toml(&contents))\n        .and_then(|table| validate_config(table))\n        .and_then(|valid| Config::from_validated(valid))\n}\n\n// ...is exactly equivalent to this\nfn load_config() -> Result<Config, Error> {\n    let contents = read_file(\"config.toml\")?;\n    let table = parse_toml(&contents)?;\n    let valid = validate_config(table)?;\n    Config::from_validated(valid)\n}\n```\n\nBoth are functional in spirit (they propagate errors automatically) but the `?` version gives you named intermediate variables, which matter when:\n\n- You need to use `contents` again later\n- You want to add `.context(\"while parsing config\")?` per step\n- You're debugging and want to inspect intermediate values\n\n**The anti-pattern:** long `.and_then()` chains when `?` is available. If every closure in the chain is `|x| next_step(x)`, you've reinvented `?` without the readability.\n\n**When `.and_then()` IS better than `?`:**\n\n```rust\n// Transforming inside an Option, without early return\nlet port: Option<u16> = config.get(\"port\")\n    .and_then(|v| v.parse::<u16>().ok())\n    .filter(|&p| p > 0 && p < 65535);\n```\n\nYou can't use `?` here because there's no enclosing function to return from — you're building an `Option`, not propagating it.\n\n---\n\n## 8.5 Collection Building: `collect()` vs. Push Loops\n\n`collect()` is more powerful than most developers realize:\n\n### Collecting into a Result\n\n```rust\n// Imperative: parse a list, fail on first error\nlet mut numbers = Vec::new();\nfor s in input_strings {\n    let n: i64 = s.parse().map_err(|_| Error::BadInput(s.clone()))?;\n    numbers.push(n);\n}\n\n// Functional: collect into Result<Vec<_>, _>\nlet numbers: Vec<i64> = input_strings.iter()\n    .map(|s| s.parse::<i64>().map_err(|_| Error::BadInput(s.clone())))\n    .collect::<Result<_, _>>()?;\n```\n\nThe `collect::<Result<Vec<_>, _>>()` trick works because `Result` implements `FromIterator`. It short-circuits on the first `Err`, just like the loop with `?`.\n\n### Collecting into a HashMap\n\n```rust\n// Imperative\nlet mut index = HashMap::new();\nfor server in fleet {\n    index.insert(server.id.clone(), server);\n}\n\n// Functional\nlet index: HashMap<_, _> = fleet.into_iter()\n    .map(|s| (s.id.clone(), s))\n    .collect();\n```\n\n### Collecting into a String\n\n```rust\n// Imperative\nlet mut csv = String::new();\nfor (i, field) in fields.iter().enumerate() {\n    if i > 0 { csv.push(','); }\n    csv.push_str(field);\n}\n\n// Functional\nlet csv = fields.join(\",\");\n\n// Or for more complex formatting:\nlet csv: String = fields.iter()\n    .map(|f| format!(\"\\\"{f}\\\"\"))\n    .collect::<Vec<_>>()\n    .join(\",\");\n```\n\n### When the loop version wins\n\n`collect()` allocates a new collection. If you're *modifying in place*, the loop is both clearer and more efficient:\n\n```rust\n// In-place update — no functional equivalent that's better\nfor server in &mut fleet {\n    if server.needs_refresh() {\n        server.refresh_telemetry()?;\n    }\n}\n```\n\nThe functional version would require `.iter_mut().for_each(|s| { ... })`, which is just a loop with extra syntax.\n\n---\n\n## 8.6 Pattern Matching as Function Dispatch\n\nRust's `match` is a functional construct that most developers use imperatively. Here's the functional lens:\n\n### Match as a lookup table\n\n```rust\n// Imperative thinking: \"check each case\"\nfn status_message(code: StatusCode) -> &'static str {\n    if code == StatusCode::OK { \"Success\" }\n    else if code == StatusCode::NOT_FOUND { \"Not found\" }\n    else if code == StatusCode::INTERNAL { \"Server error\" }\n    else { \"Unknown\" }\n}\n\n// Functional thinking: \"map from domain to range\"\nfn status_message(code: StatusCode) -> &'static str {\n    match code {\n        StatusCode::OK => \"Success\",\n        StatusCode::NOT_FOUND => \"Not found\",\n        StatusCode::INTERNAL => \"Server error\",\n        _ => \"Unknown\",\n    }\n}\n```\n\nThe `match` version isn't just style — the compiler verifies exhaustiveness. Add a new variant, and every `match` that doesn't handle it becomes a compile error. The `if/else` chain silently falls through to the default.\n\n### Match + destructuring as a pipeline\n\n```rust\n// Parsing a command — each arm extracts and transforms\nfn execute(cmd: Command) -> Result<Response, Error> {\n    match cmd {\n        Command::Get { key } => db.get(&key).map(Response::Value),\n        Command::Set { key, value } => db.set(key, value).map(|_| Response::Ok),\n        Command::Delete { key } => db.delete(&key).map(|_| Response::Ok),\n        Command::Batch(cmds) => cmds.into_iter()\n            .map(execute)\n            .collect::<Result<Vec<_>, _>>()\n            .map(Response::Batch),\n    }\n}\n```\n\nEach arm is an expression that returns the same type. This is pattern matching as function dispatch — the `match` arms are essentially a function table indexed by the enum variant.\n\n---\n\n## 8.7 Chaining Methods on Custom Types\n\nThe functional style extends beyond standard library types. Builder patterns and fluent APIs are functional programming in disguise:\n\n```rust\n// This is a combinator chain over your own type\nlet query = QueryBuilder::new(\"servers\")\n    .filter(\"status\", Eq, \"active\")\n    .filter(\"rack\", In, &[\"A1\", \"A2\", \"B1\"])\n    .order_by(\"temperature\", Desc)\n    .limit(50)\n    .build();\n```\n\n**The key insight:** if your type has methods that take `self` and return `Self` (or a transformed type), you've built a combinator. The same functional/imperative judgment applies:\n\n```rust\n// Good: chainable because each step is a simple transform\nlet config = Config::default()\n    .with_timeout(Duration::from_secs(30))\n    .with_retries(3)\n    .with_tls(true);\n\n// Bad: chainable but the chain is doing too many unrelated things\nlet result = processor\n    .load_data(path)?       // I/O\n    .validate()             // Pure\n    .transform(rule_set)    // Pure\n    .save_to_disk(output)?  // I/O\n    .notify_downstream()?;  // Side effect\n\n// Better: separate the pure pipeline from the I/O bookends\nlet data = load_data(path)?;\nlet processed = data.validate().transform(rule_set);\nsave_to_disk(output, &processed)?;\nnotify_downstream()?;\n```\n\nThe chain fails when it mixes pure transforms with I/O. The reader can't tell which calls might fail, which have side effects, and where the actual data transformations happen.\n\n---\n\n## 8.8 Performance: They're the Same\n\nA common misconception: \"functional style is slower because of all the closures and allocations.\"\n\nIn Rust, **iterator chains compile to the same machine code as hand-written loops.** LLVM inlines the closure calls, eliminates the iterator adapter structs, and often produces identical assembly. This is called *zero-cost abstraction* and it's not aspirational — it's measured.\n\n```rust\n// These produce identical assembly on release builds:\n\n// Functional\nlet sum: i64 = (0..1000).filter(|n| n % 2 == 0).map(|n| n * n).sum();\n\n// Imperative\nlet mut sum: i64 = 0;\nfor n in 0..1000 {\n    if n % 2 == 0 {\n        sum += n * n;\n    }\n}\n```\n\n**The one exception:** `.collect()` allocates. If you're chaining `.map().collect().iter().map().collect()` with intermediate collections, you're paying for allocations the loop version avoids. The fix: eliminate intermediate collects by chaining adapters directly, or use a loop if you need the intermediate collections for other reasons.\n\n---\n\n## 8.9 The Taste Test: A Catalog of Transformations\n\nHere's a reference table for the most common \"I wrote 6 lines but there's a one-liner\" patterns:\n\n| Imperative pattern | Functional equivalent | When to prefer functional |\n|---|---|---|\n| `if let Some(x) = opt { f(x) } else { default }` | `opt.map_or(default, f)` | Short expressions on both sides |\n| `if let Some(x) = opt { Some(g(x)) } else { None }` | `opt.map(g)` | Always — this is what `map` is for |\n| `if condition { Some(x) } else { None }` | `condition.then_some(x)` | Always |\n| `if condition { Some(compute()) } else { None }` | `condition.then(compute)` | Always |\n| `match opt { Some(x) if pred(x) => Some(x), _ => None }` | `opt.filter(pred)` | Always |\n| `for x in iter { if pred(x) { result.push(f(x)); } }` | `iter.filter(pred).map(f).collect()` | When the pipeline is readable in one screen |\n| `if a.is_some() && b.is_some() { Some((a?, b?)) }` | `a.zip(b)` | Always — `.zip()` is exactly this |\n| `match (a, b) { (Some(x), Some(y)) => x + y, _ => 0 }` | `a.zip(b).map(\\|(x,y)\\| x + y).unwrap_or(0)` | Judgment call — depends on complexity |\n| `iter.map(f).collect::<Vec<_>>()[0]` | `iter.map(f).next().unwrap()` | Don't allocate a Vec for one element |\n| `let mut v = vec; v.sort(); v` | `{ let mut v = vec; v.sort(); v }` | Rust doesn't have a `.sorted()` in std (use itertools) |\n\n---\n\n## 8.10 The Anti-Patterns\n\n### Over-functionalizing: the 5-deep chain nobody can read\n\n```rust\n// This is not elegant. This is a puzzle.\nlet result = data.iter()\n    .filter_map(|x| x.metadata.as_ref())\n    .flat_map(|m| m.tags.iter())\n    .filter(|t| t.starts_with(\"env:\"))\n    .map(|t| t.strip_prefix(\"env:\").unwrap())\n    .filter(|env| allowed_envs.contains(env))\n    .map(|env| env.to_uppercase())\n    .collect::<HashSet<_>>()\n    .into_iter()\n    .sorted()\n    .collect::<Vec<_>>();\n```\n\nWhen a chain exceeds ~4 adapters, break it up with named intermediate variables or extract a helper:\n\n```rust\nlet env_tags = data.iter()\n    .filter_map(|x| x.metadata.as_ref())\n    .flat_map(|m| m.tags.iter());\n\nlet allowed: Vec<_> = env_tags\n    .filter_map(|t| t.strip_prefix(\"env:\"))\n    .filter(|env| allowed_envs.contains(env))\n    .map(|env| env.to_uppercase())\n    .sorted()\n    .collect();\n```\n\n### Under-functionalizing: the C-style loop that Rust has a word for\n\n```rust\n// This is just .any()\nlet mut found = false;\nfor item in &list {\n    if item.is_expired() {\n        found = true;\n        break;\n    }\n}\n\n// Write this instead\nlet found = list.iter().any(|item| item.is_expired());\n```\n\n```rust\n// This is just .find()\nlet mut target = None;\nfor server in &fleet {\n    if server.id == target_id {\n        target = Some(server);\n        break;\n    }\n}\n\n// Write this instead\nlet target = fleet.iter().find(|s| s.id == target_id);\n```\n\n```rust\n// This is just .all()\nlet mut all_healthy = true;\nfor server in &fleet {\n    if !server.is_healthy() {\n        all_healthy = false;\n        break;\n    }\n}\n\n// Write this instead\nlet all_healthy = fleet.iter().all(|s| s.is_healthy());\n```\n\nThe standard library has these for a reason. Learn the vocabulary and the patterns become obvious.\n\n---\n\n## Key Takeaways\n\n> - **Option and Result are one-element collections.** Their combinators (`.map()`, `.and_then()`, `.unwrap_or_else()`, `.filter()`, `.zip()`) replace most `if let` / `match` boilerplate.\n> - **Use `bool::then_some()`** — it replaces `if cond { Some(x) } else { None }` in every case.\n> - **Iterator chains win for data pipelines** — filter/map/collect with zero mutable state. They compile to the same machine code as loops.\n> - **Loops win for multi-output state machines** — when you're building multiple collections, doing I/O in branches, or managing a state transition.\n> - **The `?` operator is the best of both worlds** — functional error propagation with imperative readability.\n> - **Break chains at ~4 adapters** — use named intermediates for readability. Over-functionalizing is as bad as under-functionalizing.\n> - **Learn the standard-library vocabulary** — `.any()`, `.all()`, `.find()`, `.position()`, `.sum()`, `.min_by_key()` — each one replaces a multi-line loop with a single intent-revealing call.\n\n> **See also:** [Ch 7](ch07-closures-and-higher-order-functions.md) for closure mechanics and the `Fn` trait hierarchy. [Ch 10](ch10-error-handling-patterns.md) for error combinator patterns. [Ch 15](ch15-crate-architecture-and-api-design.md) for fluent API design.\n\n---\n\n### Exercise: Refactoring Imperative to Functional ★★ (~30 min)\n\nRefactor the following function from imperative to functional style. Then identify one place where the functional version is *worse* and explain why.\n\n```rust\nfn summarize_fleet(fleet: &[Server]) -> FleetSummary {\n    let mut healthy = Vec::new();\n    let mut degraded = Vec::new();\n    let mut failed = Vec::new();\n    let mut total_power = 0.0;\n    let mut max_temp = f64::NEG_INFINITY;\n\n    for server in fleet {\n        match server.health_status() {\n            Health::Healthy => healthy.push(server.id.clone()),\n            Health::Degraded(reason) => degraded.push((server.id.clone(), reason)),\n            Health::Failed(err) => failed.push((server.id.clone(), err)),\n        }\n        total_power += server.power_draw();\n        if server.max_temperature() > max_temp {\n            max_temp = server.max_temperature();\n        }\n    }\n\n    FleetSummary {\n        healthy,\n        degraded,\n        failed,\n        avg_power: total_power / fleet.len() as f64,\n        max_temp,\n    }\n}\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\nThe `total_power` and `max_temp` are clean functional rewrites:\n\n```rust\nfn summarize_fleet(fleet: &[Server]) -> FleetSummary {\n    let avg_power: f64 = fleet.iter().map(|s| s.power_draw()).sum::<f64>()\n        / fleet.len() as f64;\n\n    let max_temp = fleet.iter()\n        .map(|s| s.max_temperature())\n        .fold(f64::NEG_INFINITY, f64::max);\n\n    // But the three-way partition is BETTER as a loop.\n    // Functional version would require three separate passes\n    // or an awkward fold with three mutable accumulators.\n    let mut healthy = Vec::new();\n    let mut degraded = Vec::new();\n    let mut failed = Vec::new();\n\n    for server in fleet {\n        match server.health_status() {\n            Health::Healthy => healthy.push(server.id.clone()),\n            Health::Degraded(reason) => degraded.push((server.id.clone(), reason)),\n            Health::Failed(err) => failed.push((server.id.clone(), err)),\n        }\n    }\n\n    FleetSummary { healthy, degraded, failed, avg_power, max_temp }\n}\n```\n\n**Why the loop is better for the three-way partition:** A functional version would either require three `.filter().collect()` passes (3x iteration), or a `.fold()` with three `mut Vec` accumulators inside a tuple — which is just the loop rewritten with worse syntax. The imperative single-pass loop is clearer, more efficient, and easier to extend.\n\n</details>\n\n***\n",
+  "contentPlain": "Chapter 8 — Functional vs. Imperative: When Elegance Wins (and When It Doesn't) Difficulty: 🟡 Intermediate | Time: 2–3 hours | Prerequisites: Ch 7 — Closures Rust gives you genuine parity between functional and imperative styles. Unlike Haskell (functional by fiat) or C (imperative by default), Rust lets you choose — and the right choice depends on what you're expressing. This chapter builds the judgment to pick well. The core principle: Functional style shines when you're transforming data through a pipeline. Imperative style shines when you're managing state transitions with side effects. Most real code has both, and the skill is knowing where the boundary falls. --- 8.1 The Combinator You Didn't Know You Wanted Many Rust developers write this: When they could write this: Or this common pattern: Which is: The functional version isn't just shorter — it tells you what is happening (transform, then default) without making you trace control flow. The if let version makes you read the branches to figure out that both paths end up in the same place. The Option combinator family Here's the mental model: Option is a one-element-or-empty collection. Every combinator on Option has an analogy to a collection operation. | You write... | Instead of... | What it communicates | |---|---|---| | opt.unwrapor(default) | if let Some(x) = opt { x } else { default } | \"Use this value or fall back\" | | opt.unwraporelse(\\|\\| expensive()) | if let Some(x) = opt { x } else { expensive() } | Same, but default is lazy | | opt.map(f) | match opt { Some(x) => Some(f(x)), None => None } | \"Transform the inside, propagate absence\" | | opt.andthen(f) | match opt { Some(x) => f(x), None => None } | \"Chain fallible operations\" (flatmap) | | opt.filter(\\|x\\| pred(x)) | match opt { Some(x) if pred(&x) => Some(x), => None } | \"Keep only if it passes\" | | opt.zip(other) | if let (Some(a), Some(b)) = (opt, other) { Some((a,b)) } else { None } | \"Both or neither\" | | opt.or(fallback) | if opt.issome() { opt } else { fallback } | \"First available\" | | opt.orelse(\\|\\| tryanother()) | if opt.issome() { opt } else { tryanother() } | \"Try alternatives in order\" | | opt.mapor(default, f) | if let Some(x) = opt { f(x) } else { default } | \"Transform or default\" — one-liner | | opt.maporelse(defaultfn, f) | if let Some(x) = opt { f(x) } else { defaultfn() } | Same, both sides are closures | | opt? | match opt { Some(x) => x, None => return None } | \"Propagate absence upward\" | The Result combinator family The same pattern applies to Result : | You write... | Instead of... | What it communicates | |---|---|---| | res.map(f) | match res { Ok(x) => Ok(f(x)), Err(e) => Err(e) } | Transform the success path | | res.maperr(f) | match res { Ok(x) => Ok(x), Err(e) => Err(f(e)) } | Transform the error | | res.andthen(f) | match res { Ok(x) => f(x), Err(e) => Err(e) } | Chain fallible operations | | res.unwraporelse(\\|e\\| default(e)) | match res { Ok(x) => x, Err(e) => default(e) } | Recover from error | | res.ok() | match res { Ok(x) => Some(x), Err() => None } | \"I don't care about the error\" | | res? | match res { Ok(x) => x, Err(e) => return Err(e.into()) } | Propagate errors upward | When if let IS better The combinators lose when: - You need multiple statements in the Some branch. A map closure with 5 lines is worse than an if let with 5 lines. - The control flow is the point. if let Some(connection) = pool.tryget() { / use it / } else { / log, retry, alert / } — the two branches are genuinely different code paths, not a transform-or-default. - Side effects dominate. If both branches do I/O with different error handling, the combinator version obscures the important differences. Rule of thumb: If the else branch produces the same type as the Some branch and the bodies are short expressions, use a combinator. If the branches do fundamentally different things, use if let or match. --- 8.2 Bool Combinators: .then() and .thensome() Another pattern that's more common than it should be: Rust 1.62+ gives you: Or with a computed value: This is especially powerful in chains: The functional version makes the pattern explicit: \"build a list from conditional elements.\" The imperative version makes you read each if to confirm they all do the same thing (push a tag). --- 8.3 Iterator Chains vs. Loops: The Decision Framework Ch 7 showed the mechanics. This section builds the judgment. When iterators win Data pipelines — transforming a collection through a series of steps: The functional version wins because: - Each filter is independently readable - No mut — the data flows in one direction - You can add/remove/reorder pipeline stages without restructuring - LLVM inlines iterator adapters to the same machine code as the loop Aggregation — computing a single value from a collection: Or even simpler if you just need the sum: When loops win Early exit with complex state: Wait — that functional version is actually pretty clean. Let's try a case where it genuinely loses: Building multiple outputs simultaneously: The fold version is longer, harder to read, and has mutation anyway (the mut deconstructed accumulators). The loop wins because: - Multiple outputs being built in parallel - Side effects (alerting) mixed into the logic - Branch bodies are statements, not expressions State machines with I/O: No functional equivalent is cleaner. The loop with match state is the natural expression of a state machine. The decision flowchart Sidebar: Scoped mutability — imperative inside, functional outside Rust blocks are expressions. This lets you confine mutation to a construction phase and bind the result immutably: The inner buf is mutable only inside the block. Once the block yields, the outer binding samples is immutable and the compiler will reject any later samples.push(...). Why not an iterator chain? You might try: But takewhile excludes the element that fails the predicate, producing anywhere from zero to nine elements instead of the guaranteed-at-least-one the imperative version provides. You can work around it with scan or chain, but the imperative version is clearer. When scoped mutability genuinely wins: | Scenario | Why iterators struggle | |---|---| | Sort-then-freeze (sortunstable() + dedup()) | Both return () — no chainable output (itertools offers .sorted().dedup() if available) | | Stateful termination (stop on a condition unrelated to the data) | takewhile drops the boundary element | | Multi-step struct population (field-by-field from different sources) | No natural single pipeline | Honest calibration: For most collection-building tasks, iterator chains or itertools are preferred. Reach for scoped mutability when the construction logic has branching, early exit, or in-place mutation that doesn't map to a single pipeline. The pattern's real value is teaching that mutation scope can be smaller than variable lifetime — a Rust fundamental that surprises developers coming from C++, C#, and Python. --- 8.4 The ? Operator: Where Functional Meets Imperative The ? operator is Rust's most elegant synthesis of both styles. It's essentially .andthen() combined with early return: Both are functional in spirit (they propagate errors automatically) but the ? version gives you named intermediate variables, which matter when: - You need to use contents again later - You want to add .context(\"while parsing config\")? per step - You're debugging and want to inspect intermediate values The anti-pattern: long .andthen() chains when ? is available. If every closure in the chain is |x| nextstep(x), you've reinvented ? without the readability. When .andthen() IS better than ?: You can't use ? here because there's no enclosing function to return from — you're building an Option, not propagating it. --- 8.5 Collection Building: collect() vs. Push Loops collect() is more powerful than most developers realize: Collecting into a Result The collect:: , >>() trick works because Result implements FromIterator. It short-circuits on the first Err, just like the loop with ?. Collecting into a HashMap Collecting into a String When the loop version wins collect() allocates a new collection. If you're modifying in place, the loop is both clearer and more efficient: The functional version would require .itermut().foreach(|s| { ... }), which is just a loop with extra syntax. --- 8.6 Pattern Matching as Function Dispatch Rust's match is a functional construct that most developers use imperatively. Here's the functional lens: Match as a lookup table The match version isn't just style — the compiler verifies exhaustiveness. Add a new variant, and every match that doesn't handle it becomes a compile error. The if/else chain silently falls through to the default. Match + destructuring as a pipeline Each arm is an expression that returns the same type. This is pattern matching as function dispatch — the match arms are essentially a function table indexed by the enum variant. --- 8.7 Chaining Methods on Custom Types The functional style extends beyond standard library types. Builder patterns and fluent APIs are functional programming in disguise: The key insight: if your type has methods that take self and return Self (or a transformed type), you've built a combinator. The same functional/imperative judgment applies: The chain fails when it mixes pure transforms with I/O. The reader can't tell which calls might fail, which have side effects, and where the actual data transformations happen. --- 8.8 Performance: They're the Same A common misconception: \"functional style is slower because of all the closures and allocations.\" In Rust, iterator chains compile to the same machine code as hand-written loops. LLVM inlines the closure calls, eliminates the iterator adapter structs, and often produces identical assembly. This is called zero-cost abstraction and it's not aspirational — it's measured. The one exception: .collect() allocates. If you're chaining .map().collect().iter().map().collect() with intermediate collections, you're paying for allocations the loop version avoids. The fix: eliminate intermediate collects by chaining adapters directly, or use a loop if you need the intermediate collections for other reasons. --- 8.9 The Taste Test: A Catalog of Transformations Here's a reference table for the most common \"I wrote 6 lines but there's a one-liner\" patterns: | Imperative pattern | Functional equivalent | When to prefer functional | |---|---|---| | if let Some(x) = opt { f(x) } else { default } | opt.mapor(default, f) | Short expressions on both sides | | if let Some(x) = opt { Some(g(x)) } else { None } | opt.map(g) | Always — this is what map is for | | if condition { Some(x) } else { None } | condition.thensome(x) | Always | | if condition { Some(compute()) } else { None } | condition.then(compute) | Always | | match opt { Some(x) if pred(x) => Some(x), => None } | opt.filter(pred) | Always | | for x in iter { if pred(x) { result.push(f(x)); } } | iter.filter(pred).map(f).collect() | When the pipeline is readable in one screen | | if a.issome() && b.issome() { Some((a?, b?)) } | a.zip(b) | Always — .zip() is exactly this | | match (a, b) { (Some(x), Some(y)) => x + y, => 0 } | a.zip(b).map(\\|(x,y)\\| x + y).unwrapor(0) | Judgment call — depends on complexity | | iter.map(f).collect:: >()[0] | iter.map(f).next().unwrap() | Don't allocate a Vec for one element | | let mut v = vec; v.sort(); v | { let mut v = vec; v.sort(); v } | Rust doesn't have a .sorted() in std (use itertools) | --- 8.10 The Anti-Patterns Over-functionalizing: the 5-deep chain nobody can read When a chain exceeds 4 adapters, break it up with named intermediate variables or extract a helper: Under-functionalizing: the C-style loop that Rust has a word for The standard library has these for a reason. Learn the vocabulary and the patterns become obvious. --- Key Takeaways - Option and Result are one-element collections. Their combinators (.map(), .andthen(), .unwraporelse(), .filter(), .zip()) replace most if let / match boilerplate. - Use bool::thensome() — it replaces if cond { Some(x) } else { None } in every case. - Iterator chains win for data pipelines — filter/map/collect with zero mutable state. They compile to the same machine code as loops. - Loops win for multi-output state machines — when you're building multiple collections, doing I/O in branches, or managing a state transition. - The ? operator is the best of both worlds — functional error propagation with imperative readability. - Break chains at 4 adapters — use named intermediates for readability. Over-functionalizing is as bad as under-functionalizing. - Learn the standard-library vocabulary — .any(), .all(), .find(), .position(), .sum(), .minbykey() — each one replaces a multi-line loop with a single intent-revealing call. See also: Ch 7 for closure mechanics and the Fn trait hierarchy. Ch 10 for error combinator patterns. Ch 15 for fluent API design. --- Exercise: Refactoring Imperative to Functional ★★ (30 min) Refactor the following function from imperative to functional style. Then identify one place where the functional version is worse and explain why. 🔑 Solution The totalpower and maxtemp are clean functional rewrites: Why the loop is better for the three-way partition: A functional version would either require three .filter().collect() passes (3x iteration), or a .fold() with three mut Vec accumulators inside a tuple — which is just the loop rewritten with worse syntax. The imperative single-pass loop is clearer, more efficient, and easier to extend.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "Rust gives you genuine parity between functional and imperative styles. Unlike Haskell (functional by fiat) or C (imperative by default), Rust lets you choose — and the right choice depends on what you're expressing. Thi",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://docs.rs/itertools"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "chapter-8--functional-vs-imperative-when-elegance-wins-and-when-it-doesnt",
+      "text": "Chapter 8 — Functional vs. Imperative: When Elegance Wins (and When It Doesn't)"
+    },
+    {
+      "depth": 2,
+      "slug": "81-the-combinator-you-didnt-know-you-wanted",
+      "text": "8.1 The Combinator You Didn't Know You Wanted"
+    },
+    {
+      "depth": 3,
+      "slug": "the-option-combinator-family",
+      "text": "The Option combinator family"
+    },
+    {
+      "depth": 3,
+      "slug": "the-result-combinator-family",
+      "text": "The Result combinator family"
+    },
+    {
+      "depth": 3,
+      "slug": "when-if-let-is-better",
+      "text": "When if let IS better"
+    },
+    {
+      "depth": 2,
+      "slug": "82-bool-combinators-then-and-then_some",
+      "text": "8.2 Bool Combinators: .then() and .then_some()"
+    },
+    {
+      "depth": 2,
+      "slug": "83-iterator-chains-vs-loops-the-decision-framework",
+      "text": "8.3 Iterator Chains vs. Loops: The Decision Framework"
+    },
+    {
+      "depth": 3,
+      "slug": "when-iterators-win",
+      "text": "When iterators win"
+    },
+    {
+      "depth": 3,
+      "slug": "when-loops-win",
+      "text": "When loops win"
+    },
+    {
+      "depth": 3,
+      "slug": "the-decision-flowchart",
+      "text": "The decision flowchart"
+    },
+    {
+      "depth": 3,
+      "slug": "sidebar-scoped-mutability--imperative-inside-functional-outside",
+      "text": "Sidebar: Scoped mutability — imperative inside, functional outside"
+    },
+    {
+      "depth": 2,
+      "slug": "84-the--operator-where-functional-meets-imperative",
+      "text": "8.4 The ? Operator: Where Functional Meets Imperative"
+    },
+    {
+      "depth": 2,
+      "slug": "85-collection-building-collect-vs-push-loops",
+      "text": "8.5 Collection Building: collect() vs. Push Loops"
+    },
+    {
+      "depth": 3,
+      "slug": "collecting-into-a-result",
+      "text": "Collecting into a Result"
+    },
+    {
+      "depth": 3,
+      "slug": "collecting-into-a-hashmap",
+      "text": "Collecting into a HashMap"
+    },
+    {
+      "depth": 3,
+      "slug": "collecting-into-a-string",
+      "text": "Collecting into a String"
+    },
+    {
+      "depth": 3,
+      "slug": "when-the-loop-version-wins",
+      "text": "When the loop version wins"
+    },
+    {
+      "depth": 2,
+      "slug": "86-pattern-matching-as-function-dispatch",
+      "text": "8.6 Pattern Matching as Function Dispatch"
+    },
+    {
+      "depth": 3,
+      "slug": "match-as-a-lookup-table",
+      "text": "Match as a lookup table"
+    },
+    {
+      "depth": 3,
+      "slug": "match--destructuring-as-a-pipeline",
+      "text": "Match + destructuring as a pipeline"
+    },
+    {
+      "depth": 2,
+      "slug": "87-chaining-methods-on-custom-types",
+      "text": "8.7 Chaining Methods on Custom Types"
+    },
+    {
+      "depth": 2,
+      "slug": "88-performance-theyre-the-same",
+      "text": "8.8 Performance: They're the Same"
+    },
+    {
+      "depth": 2,
+      "slug": "89-the-taste-test-a-catalog-of-transformations",
+      "text": "8.9 The Taste Test: A Catalog of Transformations"
+    },
+    {
+      "depth": 2,
+      "slug": "810-the-anti-patterns",
+      "text": "8.10 The Anti-Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "over-functionalizing-the-5-deep-chain-nobody-can-read",
+      "text": "Over-functionalizing: the 5-deep chain nobody can read"
+    },
+    {
+      "depth": 3,
+      "slug": "under-functionalizing-the-c-style-loop-that-rust-has-a-word-for",
+      "text": "Under-functionalizing: the C-style loop that Rust has a word for"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-refactoring-imperative-to-functional--30-min",
+      "text": "Exercise: Refactoring Imperative to Functional ★★ (~30 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch07-closures-and-higher-order-functions",
+    "/books/rust-patterns-book/ch10-error-handling-patterns",
+    "/books/rust-patterns-book/ch15-crate-architecture-and-api-design"
+  ],
+  "mermaidCount": 1,
+  "order": 9,
+  "partTitle": "Part II: Concurrency & Runtime",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 10,
+  "rustBlockCount": 34,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "81-the-combinator-you-didnt-know-you-wanted",
+      "text": "8.1 The Combinator You Didn't Know You Wanted"
+    },
+    {
+      "depth": 3,
+      "slug": "the-option-combinator-family",
+      "text": "The Option combinator family"
+    },
+    {
+      "depth": 3,
+      "slug": "the-result-combinator-family",
+      "text": "The Result combinator family"
+    },
+    {
+      "depth": 3,
+      "slug": "when-if-let-is-better",
+      "text": "When if let IS better"
+    },
+    {
+      "depth": 2,
+      "slug": "82-bool-combinators-then-and-then_some",
+      "text": "8.2 Bool Combinators: .then() and .then_some()"
+    },
+    {
+      "depth": 2,
+      "slug": "83-iterator-chains-vs-loops-the-decision-framework",
+      "text": "8.3 Iterator Chains vs. Loops: The Decision Framework"
+    },
+    {
+      "depth": 3,
+      "slug": "when-iterators-win",
+      "text": "When iterators win"
+    },
+    {
+      "depth": 3,
+      "slug": "when-loops-win",
+      "text": "When loops win"
+    },
+    {
+      "depth": 3,
+      "slug": "the-decision-flowchart",
+      "text": "The decision flowchart"
+    },
+    {
+      "depth": 3,
+      "slug": "sidebar-scoped-mutability--imperative-inside-functional-outside",
+      "text": "Sidebar: Scoped mutability — imperative inside, functional outside"
+    },
+    {
+      "depth": 2,
+      "slug": "84-the--operator-where-functional-meets-imperative",
+      "text": "8.4 The ? Operator: Where Functional Meets Imperative"
+    },
+    {
+      "depth": 2,
+      "slug": "85-collection-building-collect-vs-push-loops",
+      "text": "8.5 Collection Building: collect() vs. Push Loops"
+    },
+    {
+      "depth": 3,
+      "slug": "collecting-into-a-result",
+      "text": "Collecting into a Result"
+    },
+    {
+      "depth": 3,
+      "slug": "collecting-into-a-hashmap",
+      "text": "Collecting into a HashMap"
+    },
+    {
+      "depth": 3,
+      "slug": "collecting-into-a-string",
+      "text": "Collecting into a String"
+    },
+    {
+      "depth": 3,
+      "slug": "when-the-loop-version-wins",
+      "text": "When the loop version wins"
+    },
+    {
+      "depth": 2,
+      "slug": "86-pattern-matching-as-function-dispatch",
+      "text": "8.6 Pattern Matching as Function Dispatch"
+    },
+    {
+      "depth": 3,
+      "slug": "match-as-a-lookup-table",
+      "text": "Match as a lookup table"
+    },
+    {
+      "depth": 3,
+      "slug": "match--destructuring-as-a-pipeline",
+      "text": "Match + destructuring as a pipeline"
+    },
+    {
+      "depth": 2,
+      "slug": "87-chaining-methods-on-custom-types",
+      "text": "8.7 Chaining Methods on Custom Types"
+    },
+    {
+      "depth": 2,
+      "slug": "88-performance-theyre-the-same",
+      "text": "8.8 Performance: They're the Same"
+    },
+    {
+      "depth": 2,
+      "slug": "89-the-taste-test-a-catalog-of-transformations",
+      "text": "8.9 The Taste Test: A Catalog of Transformations"
+    },
+    {
+      "depth": 2,
+      "slug": "810-the-anti-patterns",
+      "text": "8.10 The Anti-Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "over-functionalizing-the-5-deep-chain-nobody-can-read",
+      "text": "Over-functionalizing: the 5-deep chain nobody can read"
+    },
+    {
+      "depth": 3,
+      "slug": "under-functionalizing-the-c-style-loop-that-rust-has-a-word-for",
+      "text": "Under-functionalizing: the C-style loop that Rust has a word for"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-refactoring-imperative-to-functional--30-min",
+      "text": "Exercise: Refactoring Imperative to Functional ★★ (~30 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch08-functional-vs-imperative-when-elegance-wins.md",
+  "summaryLabel": "8. Functional vs. Imperative: When Elegance Wins",
+  "title": "Chapter 8 — Functional vs. Imperative: When Elegance Wins (and When It Doesn't)",
+  "titleRaw": "Chapter 8 — Functional vs. Imperative: When Elegance Wins (and When It Doesn't)",
+  "totalCodeBlockCount": 70,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 2243
+}

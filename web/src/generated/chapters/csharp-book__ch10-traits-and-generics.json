@@ -1,0 +1,183 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch10-traits-and-generics",
+  "chapterSlug": "ch10-traits-and-generics",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Traits - Rust's Interfaces\n\n> **What you'll learn:** Traits vs C# interfaces, default method implementations, trait objects (`dyn Trait`)\n> vs generic bounds (`impl Trait`), derived traits, common standard library traits, associated types,\n> and operator overloading via traits.\n>\n> **Difficulty:** 🟡 Intermediate\n\nTraits are Rust's way of defining shared behavior, similar to interfaces in C# but more powerful.\n\n### C# Interface Comparison\n```csharp\n// C# interface definition\npublic interface IAnimal\n{\n    string Name { get; }\n    void MakeSound();\n    \n    // Default implementation (C# 8+)\n    string Describe()\n    {\n        return $\"{Name} makes a sound\";\n    }\n}\n\n// C# interface implementation\npublic class Dog : IAnimal\n{\n    public string Name { get; }\n    \n    public Dog(string name)\n    {\n        Name = name;\n    }\n    \n    public void MakeSound()\n    {\n        Console.WriteLine(\"Woof!\");\n    }\n    \n    // Can override default implementation\n    public string Describe()\n    {\n        return $\"{Name} is a loyal dog\";\n    }\n}\n\n// Generic constraints\npublic void ProcessAnimal<T>(T animal) where T : IAnimal\n{\n    animal.MakeSound();\n    Console.WriteLine(animal.Describe());\n}\n```\n\n### Rust Trait Definition and Implementation\n```rust\n// Trait definition\ntrait Animal {\n    fn name(&self) -> &str;\n    fn make_sound(&self);\n    \n    // Default implementation\n    fn describe(&self) -> String {\n        format!(\"{} makes a sound\", self.name())\n    }\n    \n    // Default implementation using other trait methods\n    fn introduce(&self) {\n        println!(\"Hi, I'm {}\", self.name());\n        self.make_sound();\n    }\n}\n\n// Struct definition\n#[derive(Debug)]\nstruct Dog {\n    name: String,\n    breed: String,\n}\n\nimpl Dog {\n    fn new(name: String, breed: String) -> Dog {\n        Dog { name, breed }\n    }\n}\n\n// Trait implementation\nimpl Animal for Dog {\n    fn name(&self) -> &str {\n        &self.name\n    }\n    \n    fn make_sound(&self) {\n        println!(\"Woof!\");\n    }\n    \n    // Override default implementation\n    fn describe(&self) -> String {\n        format!(\"{} is a loyal {} dog\", self.name, self.breed)\n    }\n}\n\n// Another implementation\n#[derive(Debug)]\nstruct Cat {\n    name: String,\n    indoor: bool,\n}\n\nimpl Animal for Cat {\n    fn name(&self) -> &str {\n        &self.name\n    }\n    \n    fn make_sound(&self) {\n        println!(\"Meow!\");\n    }\n    \n    // Use default describe() implementation\n}\n\n// Generic function with trait bounds\nfn process_animal<T: Animal>(animal: &T) {\n    animal.make_sound();\n    println!(\"{}\", animal.describe());\n    animal.introduce();\n}\n\n// Multiple trait bounds\nfn process_animal_debug<T: Animal + std::fmt::Debug>(animal: &T) {\n    println!(\"Debug: {:?}\", animal);\n    process_animal(animal);\n}\n\nfn main() {\n    let dog = Dog::new(\"Buddy\".to_string(), \"Golden Retriever\".to_string());\n    let cat = Cat { name: \"Whiskers\".to_string(), indoor: true };\n    \n    process_animal(&dog);\n    process_animal(&cat);\n    \n    process_animal_debug(&dog);\n}\n```\n\n### Trait Objects and Dynamic Dispatch\n```csharp\n// C# dynamic polymorphism\npublic void ProcessAnimals(List<IAnimal> animals)\n{\n    foreach (var animal in animals)\n    {\n        animal.MakeSound(); // Dynamic dispatch\n        Console.WriteLine(animal.Describe());\n    }\n}\n\n// Usage\nvar animals = new List<IAnimal>\n{\n    new Dog(\"Buddy\"),\n    new Cat(\"Whiskers\"),\n    new Dog(\"Rex\")\n};\n\nProcessAnimals(animals);\n```\n\n```rust\n// Rust trait objects for dynamic dispatch\nfn process_animals(animals: &[Box<dyn Animal>]) {\n    for animal in animals {\n        animal.make_sound(); // Dynamic dispatch\n        println!(\"{}\", animal.describe());\n    }\n}\n\n// Alternative: using references\nfn process_animal_refs(animals: &[&dyn Animal]) {\n    for animal in animals {\n        animal.make_sound();\n        println!(\"{}\", animal.describe());\n    }\n}\n\nfn main() {\n    // Using Box<dyn Trait>\n    let animals: Vec<Box<dyn Animal>> = vec![\n        Box::new(Dog::new(\"Buddy\".to_string(), \"Golden Retriever\".to_string())),\n        Box::new(Cat { name: \"Whiskers\".to_string(), indoor: true }),\n        Box::new(Dog::new(\"Rex\".to_string(), \"German Shepherd\".to_string())),\n    ];\n    \n    process_animals(&animals);\n    \n    // Using references\n    let dog = Dog::new(\"Buddy\".to_string(), \"Golden Retriever\".to_string());\n    let cat = Cat { name: \"Whiskers\".to_string(), indoor: true };\n    \n    let animal_refs: Vec<&dyn Animal> = vec![&dog, &cat];\n    process_animal_refs(&animal_refs);\n}\n```\n\n### Derived Traits\n```rust\n// Automatically derive common traits\n#[derive(Debug, Clone, PartialEq, Eq, Hash)]\nstruct Person {\n    name: String,\n    age: u32,\n}\n\n// What this generates (simplified):\nimpl std::fmt::Debug for Person {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        f.debug_struct(\"Person\")\n            .field(\"name\", &self.name)\n            .field(\"age\", &self.age)\n            .finish()\n    }\n}\n\nimpl Clone for Person {\n    fn clone(&self) -> Self {\n        Person {\n            name: self.name.clone(),\n            age: self.age,\n        }\n    }\n}\n\nimpl PartialEq for Person {\n    fn eq(&self, other: &Self) -> bool {\n        self.name == other.name && self.age == other.age\n    }\n}\n\n// Usage\nfn main() {\n    let person1 = Person {\n        name: \"Alice\".to_string(),\n        age: 30,\n    };\n    \n    let person2 = person1.clone(); // Clone trait\n    \n    println!(\"{:?}\", person1); // Debug trait\n    println!(\"Equal: {}\", person1 == person2); // PartialEq trait\n}\n```\n\n### Common Standard Library Traits\n```rust\nuse std::collections::HashMap;\n\n// Display trait for user-friendly output\nimpl std::fmt::Display for Person {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        write!(f, \"{} (age {})\", self.name, self.age)\n    }\n}\n\n// From trait for conversions\nimpl From<(String, u32)> for Person {\n    fn from((name, age): (String, u32)) -> Self {\n        Person { name, age }\n    }\n}\n\n// Into trait is automatically implemented when From is implemented\nfn create_person() {\n    let person: Person = (\"Alice\".to_string(), 30).into();\n    println!(\"{}\", person);\n}\n\n// Iterator trait implementation\nstruct PersonIterator {\n    people: Vec<Person>,\n    index: usize,\n}\n\nimpl Iterator for PersonIterator {\n    type Item = Person;\n    \n    fn next(&mut self) -> Option<Self::Item> {\n        if self.index < self.people.len() {\n            let person = self.people[self.index].clone();\n            self.index += 1;\n            Some(person)\n        } else {\n            None\n        }\n    }\n}\n\nimpl Person {\n    fn iterator(people: Vec<Person>) -> PersonIterator {\n        PersonIterator { people, index: 0 }\n    }\n}\n\nfn main() {\n    let people = vec![\n        Person::from((\"Alice\".to_string(), 30)),\n        Person::from((\"Bob\".to_string(), 25)),\n        Person::from((\"Charlie\".to_string(), 35)),\n    ];\n    \n    // Use our custom iterator\n    for person in Person::iterator(people.clone()) {\n        println!(\"{}\", person); // Uses Display trait\n    }\n}\n```\n\n***\n\n\n<details>\n<summary><strong>🏋️ Exercise: Trait-Based Drawing System</strong> (click to expand)</summary>\n\n**Challenge**: Implement a `Drawable` trait with an `area()` method and a `draw()` default method. Create `Circle` and `Rect` structs. Write a function that accepts `&[Box<dyn Drawable>]` and prints total area.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::f64::consts::PI;\n\ntrait Drawable {\n    fn area(&self) -> f64;\n\n    fn draw(&self) {\n        println!(\"Drawing shape with area {:.2}\", self.area());\n    }\n}\n\nstruct Circle { radius: f64 }\nstruct Rect   { w: f64, h: f64 }\n\nimpl Drawable for Circle {\n    fn area(&self) -> f64 { PI * self.radius * self.radius }\n}\n\nimpl Drawable for Rect {\n    fn area(&self) -> f64 { self.w * self.h }\n}\n\nfn total_area(shapes: &[Box<dyn Drawable>]) -> f64 {\n    shapes.iter().map(|s| s.area()).sum()\n}\n\nfn main() {\n    let shapes: Vec<Box<dyn Drawable>> = vec![\n        Box::new(Circle { radius: 5.0 }),\n        Box::new(Rect { w: 4.0, h: 6.0 }),\n        Box::new(Circle { radius: 2.0 }),\n    ];\n    for s in &shapes { s.draw(); }\n    println!(\"Total area: {:.2}\", total_area(&shapes));\n}\n```\n\n**Key takeaways**:\n- `dyn Trait` gives runtime polymorphism (like C# `IDrawable`)\n- `Box<dyn Trait>` is heap-allocated, needed for heterogeneous collections\n- Default methods work exactly like C# 8+ default interface methods\n\n</details>\n</details>\n\n### Associated Types: Traits With Type Members\n\nC# interfaces don't have associated types — Rust traits do. This is how `Iterator` works:\n\n```rust\n// The Iterator trait has an associated type 'Item'\ntrait Iterator {\n    type Item;                         // Each implementor defines what Item is\n    fn next(&mut self) -> Option<Self::Item>;\n}\n\nstruct Counter { max: u32, current: u32 }\n\nimpl Iterator for Counter {\n    type Item = u32;                   // This Counter yields u32 values\n    fn next(&mut self) -> Option<u32> {\n        if self.current < self.max {\n            self.current += 1;\n            Some(self.current)\n        } else {\n            None\n        }\n    }\n}\n```\n\nIn C#, `IEnumerator<T>` uses a generic parameter (`T`) for this purpose. Rust's associated types are different: `Iterator` has *one* `Item` type per implementation, not a generic parameter at the trait level. This makes trait bounds simpler: `impl Iterator<Item = u32>` vs C#'s `IEnumerable<int>`.\n\n### Operator Overloading via Traits\n\nIn C#, you define `public static MyType operator+(MyType a, MyType b)`. In Rust, every operator maps to a trait in `std::ops`:\n\n```rust\nuse std::ops::Add;\n\n#[derive(Debug, Clone, Copy)]\nstruct Vec2 { x: f64, y: f64 }\n\nimpl Add for Vec2 {\n    type Output = Vec2;\n    fn add(self, rhs: Vec2) -> Vec2 {\n        Vec2 { x: self.x + rhs.x, y: self.y + rhs.y }\n    }\n}\n\nlet a = Vec2 { x: 1.0, y: 2.0 };\nlet b = Vec2 { x: 3.0, y: 4.0 };\nlet c = a + b;  // calls <Vec2 as Add>::add(a, b)\n```\n\n| C# | Rust | Notes |\n|----|------|-------|\n| `operator+` | `impl Add` | `self` by value — consumes for non-`Copy` types |\n| `operator==` | `impl PartialEq` | Usually `#[derive(PartialEq)]` |\n| `operator<` | `impl PartialOrd` | Usually `#[derive(PartialOrd)]` |\n| `ToString()` | `impl fmt::Display` | Used by `println!(\"{}\", x)` |\n| Implicit conversion | No equivalent | Rust has no implicit conversions — use `From`/`Into` |\n\n### Coherence: The Orphan Rule\n\nYou can only implement a trait if you own either the trait or the type. This prevents conflicting implementations across crates:\n\n```rust\n// ✅ OK — you own MyType\nimpl Display for MyType { ... }\n\n// ✅ OK — you own MyTrait\nimpl MyTrait for String { ... }\n\n// ❌ ERROR — you own neither Display nor String\nimpl Display for String { ... }\n```\n\nC# has no equivalent restriction — any code can add extension methods to any type, which can lead to ambiguity.\n\n<!-- ch10.0a: impl Trait and Dispatch Strategies -->\n## `impl Trait`: Returning Traits Without Boxing\n\nC# interfaces can always be used as return types. In Rust, returning a trait requires a decision: static dispatch (`impl Trait`) or dynamic dispatch (`dyn Trait`).\n\n### `impl Trait` in Argument Position (Shorthand for Generics)\n```rust\n// These two are equivalent:\nfn print_animal(animal: &impl Animal) { animal.make_sound(); }\nfn print_animal<T: Animal>(animal: &T)  { animal.make_sound(); }\n\n// impl Trait is just syntactic sugar for a generic parameter\n// The compiler generates a specialized copy for each concrete type (monomorphization)\n```\n\n### `impl Trait` in Return Position (The Key Difference)\n```rust\n// Return an iterator without exposing the concrete type\nfn even_squares(limit: u32) -> impl Iterator<Item = u32> {\n    (0..limit)\n        .filter(|n| n % 2 == 0)\n        .map(|n| n * n)\n}\n// The caller sees \"some type that implements Iterator<Item = u32>\"\n// The actual type (Filter<Map<Range<u32>, ...>>) is unnameable — impl Trait solves this.\n\nfn main() {\n    for n in even_squares(20) {\n        print!(\"{n} \");\n    }\n    // Output: 0 4 16 36 64 100 144 196 256 324\n}\n```\n\n```csharp\n// C# — returning an interface (always dynamic dispatch, heap-allocated iterator object)\npublic IEnumerable<int> EvenSquares(int limit) =>\n    Enumerable.Range(0, limit)\n        .Where(n => n % 2 == 0)\n        .Select(n => n * n);\n// The return type hides the concrete iterator behind the IEnumerable interface\n// Unlike Rust's Box<dyn Trait>, C# doesn't explicitly box — the runtime handles allocation\n```\n\n### Returning Closures: `impl Fn` vs `Box<dyn Fn>`\n```rust\n// Return a closure — you CANNOT name the closure type, so impl Fn is essential\nfn make_adder(x: i32) -> impl Fn(i32) -> i32 {\n    move |y| x + y\n}\n\nlet add5 = make_adder(5);\nprintln!(\"{}\", add5(3)); // 8\n\n// If you need to return DIFFERENT closures conditionally, you need Box:\nfn choose_op(add: bool) -> Box<dyn Fn(i32, i32) -> i32> {\n    if add {\n        Box::new(|a, b| a + b)\n    } else {\n        Box::new(|a, b| a * b)\n    }\n}\n// impl Trait requires a SINGLE concrete type; different closures are different types\n```\n\n```csharp\n// C# — delegates handle this naturally (always heap-allocated)\nFunc<int, int> MakeAdder(int x) => y => x + y;\nFunc<int, int, int> ChooseOp(bool add) => add ? (a, b) => a + b : (a, b) => a * b;\n```\n\n### The Dispatch Decision: `impl Trait` vs `dyn Trait` vs Generics\n\nThis is an architectural decision C# developers face immediately in Rust. Here's the complete guide:\n\n```mermaid\ngraph TD\n    START[\"Function accepts or returns<br/>a trait-based type?\"]\n    POSITION[\"Argument or return position?\"]\n    ARG_SAME[\"All callers pass<br/>the same type?\"]\n    RET_SINGLE[\"Always returns the<br/>same concrete type?\"]\n    COLLECTION[\"Storing in a collection<br/>or as struct field?\"]\n\n    GENERIC[\"Use generics<br/><code>fn foo&lt;T: Trait&gt;(x: T)</code>\"]\n    IMPL_ARG[\"Use impl Trait<br/><code>fn foo(x: impl Trait)</code>\"]\n    IMPL_RET[\"Use impl Trait<br/><code>fn foo() -> impl Trait</code>\"]\n    DYN_BOX[\"Use Box&lt;dyn Trait&gt;<br/>Dynamic dispatch\"]\n    DYN_REF[\"Use &dyn Trait<br/>Borrowed dynamic dispatch\"]\n\n    START --> POSITION\n    POSITION -->|Argument| ARG_SAME\n    POSITION -->|Return| RET_SINGLE\n    ARG_SAME -->|\"Yes (syntactic sugar)\"| IMPL_ARG\n    ARG_SAME -->|\"Complex bounds/multiple uses\"| GENERIC\n    RET_SINGLE -->|Yes| IMPL_RET\n    RET_SINGLE -->|\"No (conditional types)\"| DYN_BOX\n    RET_SINGLE -->|\"Heterogeneous collection\"| COLLECTION\n    COLLECTION -->|Owned| DYN_BOX\n    COLLECTION -->|Borrowed| DYN_REF\n\n    style GENERIC fill:#c8e6c9,color:#000\n    style IMPL_ARG fill:#c8e6c9,color:#000\n    style IMPL_RET fill:#c8e6c9,color:#000\n    style DYN_BOX fill:#fff3e0,color:#000\n    style DYN_REF fill:#fff3e0,color:#000\n```\n\n| Approach | Dispatch | Allocation | When to Use |\n|----------|----------|------------|-------------|\n| `fn foo<T: Trait>(x: T)` | Static (monomorphized) | Stack | Multiple trait bounds, turbofish needed, same type reused |\n| `fn foo(x: impl Trait)` | Static (monomorphized) | Stack | Simple bounds, cleaner syntax, one-off parameters |\n| `fn foo() -> impl Trait` | Static | Stack | Single concrete return type, iterators, closures |\n| `fn foo() -> Box<dyn Trait>` | Dynamic (vtable) | **Heap** | Different return types, trait objects in collections |\n| `&dyn Trait` / `&mut dyn Trait` | Dynamic (vtable) | No alloc | Borrowed heterogeneous references, function parameters |\n\n```rust\n// Summary: from fastest to most flexible\nfn static_dispatch(x: impl Display)             { /* fastest, no alloc */ }\nfn generic_dispatch<T: Display + Clone>(x: T)    { /* fastest, multiple bounds */ }\nfn dynamic_dispatch(x: &dyn Display)             { /* vtable lookup, no alloc */ }\nfn boxed_dispatch(x: Box<dyn Display>)           { /* vtable lookup + heap alloc */ }\n```\n\n***\n\n\n",
+  "contentPlain": "Traits - Rust's Interfaces What you'll learn: Traits vs C# interfaces, default method implementations, trait objects (dyn Trait) vs generic bounds (impl Trait), derived traits, common standard library traits, associated types, and operator overloading via traits. Difficulty: 🟡 Intermediate Traits are Rust's way of defining shared behavior, similar to interfaces in C# but more powerful. C# Interface Comparison Rust Trait Definition and Implementation Trait Objects and Dynamic Dispatch Derived Traits Common Standard Library Traits 🏋️ Exercise: Trait-Based Drawing System (click to expand) Challenge: Implement a Drawable trait with an area() method and a draw() default method. Create Circle and Rect structs. Write a function that accepts &[Box ] and prints total area. 🔑 Solution Key takeaways: - dyn Trait gives runtime polymorphism (like C# IDrawable) - Box is heap-allocated, needed for heterogeneous collections - Default methods work exactly like C# 8+ default interface methods Associated Types: Traits With Type Members C# interfaces don't have associated types — Rust traits do. This is how Iterator works: In C#, IEnumerator uses a generic parameter (T) for this purpose. Rust's associated types are different: Iterator has one Item type per implementation, not a generic parameter at the trait level. This makes trait bounds simpler: impl Iterator vs C#'s IEnumerable . Operator Overloading via Traits In C#, you define public static MyType operator+(MyType a, MyType b). In Rust, every operator maps to a trait in std::ops: | C# | Rust | Notes | |----|------|-------| | operator+ | impl Add | self by value — consumes for non-Copy types | | operator== | impl PartialEq | Usually #[derive(PartialEq)] | | operator impl Trait: Returning Traits Without Boxing C# interfaces can always be used as return types. In Rust, returning a trait requires a decision: static dispatch (impl Trait) or dynamic dispatch (dyn Trait). impl Trait in Argument Position (Shorthand for Generics) impl Trait in Return Position (The Key Difference) Returning Closures: impl Fn vs Box The Dispatch Decision: impl Trait vs dyn Trait vs Generics This is an architectural decision C# developers face immediately in Rust. Here's the complete guide: | Approach | Dispatch | Allocation | When to Use | |----------|----------|------------|-------------| | fn foo (x: T) | Static (monomorphized) | Stack | Multiple trait bounds, turbofish needed, same type reused | | fn foo(x: impl Trait) | Static (monomorphized) | Stack | Simple bounds, cleaner syntax, one-off parameters | | fn foo() -> impl Trait | Static | Stack | Single concrete return type, iterators, closures | | fn foo() -> Box | Dynamic (vtable) | Heap | Different return types, trait objects in collections | | &dyn Trait / &mut dyn Trait | Dynamic (vtable) | No alloc | Borrowed heterogeneous references, function parameters |",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "traits---rusts-interfaces",
+      "text": "Traits - Rust's Interfaces"
+    },
+    {
+      "depth": 3,
+      "slug": "c-interface-comparison",
+      "text": "C# Interface Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-trait-definition-and-implementation",
+      "text": "Rust Trait Definition and Implementation"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-objects-and-dynamic-dispatch",
+      "text": "Trait Objects and Dynamic Dispatch"
+    },
+    {
+      "depth": 3,
+      "slug": "derived-traits",
+      "text": "Derived Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "common-standard-library-traits",
+      "text": "Common Standard Library Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "associated-types-traits-with-type-members",
+      "text": "Associated Types: Traits With Type Members"
+    },
+    {
+      "depth": 3,
+      "slug": "operator-overloading-via-traits",
+      "text": "Operator Overloading via Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "coherence-the-orphan-rule",
+      "text": "Coherence: The Orphan Rule"
+    },
+    {
+      "depth": 2,
+      "slug": "impl-trait-returning-traits-without-boxing",
+      "text": "impl Trait: Returning Traits Without Boxing"
+    },
+    {
+      "depth": 3,
+      "slug": "impl-trait-in-argument-position-shorthand-for-generics",
+      "text": "impl Trait in Argument Position (Shorthand for Generics)"
+    },
+    {
+      "depth": 3,
+      "slug": "impl-trait-in-return-position-the-key-difference",
+      "text": "impl Trait in Return Position (The Key Difference)"
+    },
+    {
+      "depth": 3,
+      "slug": "returning-closures-impl-fn-vs-boxdyn-fn",
+      "text": "Returning Closures: impl Fn vs Box<dyn Fn>"
+    },
+    {
+      "depth": 3,
+      "slug": "the-dispatch-decision-impl-trait-vs-dyn-trait-vs-generics",
+      "text": "The Dispatch Decision: impl Trait vs dyn Trait vs Generics"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 21,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 12,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "traits---rusts-interfaces",
+      "text": "Traits - Rust's Interfaces"
+    },
+    {
+      "depth": 3,
+      "slug": "c-interface-comparison",
+      "text": "C# Interface Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-trait-definition-and-implementation",
+      "text": "Rust Trait Definition and Implementation"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-objects-and-dynamic-dispatch",
+      "text": "Trait Objects and Dynamic Dispatch"
+    },
+    {
+      "depth": 3,
+      "slug": "derived-traits",
+      "text": "Derived Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "common-standard-library-traits",
+      "text": "Common Standard Library Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "associated-types-traits-with-type-members",
+      "text": "Associated Types: Traits With Type Members"
+    },
+    {
+      "depth": 3,
+      "slug": "operator-overloading-via-traits",
+      "text": "Operator Overloading via Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "coherence-the-orphan-rule",
+      "text": "Coherence: The Orphan Rule"
+    },
+    {
+      "depth": 2,
+      "slug": "impl-trait-returning-traits-without-boxing",
+      "text": "impl Trait: Returning Traits Without Boxing"
+    },
+    {
+      "depth": 3,
+      "slug": "impl-trait-in-argument-position-shorthand-for-generics",
+      "text": "impl Trait in Argument Position (Shorthand for Generics)"
+    },
+    {
+      "depth": 3,
+      "slug": "impl-trait-in-return-position-the-key-difference",
+      "text": "impl Trait in Return Position (The Key Difference)"
+    },
+    {
+      "depth": 3,
+      "slug": "returning-closures-impl-fn-vs-boxdyn-fn",
+      "text": "Returning Closures: impl Fn vs Box<dyn Fn>"
+    },
+    {
+      "depth": 3,
+      "slug": "the-dispatch-decision-impl-trait-vs-dyn-trait-vs-generics",
+      "text": "The Dispatch Decision: impl Trait vs dyn Trait vs Generics"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch10-traits-and-generics.md",
+  "summaryLabel": "10. Traits and Generics",
+  "title": "Traits - Rust's Interfaces",
+  "titleRaw": "Traits - Rust's Interfaces",
+  "totalCodeBlockCount": 34,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 452
+}

@@ -1,0 +1,566 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch02-traits-in-depth",
+  "chapterSlug": "ch02-traits-in-depth",
+  "codeLanguages": [
+    "rust",
+    "mermaid",
+    "text"
+  ],
+  "content": "# 2. Traits In Depth 🟡\n\n> **What you'll learn:**\n> - Associated types vs generic parameters — and when to use each\n> - GATs, blanket impls, marker traits, and trait object safety rules\n> - How vtables and fat pointers work under the hood\n> - Extension traits, enum dispatch, and typed command patterns\n\n## Associated Types vs Generic Parameters\n\nBoth let a trait work with different types, but they serve different purposes:\n\n```rust\n// --- ASSOCIATED TYPE: One implementation per type ---\ntrait Iterator {\n    type Item; // Each iterator produces exactly ONE kind of item\n\n    fn next(&mut self) -> Option<Self::Item>;\n}\n\n// A custom iterator that always yields i32 — there's no choice\nstruct Counter { max: i32, current: i32 }\n\nimpl Iterator for Counter {\n    type Item = i32; // Exactly one Item type per implementation\n    fn next(&mut self) -> Option<i32> {\n        if self.current < self.max {\n            self.current += 1;\n            Some(self.current)\n        } else {\n            None\n        }\n    }\n}\n\n// --- GENERIC PARAMETER: Multiple implementations per type ---\ntrait Convert<T> {\n    fn convert(&self) -> T;\n}\n\n// A single type can implement Convert for MANY target types:\nimpl Convert<f64> for i32 {\n    fn convert(&self) -> f64 { *self as f64 }\n}\nimpl Convert<String> for i32 {\n    fn convert(&self) -> String { self.to_string() }\n}\n```\n\n**When to use which**:\n\n| Use | When |\n|-----|------|\n| **Associated type** | There's exactly ONE natural output/result per implementing type. `Iterator::Item`, `Deref::Target`, `Add::Output` |\n| **Generic parameter** | A type can meaningfully implement the trait for MANY different types. `From<T>`, `AsRef<T>`, `PartialEq<Rhs>` |\n\n**Intuition**: If it makes sense to ask \"what is the `Item` of this iterator?\", use associated type. If it makes sense to ask \"can this convert to `f64`? to `String`? to `bool`?\", use a generic parameter.\n\n```rust\n// Real-world example: std::ops::Add\ntrait Add<Rhs = Self> {\n    type Output; // Associated type — addition has ONE result type\n    fn add(self, rhs: Rhs) -> Self::Output;\n}\n\n// Rhs is a generic parameter — you can add different types to Meters:\nstruct Meters(f64);\nstruct Centimeters(f64);\n\nimpl Add<Meters> for Meters {\n    type Output = Meters;\n    fn add(self, rhs: Meters) -> Meters { Meters(self.0 + rhs.0) }\n}\nimpl Add<Centimeters> for Meters {\n    type Output = Meters;\n    fn add(self, rhs: Centimeters) -> Meters { Meters(self.0 + rhs.0 / 100.0) }\n}\n```\n\n### Generic Associated Types (GATs)\n\nSince Rust 1.65, associated types can have generic parameters of their own.\nThis enables **lending iterators** — iterators that return references tied to\nthe iterator rather than to the underlying collection:\n\n```rust\n// Without GATs — impossible to express a lending iterator:\n// trait LendingIterator {\n//     type Item<'a>;  // ← This was rejected before 1.65\n// }\n\n// With GATs (Rust 1.65+):\ntrait LendingIterator {\n    type Item<'a> where Self: 'a;\n\n    fn next(&mut self) -> Option<Self::Item<'_>>;\n}\n\n// Example: an iterator that yields overlapping windows\nstruct WindowIter<'data> {\n    data: &'data [u8],\n    pos: usize,\n    window_size: usize,\n}\n\nimpl<'data> LendingIterator for WindowIter<'data> {\n    type Item<'a> = &'a [u8] where Self: 'a;\n\n    fn next(&mut self) -> Option<&[u8]> {\n        if self.pos + self.window_size <= self.data.len() {\n            let window = &self.data[self.pos..self.pos + self.window_size];\n            self.pos += 1;\n            Some(window)\n        } else {\n            None\n        }\n    }\n}\n```\n\n> **When you need GATs**: Lending iterators, streaming parsers, or any trait\n> where the associated type's lifetime depends on the `&self` borrow.\n> For most code, plain associated types are sufficient.\n\n### Supertraits and Trait Hierarchies\n\nTraits can require other traits as prerequisites, forming hierarchies:\n\n```mermaid\ngraph BT\n    Display[\"Display\"]\n    Debug[\"Debug\"]\n    Error[\"Error\"]\n    Clone[\"Clone\"]\n    Copy[\"Copy\"]\n    PartialEq[\"PartialEq\"]\n    Eq[\"Eq\"]\n    PartialOrd[\"PartialOrd\"]\n    Ord[\"Ord\"]\n\n    Error --> Display\n    Error --> Debug\n    Copy --> Clone\n    Eq --> PartialEq\n    Ord --> Eq\n    Ord --> PartialOrd\n    PartialOrd --> PartialEq\n\n    style Display fill:#e8f4f8,stroke:#2980b9,color:#000\n    style Debug fill:#e8f4f8,stroke:#2980b9,color:#000\n    style Error fill:#fdebd0,stroke:#e67e22,color:#000\n    style Clone fill:#d4efdf,stroke:#27ae60,color:#000\n    style Copy fill:#d4efdf,stroke:#27ae60,color:#000\n    style PartialEq fill:#fef9e7,stroke:#f1c40f,color:#000\n    style Eq fill:#fef9e7,stroke:#f1c40f,color:#000\n    style PartialOrd fill:#fef9e7,stroke:#f1c40f,color:#000\n    style Ord fill:#fef9e7,stroke:#f1c40f,color:#000\n```\n\n> Arrows point from subtrait to supertrait: implementing `Error` requires `Display` + `Debug`.\n\nA trait can require that implementors also implement other traits:\n\n```rust\nuse std::fmt;\n\n// Display is a supertrait of Error\ntrait Error: fmt::Display + fmt::Debug {\n    fn source(&self) -> Option<&(dyn Error + 'static)> { None }\n}\n// Any type implementing Error MUST also implement Display and Debug\n\n// Build your own hierarchies:\ntrait Identifiable {\n    fn id(&self) -> u64;\n}\n\ntrait Timestamped {\n    fn created_at(&self) -> chrono::DateTime<chrono::Utc>;\n}\n\n// Entity requires both:\ntrait Entity: Identifiable + Timestamped {\n    fn is_active(&self) -> bool;\n}\n\n// Implementing Entity forces you to implement all three:\nstruct User { id: u64, name: String, created: chrono::DateTime<chrono::Utc> }\n\nimpl Identifiable for User {\n    fn id(&self) -> u64 { self.id }\n}\nimpl Timestamped for User {\n    fn created_at(&self) -> chrono::DateTime<chrono::Utc> { self.created }\n}\nimpl Entity for User {\n    fn is_active(&self) -> bool { true }\n}\n```\n\n### Blanket Implementations\n\nImplement a trait for ALL types that satisfy some bound:\n\n```rust\n// std does this: any type that implements Display automatically gets ToString\nimpl<T: fmt::Display> ToString for T {\n    fn to_string(&self) -> String {\n        format!(\"{self}\")\n    }\n}\n// Now i32, &str, your custom types — anything with Display — gets to_string() for free.\n\n// Your own blanket impl:\ntrait Loggable {\n    fn log(&self);\n}\n\n// Every Debug type is automatically Loggable:\nimpl<T: std::fmt::Debug> Loggable for T {\n    fn log(&self) {\n        eprintln!(\"[LOG] {self:?}\");\n    }\n}\n\n// Now ANY Debug type has .log():\n// 42.log();              // [LOG] 42\n// \"hello\".log();         // [LOG] \"hello\"\n// vec![1, 2, 3].log();   // [LOG] [1, 2, 3]\n```\n\n> **Caution**: Blanket impls are powerful but irreversible — you can't add a\n> more specific impl for a type that's already covered by a blanket impl\n> (orphan rules + coherence). Design them carefully.\n\n### Marker Traits\n\nTraits with no methods — they mark a type as having some property:\n\n```rust\n// Standard library marker traits:\n// Send    — safe to transfer between threads\n// Sync    — safe to share (&T) between threads\n// Unpin   — safe to move after pinning\n// Sized   — has a known size at compile time\n// Copy    — can be duplicated with memcpy\n\n// Your own marker trait:\n/// Marker: this sensor has been factory-calibrated\ntrait Calibrated {}\n\nstruct RawSensor { reading: f64 }\nstruct CalibratedSensor { reading: f64 }\n\nimpl Calibrated for CalibratedSensor {}\n\n// Only calibrated sensors can be used in production:\nfn record_measurement<S: Calibrated>(sensor: &S) {\n    // ...\n}\n// record_measurement(&RawSensor { reading: 0.0 }); // ❌ Compile error\n// record_measurement(&CalibratedSensor { reading: 0.0 }); // ✅\n```\n\nThis connects directly to the **type-state pattern** in Chapter 3.\n\n### Trait Object Safety Rules\n\nNot every trait can be used as `dyn Trait`. A trait is **object-safe** only if:\n\n1. **No `Self: Sized` bound** on the trait itself\n2. **No generic type parameters** on methods\n3. **No use of `Self` in return position** (except via indirection like `Box<Self>`)\n4. **No associated functions** (methods must have `&self`, `&mut self`, or `self`)\n\n```rust\n// ✅ Object-safe — can be used as dyn Drawable\ntrait Drawable {\n    fn draw(&self);\n    fn bounding_box(&self) -> (f64, f64, f64, f64);\n}\n\nlet shapes: Vec<Box<dyn Drawable>> = vec![/* ... */]; // ✅ Works\n\n// ❌ NOT object-safe — uses Self in return position\ntrait Cloneable {\n    fn clone_self(&self) -> Self;\n    //                       ^^^^ Can't know the concrete size at runtime\n}\n// let items: Vec<Box<dyn Cloneable>> = ...; // ❌ Compile error\n\n// ❌ NOT object-safe — generic method\ntrait Converter {\n    fn convert<T>(&self) -> T;\n    //        ^^^ The vtable can't contain infinite monomorphizations\n}\n\n// ❌ NOT object-safe — associated function (no self)\ntrait Factory {\n    fn create() -> Self;\n    // No &self — how would you call this through a trait object?\n}\n```\n\n**Workarounds**:\n\n```rust\n// Add `where Self: Sized` to exclude a method from the vtable:\ntrait MyTrait {\n    fn regular_method(&self); // Included in vtable\n\n    fn generic_method<T>(&self) -> T\n    where\n        Self: Sized; // Excluded from vtable — can't be called via dyn MyTrait\n}\n\n// Now dyn MyTrait is valid, but generic_method can only be called\n// when the concrete type is known.\n```\n\n> **Rule of thumb**: If you plan to use `dyn Trait`, keep methods simple —\n> no generics, no `Self` in return types, no `Sized` bounds. When in doubt,\n> try `let _: Box<dyn YourTrait>;` and let the compiler tell you.\n\n### Trait Objects Under the Hood — vtables and Fat Pointers\n\nA `&dyn Trait` (or `Box<dyn Trait>`) is a **fat pointer** — two machine words:\n\n```text\n┌──────────────────────────────────────────────────┐\n│  &dyn Drawable (on 64-bit: 16 bytes total)       │\n├──────────────┬───────────────────────────────────┤\n│  data_ptr    │  vtable_ptr                       │\n│  (8 bytes)   │  (8 bytes)                        │\n│  ↓           │  ↓                                │\n│  ┌─────────┐ │  ┌──────────────────────────────┐ │\n│  │ Circle  │ │  │ vtable for <Circle as        │ │\n│  │ {       │ │  │           Drawable>          │ │\n│  │  r: 5.0 │ │  │                              │ │\n│  │ }       │ │  │  drop_in_place: 0x7f...a0    │ │\n│  └─────────┘ │  │  size:           8           │ │\n│              │  │  align:          8           │ │\n│              │  │  draw:          0x7f...b4    │ │\n│              │  │  bounding_box:  0x7f...c8    │ │\n│              │  └──────────────────────────────┘ │\n└──────────────┴───────────────────────────────────┘\n```\n\n**How a vtable call works** (e.g., `shape.draw()`):\n\n1. Load `vtable_ptr` from the fat pointer (second word)\n2. Index into the vtable to find the `draw` function pointer\n3. Call it, passing `data_ptr` as the `self` argument\n\nThis is similar to C++ virtual dispatch in cost (one pointer indirection\nper call), but Rust stores the vtable pointer in the fat pointer rather\nthan inside the object — so a plain `Circle` on the stack carries no\nvtable pointer at all.\n\n```rust\ntrait Drawable {\n    fn draw(&self);\n    fn area(&self) -> f64;\n}\n\nstruct Circle { radius: f64 }\n\nimpl Drawable for Circle {\n    fn draw(&self) { println!(\"Drawing circle r={}\", self.radius); }\n    fn area(&self) -> f64 { std::f64::consts::PI * self.radius * self.radius }\n}\n\nstruct Square { side: f64 }\n\nimpl Drawable for Square {\n    fn draw(&self) { println!(\"Drawing square s={}\", self.side); }\n    fn area(&self) -> f64 { self.side * self.side }\n}\n\nfn main() {\n    let shapes: Vec<Box<dyn Drawable>> = vec![\n        Box::new(Circle { radius: 5.0 }),\n        Box::new(Square { side: 3.0 }),\n    ];\n\n    // Each element is a fat pointer: (data_ptr, vtable_ptr)\n    // The vtable for Circle and Square are DIFFERENT\n    for shape in &shapes {\n        shape.draw();  // vtable dispatch → Circle::draw or Square::draw\n        println!(\"  area = {:.2}\", shape.area());\n    }\n\n    // Size comparison:\n    println!(\"size_of::<&Circle>()        = {}\", size_of::<&Circle>());\n    // → 8 bytes (one pointer — the compiler knows the type)\n    println!(\"size_of::<&dyn Drawable>()  = {}\", size_of::<&dyn Drawable>());\n    // → 16 bytes (data_ptr + vtable_ptr)\n}\n```\n\n**Performance cost model**:\n\n| Aspect | Static dispatch (`impl Trait` / generics) | Dynamic dispatch (`dyn Trait`) |\n|--------|------------------------------------------|-------------------------------|\n| Call overhead | Zero — inlined by LLVM | One pointer indirection per call |\n| Inlining | ✅ Compiler can inline | ❌ Opaque function pointer |\n| Binary size | Larger (one copy per type) | Smaller (one shared function) |\n| Pointer size | Thin (1 word) | Fat (2 words) |\n| Heterogeneous collections | ❌ | ✅ `Vec<Box<dyn Trait>>` |\n\n> **When vtable cost matters**: In tight loops calling a trait method millions\n> of times, the indirection and inability to inline can be significant (2-10×\n> slower). For cold paths, configuration, or plugin architectures, the\n> flexibility of `dyn Trait` is worth the small cost.\n\n### Higher-Ranked Trait Bounds (HRTBs)\n\nSometimes you need a function that works with references of *any* lifetime, not a specific one. This is where `for<'a>` syntax appears:\n\n```rust\n// Problem: this function needs a closure that can process\n// references with ANY lifetime, not just one specific lifetime.\n\n// ❌ This is too restrictive — 'a is fixed by the caller:\n// fn apply<'a, F: Fn(&'a str) -> &'a str>(f: F, data: &'a str) -> &'a str\n\n// ✅ HRTB: F must work for ALL possible lifetimes:\nfn apply<F>(f: F, data: &str) -> &str\nwhere\n    F: for<'a> Fn(&'a str) -> &'a str,\n{\n    f(data)\n}\n\nfn main() {\n    let result = apply(|s| s.trim(), \"  hello  \");\n    println!(\"{result}\"); // \"hello\"\n}\n```\n\n**When you encounter HRTBs**:\n- `Fn(&T) -> &U` traits — the compiler infers `for<'a>` automatically in most cases\n- Custom trait implementations that must work across different borrows\n- Deserialization with `serde`: `for<'de> Deserialize<'de>`\n\n```rust,ignore\n// serde's DeserializeOwned is defined as:\n// trait DeserializeOwned: for<'de> Deserialize<'de> {}\n// Meaning: \"can be deserialized from data with ANY lifetime\"\n// (i.e., the result doesn't borrow from the input)\n\nuse serde::de::DeserializeOwned;\n\nfn parse_json<T: DeserializeOwned>(input: &str) -> T {\n    serde_json::from_str(input).unwrap()\n}\n```\n\n> **Practical advice**: You'll rarely write `for<'a>` yourself. It mostly appears\n> in trait bounds on closure parameters, where the compiler handles it implicitly.\n> But recognizing it in error messages (\"expected a `for<'a> Fn(&'a ...)` bound\")\n> helps you understand what the compiler is asking for.\n\n### `impl Trait` — Argument Position vs Return Position\n\n`impl Trait` appears in two positions with **different semantics**:\n\n```rust\n// --- Argument-Position impl Trait (APIT) ---\n// \"Caller chooses the type\" — syntactic sugar for a generic parameter\nfn print_all(items: impl Iterator<Item = i32>) {\n    for item in items { println!(\"{item}\"); }\n}\n// Equivalent to:\nfn print_all_verbose<I: Iterator<Item = i32>>(items: I) {\n    for item in items { println!(\"{item}\"); }\n}\n// Caller decides: print_all(vec![1,2,3].into_iter())\n//                 print_all(0..10)\n\n// --- Return-Position impl Trait (RPIT) ---\n// \"Callee chooses the type\" — the function picks one concrete type\nfn evens(limit: i32) -> impl Iterator<Item = i32> {\n    (0..limit).filter(|x| x % 2 == 0)\n    // The concrete type is Filter<Range<i32>, Closure>\n    // but the caller only sees \"some Iterator<Item = i32>\"\n}\n```\n\n**Key difference**:\n\n| | APIT (`fn foo(x: impl T)`) | RPIT (`fn foo() -> impl T`) |\n|---|---|---|\n| Who picks the type? | Caller | Callee (function body) |\n| Monomorphized? | Yes — one copy per type | Yes — one concrete type |\n| Turbofish? | No (`foo::<X>()` not allowed) | N/A |\n| Equivalent to | `fn foo<X: T>(x: X)` | Existential type |\n\n#### RPIT in Trait Definitions (RPITIT)\n\nSince Rust 1.75, you can use `-> impl Trait` directly in trait definitions:\n\n```rust\ntrait Container {\n    fn items(&self) -> impl Iterator<Item = &str>;\n    //                 ^^^^ Each implementor returns its own concrete type\n}\n\nstruct CsvRow {\n    fields: Vec<String>,\n}\n\nimpl Container for CsvRow {\n    fn items(&self) -> impl Iterator<Item = &str> {\n        self.fields.iter().map(String::as_str)\n    }\n}\n\nstruct FixedFields;\n\nimpl Container for FixedFields {\n    fn items(&self) -> impl Iterator<Item = &str> {\n        [\"host\", \"port\", \"timeout\"].into_iter()\n    }\n}\n```\n\n> **Before Rust 1.75**, you had to use `Box<dyn Iterator>` or an associated\n> type to achieve this in traits. RPITIT removes the allocation.\n\n#### `impl Trait` vs `dyn Trait` — Decision Guide\n\n```text\nDo you know the concrete type at compile time?\n├── YES → Use impl Trait or generics (zero cost, inlinable)\n└── NO  → Do you need a heterogeneous collection?\n     ├── YES → Use dyn Trait (Box<dyn T>, &dyn T)\n     └── NO  → Do you need the SAME trait object across an API boundary?\n          ├── YES → Use dyn Trait\n          └── NO  → Use generics / impl Trait\n```\n\n| Feature | `impl Trait` | `dyn Trait` |\n|---------|-------------|------------|\n| Dispatch | Static (monomorphized) | Dynamic (vtable) |\n| Performance | Best — inlinable | One indirection per call |\n| Heterogeneous collections | ❌ | ✅ |\n| Binary size per type | One copy each | Shared code |\n| Trait must be object-safe? | No | Yes |\n| Works in trait definitions | ✅ (Rust 1.75+) | Always |\n\n***\n\n## Type Erasure with `Any` and `TypeId`\n\nSometimes you need to store values of *unknown* types and downcast them later — a pattern\nfamiliar from `void*` in C or `object` in C#. Rust provides this through `std::any::Any`:\n\n```rust\nuse std::any::Any;\n\n// Store heterogeneous values:\nfn log_value(value: &dyn Any) {\n    if let Some(s) = value.downcast_ref::<String>() {\n        println!(\"String: {s}\");\n    } else if let Some(n) = value.downcast_ref::<i32>() {\n        println!(\"i32: {n}\");\n    } else {\n        // TypeId lets you inspect the type at runtime:\n        println!(\"Unknown type: {:?}\", value.type_id());\n    }\n}\n\n// Useful for plugin systems, event buses, or ECS-style architectures:\nstruct AnyMap(std::collections::HashMap<std::any::TypeId, Box<dyn Any + Send>>);\n\nimpl AnyMap {\n    fn new() -> Self { AnyMap(std::collections::HashMap::new()) }\n\n    fn insert<T: Any + Send + 'static>(&mut self, value: T) {\n        self.0.insert(std::any::TypeId::of::<T>(), Box::new(value));\n    }\n\n    fn get<T: Any + Send + 'static>(&self) -> Option<&T> {\n        self.0.get(&std::any::TypeId::of::<T>())?\n            .downcast_ref()\n    }\n}\n\nfn main() {\n    let mut map = AnyMap::new();\n    map.insert(42_i32);\n    map.insert(String::from(\"hello\"));\n\n    assert_eq!(map.get::<i32>(), Some(&42));\n    assert_eq!(map.get::<String>().map(|s| s.as_str()), Some(\"hello\"));\n    assert_eq!(map.get::<f64>(), None); // Never inserted\n}\n```\n\n> **When to use `Any`**: Plugin/extension systems, type-indexed maps (`typemap`),\n> error downcasting (`anyhow::Error::downcast_ref`). Prefer generics or trait\n> objects when the set of types is known at compile time — `Any` is a last resort\n> that trades compile-time safety for flexibility.\n\n***\n\n## Extension Traits — Adding Methods to Types You Don't Own\n\nRust's orphan rule prevents you from implementing a foreign trait on a foreign type.\nExtension traits are the standard workaround: define a **new trait** in your crate whose\nmethods have a blanket implementation for any type that meets a bound. The caller imports\nthe trait and the new methods appear on existing types.\n\nThis pattern is pervasive in the Rust ecosystem: `itertools::Itertools`, `futures::StreamExt`,\n`tokio::io::AsyncReadExt`, `tower::ServiceExt`.\n\n### The Problem\n\n```rust\n// We want to add a .mean() method to all iterators that yield f64.\n// But Iterator is defined in std and f64 is a primitive — orphan rule prevents:\n//\n// impl<I: Iterator<Item = f64>> I {   // ❌ Cannot add inherent methods to a foreign type\n//     fn mean(self) -> f64 { ... }\n// }\n```\n\n### The Solution: An Extension Trait\n\n```rust\n/// Extension methods for iterators over numeric values.\npub trait IteratorExt: Iterator {\n    /// Computes the arithmetic mean. Returns `None` for empty iterators.\n    fn mean(self) -> Option<f64>\n    where\n        Self: Sized,\n        Self::Item: Into<f64>;\n}\n\n// Blanket implementation — automatically applies to ALL iterators\nimpl<I: Iterator> IteratorExt for I {\n    fn mean(self) -> Option<f64>\n    where\n        Self: Sized,\n        Self::Item: Into<f64>,\n    {\n        let mut sum: f64 = 0.0;\n        let mut count: u64 = 0;\n        for item in self {\n            sum += item.into();\n            count += 1;\n        }\n        if count == 0 { None } else { Some(sum / count as f64) }\n    }\n}\n\n// Usage — just import the trait:\nuse crate::IteratorExt;  // One import and the method appears on all iterators\n\nfn analyze_temperatures(readings: &[f64]) -> Option<f64> {\n    readings.iter().copied().mean()  // .mean() is now available!\n}\n\nfn analyze_sensor_data(data: &[i32]) -> Option<f64> {\n    data.iter().copied().mean()  // Works on i32 too (i32: Into<f64>)\n}\n```\n\n### Real-World Example: Diagnostic Result Extensions\n\n```rust\nuse std::collections::HashMap;\n\nstruct DiagResult {\n    component: String,\n    passed: bool,\n    message: String,\n}\n\n/// Extension trait for Vec<DiagResult> — adds domain-specific analysis methods.\npub trait DiagResultsExt {\n    fn passed_count(&self) -> usize;\n    fn failed_count(&self) -> usize;\n    fn overall_pass(&self) -> bool;\n    fn failures_by_component(&self) -> HashMap<String, Vec<&DiagResult>>;\n}\n\nimpl DiagResultsExt for Vec<DiagResult> {\n    fn passed_count(&self) -> usize {\n        self.iter().filter(|r| r.passed).count()\n    }\n\n    fn failed_count(&self) -> usize {\n        self.iter().filter(|r| !r.passed).count()\n    }\n\n    fn overall_pass(&self) -> bool {\n        self.iter().all(|r| r.passed)\n    }\n\n    fn failures_by_component(&self) -> HashMap<String, Vec<&DiagResult>> {\n        let mut map = HashMap::new();\n        for r in self.iter().filter(|r| !r.passed) {\n            map.entry(r.component.clone()).or_default().push(r);\n        }\n        map\n    }\n}\n\n// Now any Vec<DiagResult> has these methods:\nfn report(results: Vec<DiagResult>) {\n    if !results.overall_pass() {\n        let failures = results.failures_by_component();\n        for (component, fails) in &failures {\n            eprintln!(\"{component}: {} failures\", fails.len());\n        }\n    }\n}\n```\n\n### Naming Convention\n\nThe Rust ecosystem uses a consistent `Ext` suffix:\n\n| Crate | Extension Trait | Extends |\n|-------|----------------|---------|\n| `itertools` | `Itertools` | `Iterator` |\n| `futures` | `StreamExt`, `FutureExt` | `Stream`, `Future` |\n| `tokio` | `AsyncReadExt`, `AsyncWriteExt` | `AsyncRead`, `AsyncWrite` |\n| `tower` | `ServiceExt` | `Service` |\n| `bytes` | `BufMut` (partial) | `&mut [u8]` |\n| Your crate | `DiagResultsExt` | `Vec<DiagResult>` |\n\n### When to Use\n\n| Situation | Use Extension Trait? |\n|-----------|:---:|\n| Adding convenience methods to a foreign type | ✅ |\n| Grouping domain-specific logic on generic collections | ✅ |\n| The method needs access to private fields | ❌ (use a wrapper/newtype) |\n| The method logically belongs on a new type you control | ❌ (just add it to your type) |\n| You want the method available without any import | ❌ (inherent methods only) |\n\n***\n\n## Enum Dispatch — Static Polymorphism Without `dyn`\n\nWhen you have a **closed set** of types implementing a trait, you can replace `dyn Trait`\nwith an enum whose variants hold the concrete types. This eliminates the vtable indirection\nand heap allocation while preserving the same caller-facing interface.\n\n### The Problem with `dyn Trait`\n\n```rust\ntrait Sensor {\n    fn read(&self) -> f64;\n    fn name(&self) -> &str;\n}\n\nstruct Gps { lat: f64, lon: f64 }\nstruct Thermometer { temp_c: f64 }\nstruct Accelerometer { g_force: f64 }\n\nimpl Sensor for Gps {\n    fn read(&self) -> f64 { self.lat }\n    fn name(&self) -> &str { \"GPS\" }\n}\nimpl Sensor for Thermometer {\n    fn read(&self) -> f64 { self.temp_c }\n    fn name(&self) -> &str { \"Thermometer\" }\n}\nimpl Sensor for Accelerometer {\n    fn read(&self) -> f64 { self.g_force }\n    fn name(&self) -> &str { \"Accelerometer\" }\n}\n\n// Heterogeneous collection with dyn — works, but has costs:\nfn read_all_dyn(sensors: &[Box<dyn Sensor>]) -> Vec<f64> {\n    sensors.iter().map(|s| s.read()).collect()\n    // Each .read() goes through a vtable indirection\n    // Each Box allocates on the heap\n}\n```\n\n### The Enum Dispatch Solution\n\n```rust\n// Replace the trait object with an enum:\nenum AnySensor {\n    Gps(Gps),\n    Thermometer(Thermometer),\n    Accelerometer(Accelerometer),\n}\n\nimpl AnySensor {\n    fn read(&self) -> f64 {\n        match self {\n            AnySensor::Gps(s) => s.read(),\n            AnySensor::Thermometer(s) => s.read(),\n            AnySensor::Accelerometer(s) => s.read(),\n        }\n    }\n\n    fn name(&self) -> &str {\n        match self {\n            AnySensor::Gps(s) => s.name(),\n            AnySensor::Thermometer(s) => s.name(),\n            AnySensor::Accelerometer(s) => s.name(),\n        }\n    }\n}\n\n// Now: no heap allocation, no vtable, stored inline\nfn read_all(sensors: &[AnySensor]) -> Vec<f64> {\n    sensors.iter().map(|s| s.read()).collect()\n    // Each .read() is a match branch — compiler can inline everything\n}\n\nfn main() {\n    let sensors = vec![\n        AnySensor::Gps(Gps { lat: 47.6, lon: -122.3 }),\n        AnySensor::Thermometer(Thermometer { temp_c: 72.5 }),\n        AnySensor::Accelerometer(Accelerometer { g_force: 1.02 }),\n    ];\n\n    for sensor in &sensors {\n        println!(\"{}: {:.2}\", sensor.name(), sensor.read());\n    }\n}\n```\n\n### Implement the Trait on the Enum\n\nFor interoperability, you can implement the original trait on the enum itself:\n\n```rust\nimpl Sensor for AnySensor {\n    fn read(&self) -> f64 {\n        match self {\n            AnySensor::Gps(s) => s.read(),\n            AnySensor::Thermometer(s) => s.read(),\n            AnySensor::Accelerometer(s) => s.read(),\n        }\n    }\n\n    fn name(&self) -> &str {\n        match self {\n            AnySensor::Gps(s) => s.name(),\n            AnySensor::Thermometer(s) => s.name(),\n            AnySensor::Accelerometer(s) => s.name(),\n        }\n    }\n}\n\n// Now AnySensor works anywhere a Sensor is expected via generics:\nfn report<S: Sensor>(s: &S) {\n    println!(\"{}: {:.2}\", s.name(), s.read());\n}\n```\n\n### Reducing Boilerplate with a Macro\n\nThe match-arm delegation is repetitive. A macro eliminates it:\n\n```rust\nmacro_rules! dispatch_sensor {\n    ($self:expr, $method:ident $(, $arg:expr)*) => {\n        match $self {\n            AnySensor::Gps(s) => s.$method($($arg),*),\n            AnySensor::Thermometer(s) => s.$method($($arg),*),\n            AnySensor::Accelerometer(s) => s.$method($($arg),*),\n        }\n    };\n}\n\nimpl Sensor for AnySensor {\n    fn read(&self) -> f64     { dispatch_sensor!(self, read) }\n    fn name(&self) -> &str    { dispatch_sensor!(self, name) }\n}\n```\n\nFor larger projects, the `enum_dispatch` crate automates this entirely:\n\n```rust\nuse enum_dispatch::enum_dispatch;\n\n#[enum_dispatch]\ntrait Sensor {\n    fn read(&self) -> f64;\n    fn name(&self) -> &str;\n}\n\n#[enum_dispatch(Sensor)]\nenum AnySensor {\n    Gps,\n    Thermometer,\n    Accelerometer,\n}\n// All delegation code is generated automatically.\n```\n\n### `dyn Trait` vs Enum Dispatch — Decision Guide\n\n```text\nIs the set of types closed (known at compile time)?\n├── YES → Prefer enum dispatch (faster, no heap allocation)\n│         ├── Few variants (< ~20)?     → Manual enum\n│         └── Many variants or growing? → enum_dispatch crate\n└── NO  → Must use dyn Trait (plugins, user-provided types)\n```\n\n| Property | `dyn Trait` | Enum Dispatch |\n|----------|:-----------:|:-------------:|\n| Dispatch cost | Vtable indirection (~2ns) | Branch prediction (~0.3ns) |\n| Heap allocation | Usually (Box) | None (inline) |\n| Cache-friendly | No (pointer chasing) | Yes (contiguous) |\n| Open to new types | ✅ (anyone can impl) | ❌ (closed set) |\n| Code size | Shared | One copy per variant |\n| Trait must be object-safe | Yes | No |\n| Adding a variant | No code changes | Update enum + match arms |\n\n### When to Use Enum Dispatch\n\n| Scenario | Recommendation |\n|----------|---------------|\n| Diagnostic test types (CPU, GPU, NIC, Memory, ...) | ✅ Enum dispatch — closed set, known at compile time |\n| Bus protocols (SPI, I2C, UART, ...) | ✅ Enum dispatch or Config trait |\n| Plugin system (user loads .so at runtime) | ❌ Use `dyn Trait` |\n| 2-3 variants | ✅ Manual enum dispatch |\n| 10+ variants with many methods | ✅ `enum_dispatch` crate |\n| Performance-critical inner loop | ✅ Enum dispatch (eliminates vtable) |\n\n***\n\n## Capability Mixins — Associated Types as Zero-Cost Composition\n\nRuby developers compose behaviour with **mixins** — `include SomeModule` injects methods\ninto a class.  Rust traits with **associated types + default methods + blanket impls**\nproduce the same result, except:\n\n* Everything resolves at **compile time** — no method-missing surprises\n* Each associated type is a **knob** that changes what the default methods produce\n* The compiler **monomorphises** each combination — zero vtable overhead\n\n### The Problem: Cross-Cutting Bus Dependencies\n\nHardware diagnostic routines share common operations — read an IPMI sensor, toggle a\nGPIO rail, sample a temperature over SPI — but different diagnostics need different\ncombinations.  Inheritance hierarchies don't exist in Rust.  Passing every bus handle\nas a function argument creates unwieldy signatures.  We need a way to **mix in** bus\ncapabilities à la carte.\n\n### Step 1 — Define \"Ingredient\" Traits\n\nEach ingredient provides one hardware capability via an associated type:\n\n```rust\nuse std::io;\n\n// ── Bus abstractions (traits the hardware team provides) ──────────\npub trait SpiBus {\n    fn spi_transfer(&self, tx: &[u8], rx: &mut [u8]) -> io::Result<()>;\n}\n\npub trait I2cBus {\n    fn i2c_read(&self, addr: u8, reg: u8, buf: &mut [u8]) -> io::Result<()>;\n    fn i2c_write(&self, addr: u8, reg: u8, data: &[u8]) -> io::Result<()>;\n}\n\npub trait GpioPin {\n    fn set_high(&self) -> io::Result<()>;\n    fn set_low(&self) -> io::Result<()>;\n    fn read_level(&self) -> io::Result<bool>;\n}\n\npub trait IpmiBmc {\n    fn raw_command(&self, net_fn: u8, cmd: u8, data: &[u8]) -> io::Result<Vec<u8>>;\n    fn read_sensor(&self, sensor_id: u8) -> io::Result<f64>;\n}\n\n// ── Ingredient traits — one per bus, carries an associated type ───\npub trait HasSpi {\n    type Spi: SpiBus;\n    fn spi(&self) -> &Self::Spi;\n}\n\npub trait HasI2c {\n    type I2c: I2cBus;\n    fn i2c(&self) -> &Self::I2c;\n}\n\npub trait HasGpio {\n    type Gpio: GpioPin;\n    fn gpio(&self) -> &Self::Gpio;\n}\n\npub trait HasIpmi {\n    type Ipmi: IpmiBmc;\n    fn ipmi(&self) -> &Self::Ipmi;\n}\n```\n\nEach ingredient is tiny, generic, and testable in isolation.\n\n### Step 2 — Define \"Mixin\" Traits\n\nA mixin trait declares its required ingredients as supertraits, then provides all\nits methods via **defaults** — implementors get them for free:\n\n```rust\n/// Mixin: fan diagnostics — needs I2C (tachometer) + GPIO (PWM enable)\npub trait FanDiagMixin: HasI2c + HasGpio {\n    /// Read fan RPM from the tachometer IC over I2C.\n    fn read_fan_rpm(&self, fan_id: u8) -> io::Result<u32> {\n        let mut buf = [0u8; 2];\n        self.i2c().i2c_read(0x48 + fan_id, 0x00, &mut buf)?;\n        Ok(u16::from_be_bytes(buf) as u32 * 60) // tach counts → RPM\n    }\n\n    /// Enable or disable the fan PWM output via GPIO.\n    fn set_fan_pwm(&self, enable: bool) -> io::Result<()> {\n        if enable { self.gpio().set_high() }\n        else      { self.gpio().set_low() }\n    }\n\n    /// Full fan health check — read RPM + verify within threshold.\n    fn check_fan_health(&self, fan_id: u8, min_rpm: u32) -> io::Result<bool> {\n        let rpm = self.read_fan_rpm(fan_id)?;\n        Ok(rpm >= min_rpm)\n    }\n}\n\n/// Mixin: temperature monitoring — needs SPI (thermocouple ADC) + IPMI (BMC sensors)\npub trait TempMonitorMixin: HasSpi + HasIpmi {\n    /// Read a thermocouple via the SPI ADC (e.g. MAX31855).\n    fn read_thermocouple(&self) -> io::Result<f64> {\n        let mut rx = [0u8; 4];\n        self.spi().spi_transfer(&[0x00; 4], &mut rx)?;\n        let raw = i32::from_be_bytes(rx) >> 18; // 14-bit signed\n        Ok(raw as f64 * 0.25)\n    }\n\n    /// Read a BMC-managed temperature sensor via IPMI.\n    fn read_bmc_temp(&self, sensor_id: u8) -> io::Result<f64> {\n        self.ipmi().read_sensor(sensor_id)\n    }\n\n    /// Cross-validate: thermocouple vs BMC must agree within delta.\n    fn validate_temps(&self, sensor_id: u8, max_delta: f64) -> io::Result<bool> {\n        let tc = self.read_thermocouple()?;\n        let bmc = self.read_bmc_temp(sensor_id)?;\n        Ok((tc - bmc).abs() <= max_delta)\n    }\n}\n\n/// Mixin: power sequencing — needs GPIO (rail enable) + IPMI (event logging)\npub trait PowerSeqMixin: HasGpio + HasIpmi {\n    /// Assert the power-good GPIO and verify via IPMI sensor.\n    fn enable_power_rail(&self, sensor_id: u8) -> io::Result<bool> {\n        self.gpio().set_high()?;\n        std::thread::sleep(std::time::Duration::from_millis(50));\n        let voltage = self.ipmi().read_sensor(sensor_id)?;\n        Ok(voltage > 0.8) // above 80% nominal = good\n    }\n\n    /// De-assert power and log shutdown via IPMI OEM command.\n    fn disable_power_rail(&self) -> io::Result<()> {\n        self.gpio().set_low()?;\n        // Log OEM \"power rail disabled\" event to BMC\n        self.ipmi().raw_command(0x2E, 0x01, &[0x00, 0x01])?;\n        Ok(())\n    }\n}\n```\n\n### Step 3 — Blanket Impls Make It Truly \"Mixin\"\n\nThe magic line — provide the ingredients, get the methods:\n\n```rust\nimpl<T: HasI2c + HasGpio>  FanDiagMixin    for T {}\nimpl<T: HasSpi  + HasIpmi>  TempMonitorMixin for T {}\nimpl<T: HasGpio + HasIpmi>  PowerSeqMixin   for T {}\n```\n\nAny struct that implements the right ingredient traits **automatically** gains every\nmixin method — no boilerplate, no forwarding, no inheritance.\n\n### Step 4 — Wire Up Production\n\n```rust\n// ── Concrete bus implementations (Linux platform) ────────────────\nstruct LinuxSpi  { dev: String }\nstruct LinuxI2c  { dev: String }\nstruct SysfsGpio { pin: u32 }\nstruct IpmiTool  { timeout_secs: u32 }\n\nimpl SpiBus for LinuxSpi {\n    fn spi_transfer(&self, _tx: &[u8], _rx: &mut [u8]) -> io::Result<()> {\n        // spidev ioctl — omitted for brevity\n        Ok(())\n    }\n}\nimpl I2cBus for LinuxI2c {\n    fn i2c_read(&self, _addr: u8, _reg: u8, _buf: &mut [u8]) -> io::Result<()> {\n        // i2c-dev ioctl — omitted for brevity\n        Ok(())\n    }\n    fn i2c_write(&self, _addr: u8, _reg: u8, _data: &[u8]) -> io::Result<()> { Ok(()) }\n}\nimpl GpioPin for SysfsGpio {\n    fn set_high(&self) -> io::Result<()>  { /* /sys/class/gpio */ Ok(()) }\n    fn set_low(&self) -> io::Result<()>   { Ok(()) }\n    fn read_level(&self) -> io::Result<bool> { Ok(true) }\n}\nimpl IpmiBmc for IpmiTool {\n    fn raw_command(&self, _nf: u8, _cmd: u8, _data: &[u8]) -> io::Result<Vec<u8>> {\n        // shells out to ipmitool — omitted for brevity\n        Ok(vec![])\n    }\n    fn read_sensor(&self, _id: u8) -> io::Result<f64> { Ok(25.0) }\n}\n\n// ── Production platform — all four buses ─────────────────────────\nstruct DiagPlatform {\n    spi:  LinuxSpi,\n    i2c:  LinuxI2c,\n    gpio: SysfsGpio,\n    ipmi: IpmiTool,\n}\n\nimpl HasSpi  for DiagPlatform { type Spi  = LinuxSpi;  fn spi(&self)  -> &LinuxSpi  { &self.spi  } }\nimpl HasI2c  for DiagPlatform { type I2c  = LinuxI2c;  fn i2c(&self)  -> &LinuxI2c  { &self.i2c  } }\nimpl HasGpio for DiagPlatform { type Gpio = SysfsGpio; fn gpio(&self) -> &SysfsGpio { &self.gpio } }\nimpl HasIpmi for DiagPlatform { type Ipmi = IpmiTool;  fn ipmi(&self) -> &IpmiTool  { &self.ipmi } }\n\n// DiagPlatform now has ALL mixin methods:\nfn production_diagnostics(platform: &DiagPlatform) -> io::Result<()> {\n    let rpm = platform.read_fan_rpm(0)?;       // from FanDiagMixin\n    let tc  = platform.read_thermocouple()?;   // from TempMonitorMixin\n    let ok  = platform.enable_power_rail(42)?;  // from PowerSeqMixin\n    println!(\"Fan: {rpm} RPM, Temp: {tc}°C, Power: {ok}\");\n    Ok(())\n}\n```\n\n### Step 5 — Test With Mocks (No Hardware Required)\n\n```rust\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use std::cell::Cell;\n\n    struct MockSpi  { temp: Cell<f64> }\n    struct MockI2c  { rpm: Cell<u32> }\n    struct MockGpio { level: Cell<bool> }\n    struct MockIpmi { sensor_val: Cell<f64> }\n\n    impl SpiBus for MockSpi {\n        fn spi_transfer(&self, _tx: &[u8], rx: &mut [u8]) -> io::Result<()> {\n            // Encode mock temp as MAX31855 format\n            let raw = ((self.temp.get() / 0.25) as i32) << 18;\n            rx.copy_from_slice(&raw.to_be_bytes());\n            Ok(())\n        }\n    }\n    impl I2cBus for MockI2c {\n        fn i2c_read(&self, _addr: u8, _reg: u8, buf: &mut [u8]) -> io::Result<()> {\n            let tach = (self.rpm.get() / 60) as u16;\n            buf.copy_from_slice(&tach.to_be_bytes());\n            Ok(())\n        }\n        fn i2c_write(&self, _: u8, _: u8, _: &[u8]) -> io::Result<()> { Ok(()) }\n    }\n    impl GpioPin for MockGpio {\n        fn set_high(&self)  -> io::Result<()>   { self.level.set(true);  Ok(()) }\n        fn set_low(&self)   -> io::Result<()>   { self.level.set(false); Ok(()) }\n        fn read_level(&self) -> io::Result<bool> { Ok(self.level.get()) }\n    }\n    impl IpmiBmc for MockIpmi {\n        fn raw_command(&self, _: u8, _: u8, _: &[u8]) -> io::Result<Vec<u8>> { Ok(vec![]) }\n        fn read_sensor(&self, _: u8) -> io::Result<f64> { Ok(self.sensor_val.get()) }\n    }\n\n    // ── Partial platform: only fan-related buses ─────────────────\n    struct FanTestRig {\n        i2c:  MockI2c,\n        gpio: MockGpio,\n    }\n    impl HasI2c  for FanTestRig { type I2c  = MockI2c;  fn i2c(&self)  -> &MockI2c  { &self.i2c  } }\n    impl HasGpio for FanTestRig { type Gpio = MockGpio; fn gpio(&self) -> &MockGpio { &self.gpio } }\n    // FanTestRig gets FanDiagMixin but NOT TempMonitorMixin or PowerSeqMixin\n\n    #[test]\n    fn fan_health_check_passes_above_threshold() {\n        let rig = FanTestRig {\n            i2c:  MockI2c  { rpm: Cell::new(6000) },\n            gpio: MockGpio { level: Cell::new(false) },\n        };\n        assert!(rig.check_fan_health(0, 4000).unwrap());\n    }\n\n    #[test]\n    fn fan_health_check_fails_below_threshold() {\n        let rig = FanTestRig {\n            i2c:  MockI2c  { rpm: Cell::new(2000) },\n            gpio: MockGpio { level: Cell::new(false) },\n        };\n        assert!(!rig.check_fan_health(0, 4000).unwrap());\n    }\n}\n```\n\nNotice that `FanTestRig` only implements `HasI2c + HasGpio` — it gets `FanDiagMixin`\nautomatically, but the compiler **refuses** `rig.read_thermocouple()` because `HasSpi`\nis not satisfied.  This is mixin scoping enforced at compile time.\n\n### Conditional Methods — Beyond What Ruby Can Do\n\nAdd `where` bounds to individual default methods.  The method only **exists** when\nthe associated type satisfies the extra bound:\n\n```rust\n/// Marker trait for DMA-capable SPI controllers\npub trait DmaCapable: SpiBus {\n    fn dma_transfer(&self, tx: &[u8], rx: &mut [u8]) -> io::Result<()>;\n}\n\n/// Marker trait for interrupt-capable GPIO pins\npub trait InterruptCapable: GpioPin {\n    fn wait_for_edge(&self, timeout_ms: u32) -> io::Result<bool>;\n}\n\npub trait AdvancedDiagMixin: HasSpi + HasGpio {\n    // Always available\n    fn basic_probe(&self) -> io::Result<bool> {\n        let mut rx = [0u8; 1];\n        self.spi().spi_transfer(&[0xFF], &mut rx)?;\n        Ok(rx[0] != 0x00)\n    }\n\n    // Only exists when the SPI controller supports DMA\n    fn bulk_sensor_read(&self, buf: &mut [u8]) -> io::Result<()>\n    where\n        Self::Spi: DmaCapable,\n    {\n        self.spi().dma_transfer(&vec![0x00; buf.len()], buf)\n    }\n\n    // Only exists when the GPIO pin supports interrupts\n    fn wait_for_fault_signal(&self, timeout_ms: u32) -> io::Result<bool>\n    where\n        Self::Gpio: InterruptCapable,\n    {\n        self.gpio().wait_for_edge(timeout_ms)\n    }\n}\n\nimpl<T: HasSpi + HasGpio> AdvancedDiagMixin for T {}\n```\n\nIf your platform's SPI doesn't support DMA, calling `bulk_sensor_read()` is a\n**compile error**, not a runtime crash.  Ruby's `respond_to?` check is the closest\nequivalent — but it happens at deploy time, not compile time.\n\n### Composability: Stacking Mixins\n\nMultiple mixins can share the same ingredient — no diamond problem:\n\n```text\n┌─────────────┐    ┌───────────┐    ┌──────────────┐\n│ FanDiagMixin│    │TempMonitor│    │ PowerSeqMixin│\n│  (I2C+GPIO) │    │ (SPI+IPMI)│    │  (GPIO+IPMI) │\n└──────┬──────┘    └─────┬─────┘    └──────┬───────┘\n       │                 │                 │\n       │   ┌─────────────┴─────────────┐   │\n       └──►│      DiagPlatform         │◄──┘\n           │ HasSpi+HasI2c+HasGpio     │\n           │        +HasIpmi           │\n           └───────────────────────────┘\n```\n\n`DiagPlatform` implements `HasGpio` **once**, and both `FanDiagMixin` and\n`PowerSeqMixin` use the same `self.gpio()`.  In Ruby, this would be two modules\nboth calling `self.gpio_pin` — but if they expected different pin numbers, you'd\ndiscover the conflict at runtime.  In Rust, you can disambiguate at the type level.\n\n### Comparison: Ruby Mixins vs Rust Capability Mixins\n\n| Dimension | Ruby Mixins | Rust Capability Mixins |\n|-----------|-------------|------------------------|\n| Dispatch | Runtime (method table lookup) | Compile-time (monomorphised) |\n| Safe composition | MRO linearisation hides conflicts | Compiler rejects ambiguity |\n| Conditional methods | `respond_to?` at runtime | `where` bounds at compile time |\n| Overhead | Method dispatch + GC | Zero-cost (inlined) |\n| Testability | Stub/mock via metaprogramming | Generic over mock types |\n| Adding new buses | `include` at runtime | Add ingredient trait, recompile |\n| Runtime flexibility | `extend`, `prepend`, open classes | None (fully static) |\n\n### When to Use Capability Mixins\n\n| Scenario | Use Mixins? |\n|----------|:-----------:|\n| Multiple diagnostics share bus-reading logic | ✅ |\n| Test harness needs different bus subsets | ✅ (partial ingredient structs) |\n| Methods only valid for certain bus capabilities (DMA, IRQ) | ✅ (conditional `where` bounds) |\n| You need runtime module loading (plugins) | ❌ (use `dyn Trait` or enum dispatch) |\n| Single struct with one bus — no sharing needed | ❌ (keep it simple) |\n| Cross-crate ingredients with coherence issues | ⚠️ (use newtype wrappers) |\n\n> **Key Takeaways — Capability Mixins**\n>\n> 1. **Ingredient trait** = associated type + accessor method (e.g., `HasSpi`)\n> 2. **Mixin trait** = supertrait bounds on ingredients + default method bodies\n> 3. **Blanket impl** = `impl<T: HasX + HasY> Mixin for T {}` — auto-injects methods\n> 4. **Conditional methods** = `where Self::Spi: DmaCapable` on individual defaults\n> 5. **Partial platforms** = test structs that only impl the needed ingredients\n> 6. **No runtime cost** — the compiler generates specialised code for each platform type\n\n***\n\n## Typed Commands — GADT-Style Return Type Safety\n\nIn Haskell, **Generalised Algebraic Data Types (GADTs)** let each constructor of a\ndata type refine the type parameter — so `Expr Int` and `Expr Bool` are enforced by\nthe type checker.  Rust has no direct GADT syntax, but **traits with associated types**\nachieve the same guarantee: the command type **determines** the response type, and\nmixing them up is a compile error.\n\nThis pattern is particularly powerful for hardware diagnostics, where IPMI commands,\nregister reads, and sensor queries each return different physical quantities that\nshould never be confused.\n\n### The Problem: The Untyped `Vec<u8>` Swamp\n\nMost C/C++ IPMI stacks — and naïve Rust ports — use raw bytes everywhere:\n\n```rust\nuse std::io;\n\nstruct BmcConnectionUntyped { timeout_secs: u32 }\n\nimpl BmcConnectionUntyped {\n    fn raw_command(&self, net_fn: u8, cmd: u8, data: &[u8]) -> io::Result<Vec<u8>> {\n        // ... shells out to ipmitool ...\n        Ok(vec![0x00, 0x19, 0x00]) // stub\n    }\n}\n\nfn diagnose_thermal_untyped(bmc: &BmcConnectionUntyped) -> io::Result<()> {\n    // Read CPU temperature — sensor ID 0x20\n    let raw = bmc.raw_command(0x04, 0x2D, &[0x20])?;\n    let cpu_temp = raw[0] as f64;  // 🤞 hope byte 0 is the reading\n\n    // Read fan speed — sensor ID 0x30\n    let raw = bmc.raw_command(0x04, 0x2D, &[0x30])?;\n    let fan_rpm = raw[0] as u32;  // 🐛 BUG: fan speed is 2 bytes LE\n\n    // Read inlet voltage — sensor ID 0x40\n    let raw = bmc.raw_command(0x04, 0x2D, &[0x40])?;\n    let voltage = raw[0] as f64;  // 🐛 BUG: need to divide by 1000\n\n    // 🐛 Comparing °C to RPM — compiles, but nonsensical\n    if cpu_temp > fan_rpm as f64 {\n        println!(\"uh oh\");\n    }\n\n    // 🐛 Passing Volts as temperature — compiles fine\n    log_temp_untyped(voltage);\n    log_volts_untyped(cpu_temp);\n\n    Ok(())\n}\n\nfn log_temp_untyped(t: f64)  { println!(\"Temp: {t}°C\"); }\nfn log_volts_untyped(v: f64) { println!(\"Voltage: {v}V\"); }\n```\n\n**Every reading is `f64`** — the compiler has no idea that one is a temperature, another\nis RPM, another is voltage.  Four distinct bugs compile without warning:\n\n| # | Bug | Consequence | Discovered |\n|---|-----|-------------|------------|\n| 1 | Fan RPM parsed as 1 byte instead of 2 | Reads 25 RPM instead of 6400 | Production, 3 AM fan-failure flood |\n| 2 | Voltage not divided by 1000 | 12000V instead of 12.0V | Threshold check flags every PSU |\n| 3 | Comparing °C to RPM | Meaningless boolean | Possibly never |\n| 4 | Voltage passed to `log_temp_untyped()` | Silent data corruption in logs | 6 months later, reading history |\n\n### The Solution: Typed Commands via Associated Types\n\n#### Step 1 — Domain newtypes\n\n```rust\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\nstruct Celsius(f64);\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\nstruct Rpm(u32);\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\nstruct Volts(f64);\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\nstruct Watts(f64);\n```\n\n#### Step 2 — The command trait (the GADT equivalent)\n\nThe associated type `Response` is the key — it binds each command to its return type:\n\n```rust\ntrait IpmiCmd {\n    /// The GADT \"index\" — determines what execute() returns.\n    type Response;\n\n    fn net_fn(&self) -> u8;\n    fn cmd_byte(&self) -> u8;\n    fn payload(&self) -> Vec<u8>;\n\n    /// Parsing is encapsulated HERE — each command knows its own byte layout.\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Self::Response>;\n}\n```\n\n#### Step 3 — One struct per command, parsing written once\n\n```rust\nstruct ReadTemp { sensor_id: u8 }\nimpl IpmiCmd for ReadTemp {\n    type Response = Celsius;  // ← \"this command returns a temperature\"\n    fn net_fn(&self) -> u8 { 0x04 }\n    fn cmd_byte(&self) -> u8 { 0x2D }\n    fn payload(&self) -> Vec<u8> { vec![self.sensor_id] }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Celsius> {\n        // Signed byte per IPMI SDR — written once, tested once\n        Ok(Celsius(raw[0] as i8 as f64))\n    }\n}\n\nstruct ReadFanSpeed { fan_id: u8 }\nimpl IpmiCmd for ReadFanSpeed {\n    type Response = Rpm;     // ← \"this command returns RPM\"\n    fn net_fn(&self) -> u8 { 0x04 }\n    fn cmd_byte(&self) -> u8 { 0x2D }\n    fn payload(&self) -> Vec<u8> { vec![self.fan_id] }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Rpm> {\n        // 2-byte LE — the correct layout, encoded once\n        Ok(Rpm(u16::from_le_bytes([raw[0], raw[1]]) as u32))\n    }\n}\n\nstruct ReadVoltage { rail: u8 }\nimpl IpmiCmd for ReadVoltage {\n    type Response = Volts;   // ← \"this command returns voltage\"\n    fn net_fn(&self) -> u8 { 0x04 }\n    fn cmd_byte(&self) -> u8 { 0x2D }\n    fn payload(&self) -> Vec<u8> { vec![self.rail] }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Volts> {\n        // Millivolts → Volts, always correct\n        Ok(Volts(u16::from_le_bytes([raw[0], raw[1]]) as f64 / 1000.0))\n    }\n}\n\nstruct ReadFru { fru_id: u8 }\nimpl IpmiCmd for ReadFru {\n    type Response = String;\n    fn net_fn(&self) -> u8 { 0x0A }\n    fn cmd_byte(&self) -> u8 { 0x11 }\n    fn payload(&self) -> Vec<u8> { vec![self.fru_id, 0x00, 0x00, 0xFF] }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<String> {\n        Ok(String::from_utf8_lossy(raw).to_string())\n    }\n}\n```\n\n#### Step 4 — The executor (zero `dyn`, monomorphised)\n\n```rust\nstruct BmcConnection { timeout_secs: u32 }\n\nimpl BmcConnection {\n    /// Generic over any command — compiler generates one version per command type.\n    fn execute<C: IpmiCmd>(&self, cmd: &C) -> io::Result<C::Response> {\n        let raw = self.raw_send(cmd.net_fn(), cmd.cmd_byte(), &cmd.payload())?;\n        cmd.parse_response(&raw)\n    }\n\n    fn raw_send(&self, _nf: u8, _cmd: u8, _data: &[u8]) -> io::Result<Vec<u8>> {\n        Ok(vec![0x19, 0x00]) // stub — real impl calls ipmitool\n    }\n}\n```\n\n#### Step 5 — Caller code: all four bugs become compile errors\n\n```rust\nfn diagnose_thermal(bmc: &BmcConnection) -> io::Result<()> {\n    let cpu_temp: Celsius = bmc.execute(&ReadTemp { sensor_id: 0x20 })?;\n    let fan_rpm:  Rpm     = bmc.execute(&ReadFanSpeed { fan_id: 0x30 })?;\n    let voltage:  Volts   = bmc.execute(&ReadVoltage { rail: 0x40 })?;\n\n    // Bug #1 — IMPOSSIBLE: parsing lives in ReadFanSpeed::parse_response\n    // Bug #2 — IMPOSSIBLE: scaling lives in ReadVoltage::parse_response\n\n    // Bug #3 — COMPILE ERROR:\n    // if cpu_temp > fan_rpm { }\n    //    ^^^^^^^^   ^^^^^^^\n    //    Celsius    Rpm      → \"mismatched types\" ❌\n\n    // Bug #4 — COMPILE ERROR:\n    // log_temperature(voltage);\n    //                 ^^^^^^^  Volts, expected Celsius ❌\n\n    // Only correct comparisons compile:\n    if cpu_temp > Celsius(85.0) {\n        println!(\"CPU overheating: {:?}\", cpu_temp);\n    }\n    if fan_rpm < Rpm(4000) {\n        println!(\"Fan too slow: {:?}\", fan_rpm);\n    }\n\n    Ok(())\n}\n\nfn log_temperature(t: Celsius) { println!(\"Temp: {:?}\", t); }\nfn log_voltage(v: Volts)       { println!(\"Voltage: {:?}\", v); }\n```\n\n### Macro DSL for Diagnostic Scripts\n\nFor large diagnostic routines that run many commands in sequence, a macro gives\nconcise declarative syntax while preserving full type safety:\n\n```rust\n/// Execute a series of typed IPMI commands, returning a tuple of results.\n/// Each element of the tuple has the command's own Response type.\nmacro_rules! diag_script {\n    ($bmc:expr; $($cmd:expr),+ $(,)?) => {{\n        ( $( $bmc.execute(&$cmd)?, )+ )\n    }};\n}\n\nfn full_pre_flight(bmc: &BmcConnection) -> io::Result<()> {\n    // Expands to: (Celsius, Rpm, Volts, String) — every type tracked\n    let (temp, rpm, volts, board_pn) = diag_script!(bmc;\n        ReadTemp     { sensor_id: 0x20 },\n        ReadFanSpeed { fan_id:    0x30 },\n        ReadVoltage  { rail:      0x40 },\n        ReadFru      { fru_id:    0x00 },\n    );\n\n    println!(\"Board: {:?}\", board_pn);\n    println!(\"CPU: {:?}, Fan: {:?}, 12V: {:?}\", temp, rpm, volts);\n\n    // Type-safe threshold checks:\n    assert!(temp  < Celsius(95.0), \"CPU too hot\");\n    assert!(rpm   > Rpm(3000),     \"Fan too slow\");\n    assert!(volts > Volts(11.4),   \"12V rail sagging\");\n\n    Ok(())\n}\n```\n\nThe macro is just syntactic sugar — the tuple type `(Celsius, Rpm, Volts, String)` is\nfully inferred by the compiler.  Swap two commands and the destructuring breaks at\ncompile time, not at runtime.\n\n### Enum Dispatch for Heterogeneous Command Lists\n\nWhen you need a `Vec` of mixed commands (e.g., a configurable script loaded from JSON),\nuse enum dispatch to stay `dyn`-free:\n\n```rust\nenum AnyReading {\n    Temp(Celsius),\n    Rpm(Rpm),\n    Volt(Volts),\n    Text(String),\n}\n\nenum AnyCmd {\n    Temp(ReadTemp),\n    Fan(ReadFanSpeed),\n    Voltage(ReadVoltage),\n    Fru(ReadFru),\n}\n\nimpl AnyCmd {\n    fn execute(&self, bmc: &BmcConnection) -> io::Result<AnyReading> {\n        match self {\n            AnyCmd::Temp(c)    => Ok(AnyReading::Temp(bmc.execute(c)?)),\n            AnyCmd::Fan(c)     => Ok(AnyReading::Rpm(bmc.execute(c)?)),\n            AnyCmd::Voltage(c) => Ok(AnyReading::Volt(bmc.execute(c)?)),\n            AnyCmd::Fru(c)     => Ok(AnyReading::Text(bmc.execute(c)?)),\n        }\n    }\n}\n\n/// Dynamic diagnostic script — commands loaded at runtime\nfn run_script(bmc: &BmcConnection, script: &[AnyCmd]) -> io::Result<Vec<AnyReading>> {\n    script.iter().map(|cmd| cmd.execute(bmc)).collect()\n}\n```\n\nYou lose per-element type tracking (everything is `AnyReading`), but you gain\nruntime flexibility — and the parsing is still encapsulated in each `IpmiCmd` impl.\n\n### Testing Typed Commands\n\n```rust\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    struct StubBmc {\n        responses: std::collections::HashMap<u8, Vec<u8>>,\n    }\n\n    impl StubBmc {\n        fn execute<C: IpmiCmd>(&self, cmd: &C) -> io::Result<C::Response> {\n            let key = cmd.payload()[0]; // sensor ID as key\n            let raw = self.responses.get(&key)\n                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, \"no stub\"))?;\n            cmd.parse_response(raw)\n        }\n    }\n\n    #[test]\n    fn read_temp_parses_signed_byte() {\n        let bmc = StubBmc {\n            responses: [( 0x20, vec![0xE7] )].into() // -25 as i8 = 0xE7\n        };\n        let temp = bmc.execute(&ReadTemp { sensor_id: 0x20 }).unwrap();\n        assert_eq!(temp, Celsius(-25.0));\n    }\n\n    #[test]\n    fn read_fan_parses_two_byte_le() {\n        let bmc = StubBmc {\n            responses: [( 0x30, vec![0x00, 0x19] )].into() // 0x1900 = 6400\n        };\n        let rpm = bmc.execute(&ReadFanSpeed { fan_id: 0x30 }).unwrap();\n        assert_eq!(rpm, Rpm(6400));\n    }\n\n    #[test]\n    fn read_voltage_scales_millivolts() {\n        let bmc = StubBmc {\n            responses: [( 0x40, vec![0xE8, 0x2E] )].into() // 0x2EE8 = 12008 mV\n        };\n        let v = bmc.execute(&ReadVoltage { rail: 0x40 }).unwrap();\n        assert!((v.0 - 12.008).abs() < 0.001);\n    }\n}\n```\n\nEach command's parsing is tested independently.  If `ReadFanSpeed` changes from 2-byte\nLE to 4-byte BE in a new IPMI spec revision, you update **one** `parse_response` and\nthe test catches regressions.\n\n### How This Maps to Haskell GADTs\n\n```text\nHaskell GADT                         Rust Equivalent\n────────────────                     ───────────────────────\ndata Cmd a where                     trait IpmiCmd {\n  ReadTemp :: SensorId -> Cmd Temp       type Response;\n  ReadFan  :: FanId    -> Cmd Rpm        ...\n                                     }\n\neval :: Cmd a -> IO a                fn execute<C: IpmiCmd>(&self, cmd: &C)\n                                         -> io::Result<C::Response>\n\nType refinement in case branches     Monomorphisation: compiler generates\n                                     execute::<ReadTemp>() → returns Celsius\n                                     execute::<ReadFanSpeed>() → returns Rpm\n```\n\nBoth guarantee: **the command determines the return type**.  Rust achieves it through\ngeneric monomorphisation instead of type-level case analysis — same safety, zero\nruntime cost.\n\n### Before vs After Summary\n\n| Dimension | Untyped (`Vec<u8>`) | Typed Commands |\n|-----------|:---:|:---:|\n| Lines per sensor | ~3 (duplicated at every call site) | ~15 (written and tested once) |\n| Parsing errors possible | At every call site | In one `parse_response` impl |\n| Unit confusion bugs | Unlimited | Zero (compile error) |\n| Adding a new sensor | Touch N files, copy-paste parsing | Add 1 struct + 1 impl |\n| Runtime cost | — | Identical (monomorphised) |\n| IDE autocomplete | `f64` everywhere | `Celsius`, `Rpm`, `Volts` — self-documenting |\n| Code review burden | Must verify every raw byte parse | Verify one `parse_response` per sensor |\n| Macro DSL | N/A | `diag_script!(bmc; ReadTemp{..}, ReadFan{..})` → `(Celsius, Rpm)` |\n| Dynamic scripts | Manual dispatch | `AnyCmd` enum — still `dyn`-free |\n\n### When to Use Typed Commands\n\n| Scenario | Recommendation |\n|----------|:--------------:|\n| IPMI sensor reads with distinct physical units | ✅ Typed commands |\n| Register map with different-width fields | ✅ Typed commands |\n| Network protocol messages (request → response) | ✅ Typed commands |\n| Single command type with one return format | ❌ Overkill — just return the type directly |\n| Prototyping / exploring an unknown device | ❌ Raw bytes first, type later |\n| Plugin system where commands aren't known at compile time | ⚠️ Use `AnyCmd` enum dispatch |\n\n> **Key Takeaways — Traits**\n> - Associated types = one impl per type; generic parameters = many impls per type\n> - GATs unlock lending iterators and async-in-traits patterns\n> - Use enum dispatch for closed sets (fast); `dyn Trait` for open sets (flexible)\n> - `Any` + `TypeId` is the escape hatch when compile-time types are unknown\n\n> **See also:** [Ch 1 — Generics](ch01-generics-the-full-picture.md) for monomorphization and when generics cause code bloat. [Ch 3 — Newtype & Type-State](ch03-the-newtype-and-type-state-patterns.md) for using traits with the config trait pattern.\n\n---\n\n### Exercise: Repository with Associated Types ★★★ (~40 min)\n\nDesign a `Repository` trait with associated `Error`, `Id`, and `Item` types. Implement it for an in-memory store and demonstrate compile-time type safety.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::collections::HashMap;\n\ntrait Repository {\n    type Item;\n    type Id;\n    type Error;\n\n    fn get(&self, id: &Self::Id) -> Result<Option<&Self::Item>, Self::Error>;\n    fn insert(&mut self, item: Self::Item) -> Result<Self::Id, Self::Error>;\n    fn delete(&mut self, id: &Self::Id) -> Result<bool, Self::Error>;\n}\n\n#[derive(Debug, Clone)]\nstruct User {\n    name: String,\n    email: String,\n}\n\nstruct InMemoryUserRepo {\n    data: HashMap<u64, User>,\n    next_id: u64,\n}\n\nimpl InMemoryUserRepo {\n    fn new() -> Self {\n        InMemoryUserRepo { data: HashMap::new(), next_id: 1 }\n    }\n}\n\nimpl Repository for InMemoryUserRepo {\n    type Item = User;\n    type Id = u64;\n    type Error = std::convert::Infallible;\n\n    fn get(&self, id: &u64) -> Result<Option<&User>, Self::Error> {\n        Ok(self.data.get(id))\n    }\n\n    fn insert(&mut self, item: User) -> Result<u64, Self::Error> {\n        let id = self.next_id;\n        self.next_id += 1;\n        self.data.insert(id, item);\n        Ok(id)\n    }\n\n    fn delete(&mut self, id: &u64) -> Result<bool, Self::Error> {\n        Ok(self.data.remove(id).is_some())\n    }\n}\n\nfn create_and_fetch<R: Repository>(repo: &mut R, item: R::Item) -> Result<(), R::Error>\nwhere\n    R::Item: std::fmt::Debug,\n    R::Id: std::fmt::Debug,\n{\n    let id = repo.insert(item)?;\n    println!(\"Inserted with id: {id:?}\");\n    let retrieved = repo.get(&id)?;\n    println!(\"Retrieved: {retrieved:?}\");\n    Ok(())\n}\n\nfn main() {\n    let mut repo = InMemoryUserRepo::new();\n    create_and_fetch(&mut repo, User {\n        name: \"Alice\".into(),\n        email: \"alice@example.com\".into(),\n    }).unwrap();\n}\n```\n\n</details>\n\n***\n",
+  "contentPlain": "2. Traits In Depth 🟡 What you'll learn: - Associated types vs generic parameters — and when to use each - GATs, blanket impls, marker traits, and trait object safety rules - How vtables and fat pointers work under the hood - Extension traits, enum dispatch, and typed command patterns Associated Types vs Generic Parameters Both let a trait work with different types, but they serve different purposes: When to use which: | Use | When | |-----|------| | Associated type | There's exactly ONE natural output/result per implementing type. Iterator::Item, Deref::Target, Add::Output | | Generic parameter | A type can meaningfully implement the trait for MANY different types. From , AsRef , PartialEq | Intuition: If it makes sense to ask \"what is the Item of this iterator?\", use associated type. If it makes sense to ask \"can this convert to f64? to String? to bool?\", use a generic parameter. Generic Associated Types (GATs) Since Rust 1.65, associated types can have generic parameters of their own. This enables lending iterators — iterators that return references tied to the iterator rather than to the underlying collection: When you need GATs: Lending iterators, streaming parsers, or any trait where the associated type's lifetime depends on the &self borrow. For most code, plain associated types are sufficient. Supertraits and Trait Hierarchies Traits can require other traits as prerequisites, forming hierarchies: Arrows point from subtrait to supertrait: implementing Error requires Display + Debug. A trait can require that implementors also implement other traits: Blanket Implementations Implement a trait for ALL types that satisfy some bound: Caution: Blanket impls are powerful but irreversible — you can't add a more specific impl for a type that's already covered by a blanket impl (orphan rules + coherence). Design them carefully. Marker Traits Traits with no methods — they mark a type as having some property: This connects directly to the type-state pattern in Chapter 3. Trait Object Safety Rules Not every trait can be used as dyn Trait. A trait is object-safe only if: 1. No Self: Sized bound on the trait itself 2. No generic type parameters on methods 3. No use of Self in return position (except via indirection like Box ) 4. No associated functions (methods must have &self, &mut self, or self) Workarounds: Rule of thumb: If you plan to use dyn Trait, keep methods simple — no generics, no Self in return types, no Sized bounds. When in doubt, try let : Box ; and let the compiler tell you. Trait Objects Under the Hood — vtables and Fat Pointers A &dyn Trait (or Box ) is a fat pointer — two machine words: How a vtable call works (e.g., shape.draw()): 1. Load vtableptr from the fat pointer (second word) 2. Index into the vtable to find the draw function pointer 3. Call it, passing dataptr as the self argument This is similar to C++ virtual dispatch in cost (one pointer indirection per call), but Rust stores the vtable pointer in the fat pointer rather than inside the object — so a plain Circle on the stack carries no vtable pointer at all. Performance cost model: | Aspect | Static dispatch (impl Trait / generics) | Dynamic dispatch (dyn Trait) | |--------|------------------------------------------|-------------------------------| | Call overhead | Zero — inlined by LLVM | One pointer indirection per call | | Inlining | ✅ Compiler can inline | ❌ Opaque function pointer | | Binary size | Larger (one copy per type) | Smaller (one shared function) | | Pointer size | Thin (1 word) | Fat (2 words) | | Heterogeneous collections | ❌ | ✅ Vec > | When vtable cost matters: In tight loops calling a trait method millions of times, the indirection and inability to inline can be significant (2-10× slower). For cold paths, configuration, or plugin architectures, the flexibility of dyn Trait is worth the small cost. Higher-Ranked Trait Bounds (HRTBs) Sometimes you need a function that works with references of any lifetime, not a specific one. This is where for syntax appears: When you encounter HRTBs: - Fn(&T) -> &U traits — the compiler infers for automatically in most cases - Custom trait implementations that must work across different borrows - Deserialization with serde: for Deserialize Practical advice: You'll rarely write for yourself. It mostly appears in trait bounds on closure parameters, where the compiler handles it implicitly. But recognizing it in error messages (\"expected a for Fn(&'a ...) bound\") helps you understand what the compiler is asking for. impl Trait — Argument Position vs Return Position impl Trait appears in two positions with different semantics: Key difference: | | APIT (fn foo(x: impl T)) | RPIT (fn foo() -> impl T) | |---|---|---| | Who picks the type? | Caller | Callee (function body) | | Monomorphized? | Yes — one copy per type | Yes — one concrete type | | Turbofish? | No (foo:: () not allowed) | N/A | | Equivalent to | fn foo (x: X) | Existential type | RPIT in Trait Definitions (RPITIT) Since Rust 1.75, you can use -> impl Trait directly in trait definitions: Before Rust 1.75, you had to use Box or an associated type to achieve this in traits. RPITIT removes the allocation. impl Trait vs dyn Trait — Decision Guide | Feature | impl Trait | dyn Trait | |---------|-------------|------------| | Dispatch | Static (monomorphized) | Dynamic (vtable) | | Performance | Best — inlinable | One indirection per call | | Heterogeneous collections | ❌ | ✅ | | Binary size per type | One copy each | Shared code | | Trait must be object-safe? | No | Yes | | Works in trait definitions | ✅ (Rust 1.75+) | Always | Type Erasure with Any and TypeId Sometimes you need to store values of unknown types and downcast them later — a pattern familiar from void in C or object in C#. Rust provides this through std::any::Any: When to use Any: Plugin/extension systems, type-indexed maps (typemap), error downcasting (anyhow::Error::downcastref). Prefer generics or trait objects when the set of types is known at compile time — Any is a last resort that trades compile-time safety for flexibility. Extension Traits — Adding Methods to Types You Don't Own Rust's orphan rule prevents you from implementing a foreign trait on a foreign type. Extension traits are the standard workaround: define a new trait in your crate whose methods have a blanket implementation for any type that meets a bound. The caller imports the trait and the new methods appear on existing types. This pattern is pervasive in the Rust ecosystem: itertools::Itertools, futures::StreamExt, tokio::io::AsyncReadExt, tower::ServiceExt. The Problem The Solution: An Extension Trait Real-World Example: Diagnostic Result Extensions Naming Convention The Rust ecosystem uses a consistent Ext suffix: | Crate | Extension Trait | Extends | |-------|----------------|---------| | itertools | Itertools | Iterator | | futures | StreamExt, FutureExt | Stream, Future | | tokio | AsyncReadExt, AsyncWriteExt | AsyncRead, AsyncWrite | | tower | ServiceExt | Service | | bytes | BufMut (partial) | &mut [u8] | | Your crate | DiagResultsExt | Vec | When to Use | Situation | Use Extension Trait? | |-----------|:---:| | Adding convenience methods to a foreign type | ✅ | | Grouping domain-specific logic on generic collections | ✅ | | The method needs access to private fields | ❌ (use a wrapper/newtype) | | The method logically belongs on a new type you control | ❌ (just add it to your type) | | You want the method available without any import | ❌ (inherent methods only) | Enum Dispatch — Static Polymorphism Without dyn When you have a closed set of types implementing a trait, you can replace dyn Trait with an enum whose variants hold the concrete types. This eliminates the vtable indirection and heap allocation while preserving the same caller-facing interface. The Problem with dyn Trait The Enum Dispatch Solution Implement the Trait on the Enum For interoperability, you can implement the original trait on the enum itself: Reducing Boilerplate with a Macro The match-arm delegation is repetitive. A macro eliminates it: For larger projects, the enumdispatch crate automates this entirely: dyn Trait vs Enum Dispatch — Decision Guide | Property | dyn Trait | Enum Dispatch | |----------|:-----------:|:-------------:| | Dispatch cost | Vtable indirection (2ns) | Branch prediction (0.3ns) | | Heap allocation | Usually (Box) | None (inline) | | Cache-friendly | No (pointer chasing) | Yes (contiguous) | | Open to new types | ✅ (anyone can impl) | ❌ (closed set) | | Code size | Shared | One copy per variant | | Trait must be object-safe | Yes | No | | Adding a variant | No code changes | Update enum + match arms | When to Use Enum Dispatch | Scenario | Recommendation | |----------|---------------| | Diagnostic test types (CPU, GPU, NIC, Memory, ...) | ✅ Enum dispatch — closed set, known at compile time | | Bus protocols (SPI, I2C, UART, ...) | ✅ Enum dispatch or Config trait | | Plugin system (user loads .so at runtime) | ❌ Use dyn Trait | | 2-3 variants | ✅ Manual enum dispatch | | 10+ variants with many methods | ✅ enumdispatch crate | | Performance-critical inner loop | ✅ Enum dispatch (eliminates vtable) | Capability Mixins — Associated Types as Zero-Cost Composition Ruby developers compose behaviour with mixins — include SomeModule injects methods into a class. Rust traits with associated types + default methods + blanket impls produce the same result, except: Everything resolves at compile time — no method-missing surprises Each associated type is a knob that changes what the default methods produce The compiler monomorphises each combination — zero vtable overhead The Problem: Cross-Cutting Bus Dependencies Hardware diagnostic routines share common operations — read an IPMI sensor, toggle a GPIO rail, sample a temperature over SPI — but different diagnostics need different combinations. Inheritance hierarchies don't exist in Rust. Passing every bus handle as a function argument creates unwieldy signatures. We need a way to mix in bus capabilities à la carte. Step 1 — Define \"Ingredient\" Traits Each ingredient provides one hardware capability via an associated type: Each ingredient is tiny, generic, and testable in isolation. Step 2 — Define \"Mixin\" Traits A mixin trait declares its required ingredients as supertraits, then provides all its methods via defaults — implementors get them for free: Step 3 — Blanket Impls Make It Truly \"Mixin\" The magic line — provide the ingredients, get the methods: Any struct that implements the right ingredient traits automatically gains every mixin method — no boilerplate, no forwarding, no inheritance. Step 4 — Wire Up Production Step 5 — Test With Mocks (No Hardware Required) Notice that FanTestRig only implements HasI2c + HasGpio — it gets FanDiagMixin automatically, but the compiler refuses rig.readthermocouple() because HasSpi is not satisfied. This is mixin scoping enforced at compile time. Conditional Methods — Beyond What Ruby Can Do Add where bounds to individual default methods. The method only exists when the associated type satisfies the extra bound: If your platform's SPI doesn't support DMA, calling bulksensorread() is a compile error, not a runtime crash. Ruby's respondto? check is the closest equivalent — but it happens at deploy time, not compile time. Composability: Stacking Mixins Multiple mixins can share the same ingredient — no diamond problem: DiagPlatform implements HasGpio once, and both FanDiagMixin and PowerSeqMixin use the same self.gpio(). In Ruby, this would be two modules both calling self.gpiopin — but if they expected different pin numbers, you'd discover the conflict at runtime. In Rust, you can disambiguate at the type level. Comparison: Ruby Mixins vs Rust Capability Mixins | Dimension | Ruby Mixins | Rust Capability Mixins | |-----------|-------------|------------------------| | Dispatch | Runtime (method table lookup) | Compile-time (monomorphised) | | Safe composition | MRO linearisation hides conflicts | Compiler rejects ambiguity | | Conditional methods | respondto? at runtime | where bounds at compile time | | Overhead | Method dispatch + GC | Zero-cost (inlined) | | Testability | Stub/mock via metaprogramming | Generic over mock types | | Adding new buses | include at runtime | Add ingredient trait, recompile | | Runtime flexibility | extend, prepend, open classes | None (fully static) | When to Use Capability Mixins | Scenario | Use Mixins? | |----------|:-----------:| | Multiple diagnostics share bus-reading logic | ✅ | | Test harness needs different bus subsets | ✅ (partial ingredient structs) | | Methods only valid for certain bus capabilities (DMA, IRQ) | ✅ (conditional where bounds) | | You need runtime module loading (plugins) | ❌ (use dyn Trait or enum dispatch) | | Single struct with one bus — no sharing needed | ❌ (keep it simple) | | Cross-crate ingredients with coherence issues | ⚠️ (use newtype wrappers) | Key Takeaways — Capability Mixins 1. Ingredient trait = associated type + accessor method (e.g., HasSpi) 2. Mixin trait = supertrait bounds on ingredients + default method bodies 3. Blanket impl = impl Mixin for T {} — auto-injects methods 4. Conditional methods = where Self::Spi: DmaCapable on individual defaults 5. Partial platforms = test structs that only impl the needed ingredients 6. No runtime cost — the compiler generates specialised code for each platform type Typed Commands — GADT-Style Return Type Safety In Haskell, Generalised Algebraic Data Types (GADTs) let each constructor of a data type refine the type parameter — so Expr Int and Expr Bool are enforced by the type checker. Rust has no direct GADT syntax, but traits with associated types achieve the same guarantee: the command type determines the response type, and mixing them up is a compile error. This pattern is particularly powerful for hardware diagnostics, where IPMI commands, register reads, and sensor queries each return different physical quantities that should never be confused. The Problem: The Untyped Vec Swamp Most C/C++ IPMI stacks — and naïve Rust ports — use raw bytes everywhere: Every reading is f64 — the compiler has no idea that one is a temperature, another is RPM, another is voltage. Four distinct bugs compile without warning: | # | Bug | Consequence | Discovered | |---|-----|-------------|------------| | 1 | Fan RPM parsed as 1 byte instead of 2 | Reads 25 RPM instead of 6400 | Production, 3 AM fan-failure flood | | 2 | Voltage not divided by 1000 | 12000V instead of 12.0V | Threshold check flags every PSU | | 3 | Comparing °C to RPM | Meaningless boolean | Possibly never | | 4 | Voltage passed to logtempuntyped() | Silent data corruption in logs | 6 months later, reading history | The Solution: Typed Commands via Associated Types Step 1 — Domain newtypes Step 2 — The command trait (the GADT equivalent) The associated type Response is the key — it binds each command to its return type: Step 3 — One struct per command, parsing written once Step 4 — The executor (zero dyn, monomorphised) Step 5 — Caller code: all four bugs become compile errors Macro DSL for Diagnostic Scripts For large diagnostic routines that run many commands in sequence, a macro gives concise declarative syntax while preserving full type safety: The macro is just syntactic sugar — the tuple type (Celsius, Rpm, Volts, String) is fully inferred by the compiler. Swap two commands and the destructuring breaks at compile time, not at runtime. Enum Dispatch for Heterogeneous Command Lists When you need a Vec of mixed commands (e.g., a configurable script loaded from JSON), use enum dispatch to stay dyn-free: You lose per-element type tracking (everything is AnyReading), but you gain runtime flexibility — and the parsing is still encapsulated in each IpmiCmd impl. Testing Typed Commands Each command's parsing is tested independently. If ReadFanSpeed changes from 2-byte LE to 4-byte BE in a new IPMI spec revision, you update one parseresponse and the test catches regressions. How This Maps to Haskell GADTs Both guarantee: the command determines the return type. Rust achieves it through generic monomorphisation instead of type-level case analysis — same safety, zero runtime cost. Before vs After Summary | Dimension | Untyped (Vec ) | Typed Commands | |-----------|:---:|:---:| | Lines per sensor | 3 (duplicated at every call site) | 15 (written and tested once) | | Parsing errors possible | At every call site | In one parseresponse impl | | Unit confusion bugs | Unlimited | Zero (compile error) | | Adding a new sensor | Touch N files, copy-paste parsing | Add 1 struct + 1 impl | | Runtime cost | — | Identical (monomorphised) | | IDE autocomplete | f64 everywhere | Celsius, Rpm, Volts — self-documenting | | Code review burden | Must verify every raw byte parse | Verify one parseresponse per sensor | | Macro DSL | N/A | diagscript!(bmc; ReadTemp{..}, ReadFan{..}) → (Celsius, Rpm) | | Dynamic scripts | Manual dispatch | AnyCmd enum — still dyn-free | When to Use Typed Commands | Scenario | Recommendation | |----------|:--------------:| | IPMI sensor reads with distinct physical units | ✅ Typed commands | | Register map with different-width fields | ✅ Typed commands | | Network protocol messages (request → response) | ✅ Typed commands | | Single command type with one return format | ❌ Overkill — just return the type directly | | Prototyping / exploring an unknown device | ❌ Raw bytes first, type later | | Plugin system where commands aren't known at compile time | ⚠️ Use AnyCmd enum dispatch | Key Takeaways — Traits - Associated types = one impl per type; generic parameters = many impls per type - GATs unlock lending iterators and async-in-traits patterns - Use enum dispatch for closed sets (fast); dyn Trait for open sets (flexible) - Any + TypeId is the escape hatch when compile-time types are unknown See also: Ch 1 — Generics for monomorphization and when generics cause code bloat. Ch 3 — Newtype & Type-State for using traits with the config trait pattern. --- Exercise: Repository with Associated Types ★★★ (40 min) Design a Repository trait with associated Error, Id, and Item types. Implement it for an in-memory store and demonstrate compile-time type safety. 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "Both let a trait work with different types, but they serve different purposes:",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "2-traits-in-depth-",
+      "text": "2. Traits In Depth 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "associated-types-vs-generic-parameters",
+      "text": "Associated Types vs Generic Parameters"
+    },
+    {
+      "depth": 3,
+      "slug": "generic-associated-types-gats",
+      "text": "Generic Associated Types (GATs)"
+    },
+    {
+      "depth": 3,
+      "slug": "supertraits-and-trait-hierarchies",
+      "text": "Supertraits and Trait Hierarchies"
+    },
+    {
+      "depth": 3,
+      "slug": "blanket-implementations",
+      "text": "Blanket Implementations"
+    },
+    {
+      "depth": 3,
+      "slug": "marker-traits",
+      "text": "Marker Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-object-safety-rules",
+      "text": "Trait Object Safety Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-objects-under-the-hood--vtables-and-fat-pointers",
+      "text": "Trait Objects Under the Hood — vtables and Fat Pointers"
+    },
+    {
+      "depth": 3,
+      "slug": "higher-ranked-trait-bounds-hrtbs",
+      "text": "Higher-Ranked Trait Bounds (HRTBs)"
+    },
+    {
+      "depth": 3,
+      "slug": "impl-trait--argument-position-vs-return-position",
+      "text": "impl Trait — Argument Position vs Return Position"
+    },
+    {
+      "depth": 4,
+      "slug": "rpit-in-trait-definitions-rpitit",
+      "text": "RPIT in Trait Definitions (RPITIT)"
+    },
+    {
+      "depth": 4,
+      "slug": "impl-trait-vs-dyn-trait--decision-guide",
+      "text": "impl Trait vs dyn Trait — Decision Guide"
+    },
+    {
+      "depth": 2,
+      "slug": "type-erasure-with-any-and-typeid",
+      "text": "Type Erasure with Any and TypeId"
+    },
+    {
+      "depth": 2,
+      "slug": "extension-traits--adding-methods-to-types-you-dont-own",
+      "text": "Extension Traits — Adding Methods to Types You Don't Own"
+    },
+    {
+      "depth": 3,
+      "slug": "the-problem",
+      "text": "The Problem"
+    },
+    {
+      "depth": 3,
+      "slug": "the-solution-an-extension-trait",
+      "text": "The Solution: An Extension Trait"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-example-diagnostic-result-extensions",
+      "text": "Real-World Example: Diagnostic Result Extensions"
+    },
+    {
+      "depth": 3,
+      "slug": "naming-convention",
+      "text": "Naming Convention"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use",
+      "text": "When to Use"
+    },
+    {
+      "depth": 2,
+      "slug": "enum-dispatch--static-polymorphism-without-dyn",
+      "text": "Enum Dispatch — Static Polymorphism Without dyn"
+    },
+    {
+      "depth": 3,
+      "slug": "the-problem-with-dyn-trait",
+      "text": "The Problem with dyn Trait"
+    },
+    {
+      "depth": 3,
+      "slug": "the-enum-dispatch-solution",
+      "text": "The Enum Dispatch Solution"
+    },
+    {
+      "depth": 3,
+      "slug": "implement-the-trait-on-the-enum",
+      "text": "Implement the Trait on the Enum"
+    },
+    {
+      "depth": 3,
+      "slug": "reducing-boilerplate-with-a-macro",
+      "text": "Reducing Boilerplate with a Macro"
+    },
+    {
+      "depth": 3,
+      "slug": "dyn-trait-vs-enum-dispatch--decision-guide",
+      "text": "dyn Trait vs Enum Dispatch — Decision Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-enum-dispatch",
+      "text": "When to Use Enum Dispatch"
+    },
+    {
+      "depth": 2,
+      "slug": "capability-mixins--associated-types-as-zero-cost-composition",
+      "text": "Capability Mixins — Associated Types as Zero-Cost Composition"
+    },
+    {
+      "depth": 3,
+      "slug": "the-problem-cross-cutting-bus-dependencies",
+      "text": "The Problem: Cross-Cutting Bus Dependencies"
+    },
+    {
+      "depth": 3,
+      "slug": "step-1--define-ingredient-traits",
+      "text": "Step 1 — Define \"Ingredient\" Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "step-2--define-mixin-traits",
+      "text": "Step 2 — Define \"Mixin\" Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "step-3--blanket-impls-make-it-truly-mixin",
+      "text": "Step 3 — Blanket Impls Make It Truly \"Mixin\""
+    },
+    {
+      "depth": 3,
+      "slug": "step-4--wire-up-production",
+      "text": "Step 4 — Wire Up Production"
+    },
+    {
+      "depth": 3,
+      "slug": "step-5--test-with-mocks-no-hardware-required",
+      "text": "Step 5 — Test With Mocks (No Hardware Required)"
+    },
+    {
+      "depth": 3,
+      "slug": "conditional-methods--beyond-what-ruby-can-do",
+      "text": "Conditional Methods — Beyond What Ruby Can Do"
+    },
+    {
+      "depth": 3,
+      "slug": "composability-stacking-mixins",
+      "text": "Composability: Stacking Mixins"
+    },
+    {
+      "depth": 3,
+      "slug": "comparison-ruby-mixins-vs-rust-capability-mixins",
+      "text": "Comparison: Ruby Mixins vs Rust Capability Mixins"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-capability-mixins",
+      "text": "When to Use Capability Mixins"
+    },
+    {
+      "depth": 2,
+      "slug": "typed-commands--gadt-style-return-type-safety",
+      "text": "Typed Commands — GADT-Style Return Type Safety"
+    },
+    {
+      "depth": 3,
+      "slug": "the-problem-the-untyped-vecu8-swamp",
+      "text": "The Problem: The Untyped Vec<u8> Swamp"
+    },
+    {
+      "depth": 3,
+      "slug": "the-solution-typed-commands-via-associated-types",
+      "text": "The Solution: Typed Commands via Associated Types"
+    },
+    {
+      "depth": 4,
+      "slug": "step-1--domain-newtypes",
+      "text": "Step 1 — Domain newtypes"
+    },
+    {
+      "depth": 4,
+      "slug": "step-2--the-command-trait-the-gadt-equivalent",
+      "text": "Step 2 — The command trait (the GADT equivalent)"
+    },
+    {
+      "depth": 4,
+      "slug": "step-3--one-struct-per-command-parsing-written-once",
+      "text": "Step 3 — One struct per command, parsing written once"
+    },
+    {
+      "depth": 4,
+      "slug": "step-4--the-executor-zero-dyn-monomorphised",
+      "text": "Step 4 — The executor (zero dyn, monomorphised)"
+    },
+    {
+      "depth": 4,
+      "slug": "step-5--caller-code-all-four-bugs-become-compile-errors",
+      "text": "Step 5 — Caller code: all four bugs become compile errors"
+    },
+    {
+      "depth": 3,
+      "slug": "macro-dsl-for-diagnostic-scripts",
+      "text": "Macro DSL for Diagnostic Scripts"
+    },
+    {
+      "depth": 3,
+      "slug": "enum-dispatch-for-heterogeneous-command-lists",
+      "text": "Enum Dispatch for Heterogeneous Command Lists"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-typed-commands",
+      "text": "Testing Typed Commands"
+    },
+    {
+      "depth": 3,
+      "slug": "how-this-maps-to-haskell-gadts",
+      "text": "How This Maps to Haskell GADTs"
+    },
+    {
+      "depth": 3,
+      "slug": "before-vs-after-summary",
+      "text": "Before vs After Summary"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-typed-commands",
+      "text": "When to Use Typed Commands"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-repository-with-associated-types--40-min",
+      "text": "Exercise: Repository with Associated Types ★★★ (~40 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch01-generics-the-full-picture",
+    "/books/rust-patterns-book/ch03-the-newtype-and-type-state-patterns"
+  ],
+  "mermaidCount": 1,
+  "order": 3,
+  "partTitle": "Part I: Type-Level Patterns",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 14,
+  "rustBlockCount": 37,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "associated-types-vs-generic-parameters",
+      "text": "Associated Types vs Generic Parameters"
+    },
+    {
+      "depth": 3,
+      "slug": "generic-associated-types-gats",
+      "text": "Generic Associated Types (GATs)"
+    },
+    {
+      "depth": 3,
+      "slug": "supertraits-and-trait-hierarchies",
+      "text": "Supertraits and Trait Hierarchies"
+    },
+    {
+      "depth": 3,
+      "slug": "blanket-implementations",
+      "text": "Blanket Implementations"
+    },
+    {
+      "depth": 3,
+      "slug": "marker-traits",
+      "text": "Marker Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-object-safety-rules",
+      "text": "Trait Object Safety Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-objects-under-the-hood--vtables-and-fat-pointers",
+      "text": "Trait Objects Under the Hood — vtables and Fat Pointers"
+    },
+    {
+      "depth": 3,
+      "slug": "higher-ranked-trait-bounds-hrtbs",
+      "text": "Higher-Ranked Trait Bounds (HRTBs)"
+    },
+    {
+      "depth": 3,
+      "slug": "impl-trait--argument-position-vs-return-position",
+      "text": "impl Trait — Argument Position vs Return Position"
+    },
+    {
+      "depth": 4,
+      "slug": "rpit-in-trait-definitions-rpitit",
+      "text": "RPIT in Trait Definitions (RPITIT)"
+    },
+    {
+      "depth": 4,
+      "slug": "impl-trait-vs-dyn-trait--decision-guide",
+      "text": "impl Trait vs dyn Trait — Decision Guide"
+    },
+    {
+      "depth": 2,
+      "slug": "type-erasure-with-any-and-typeid",
+      "text": "Type Erasure with Any and TypeId"
+    },
+    {
+      "depth": 2,
+      "slug": "extension-traits--adding-methods-to-types-you-dont-own",
+      "text": "Extension Traits — Adding Methods to Types You Don't Own"
+    },
+    {
+      "depth": 3,
+      "slug": "the-problem",
+      "text": "The Problem"
+    },
+    {
+      "depth": 3,
+      "slug": "the-solution-an-extension-trait",
+      "text": "The Solution: An Extension Trait"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-example-diagnostic-result-extensions",
+      "text": "Real-World Example: Diagnostic Result Extensions"
+    },
+    {
+      "depth": 3,
+      "slug": "naming-convention",
+      "text": "Naming Convention"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use",
+      "text": "When to Use"
+    },
+    {
+      "depth": 2,
+      "slug": "enum-dispatch--static-polymorphism-without-dyn",
+      "text": "Enum Dispatch — Static Polymorphism Without dyn"
+    },
+    {
+      "depth": 3,
+      "slug": "the-problem-with-dyn-trait",
+      "text": "The Problem with dyn Trait"
+    },
+    {
+      "depth": 3,
+      "slug": "the-enum-dispatch-solution",
+      "text": "The Enum Dispatch Solution"
+    },
+    {
+      "depth": 3,
+      "slug": "implement-the-trait-on-the-enum",
+      "text": "Implement the Trait on the Enum"
+    },
+    {
+      "depth": 3,
+      "slug": "reducing-boilerplate-with-a-macro",
+      "text": "Reducing Boilerplate with a Macro"
+    },
+    {
+      "depth": 3,
+      "slug": "dyn-trait-vs-enum-dispatch--decision-guide",
+      "text": "dyn Trait vs Enum Dispatch — Decision Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-enum-dispatch",
+      "text": "When to Use Enum Dispatch"
+    },
+    {
+      "depth": 2,
+      "slug": "capability-mixins--associated-types-as-zero-cost-composition",
+      "text": "Capability Mixins — Associated Types as Zero-Cost Composition"
+    },
+    {
+      "depth": 3,
+      "slug": "the-problem-cross-cutting-bus-dependencies",
+      "text": "The Problem: Cross-Cutting Bus Dependencies"
+    },
+    {
+      "depth": 3,
+      "slug": "step-1--define-ingredient-traits",
+      "text": "Step 1 — Define \"Ingredient\" Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "step-2--define-mixin-traits",
+      "text": "Step 2 — Define \"Mixin\" Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "step-3--blanket-impls-make-it-truly-mixin",
+      "text": "Step 3 — Blanket Impls Make It Truly \"Mixin\""
+    },
+    {
+      "depth": 3,
+      "slug": "step-4--wire-up-production",
+      "text": "Step 4 — Wire Up Production"
+    },
+    {
+      "depth": 3,
+      "slug": "step-5--test-with-mocks-no-hardware-required",
+      "text": "Step 5 — Test With Mocks (No Hardware Required)"
+    },
+    {
+      "depth": 3,
+      "slug": "conditional-methods--beyond-what-ruby-can-do",
+      "text": "Conditional Methods — Beyond What Ruby Can Do"
+    },
+    {
+      "depth": 3,
+      "slug": "composability-stacking-mixins",
+      "text": "Composability: Stacking Mixins"
+    },
+    {
+      "depth": 3,
+      "slug": "comparison-ruby-mixins-vs-rust-capability-mixins",
+      "text": "Comparison: Ruby Mixins vs Rust Capability Mixins"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-capability-mixins",
+      "text": "When to Use Capability Mixins"
+    },
+    {
+      "depth": 2,
+      "slug": "typed-commands--gadt-style-return-type-safety",
+      "text": "Typed Commands — GADT-Style Return Type Safety"
+    },
+    {
+      "depth": 3,
+      "slug": "the-problem-the-untyped-vecu8-swamp",
+      "text": "The Problem: The Untyped Vec<u8> Swamp"
+    },
+    {
+      "depth": 3,
+      "slug": "the-solution-typed-commands-via-associated-types",
+      "text": "The Solution: Typed Commands via Associated Types"
+    },
+    {
+      "depth": 4,
+      "slug": "step-1--domain-newtypes",
+      "text": "Step 1 — Domain newtypes"
+    },
+    {
+      "depth": 4,
+      "slug": "step-2--the-command-trait-the-gadt-equivalent",
+      "text": "Step 2 — The command trait (the GADT equivalent)"
+    },
+    {
+      "depth": 4,
+      "slug": "step-3--one-struct-per-command-parsing-written-once",
+      "text": "Step 3 — One struct per command, parsing written once"
+    },
+    {
+      "depth": 4,
+      "slug": "step-4--the-executor-zero-dyn-monomorphised",
+      "text": "Step 4 — The executor (zero dyn, monomorphised)"
+    },
+    {
+      "depth": 4,
+      "slug": "step-5--caller-code-all-four-bugs-become-compile-errors",
+      "text": "Step 5 — Caller code: all four bugs become compile errors"
+    },
+    {
+      "depth": 3,
+      "slug": "macro-dsl-for-diagnostic-scripts",
+      "text": "Macro DSL for Diagnostic Scripts"
+    },
+    {
+      "depth": 3,
+      "slug": "enum-dispatch-for-heterogeneous-command-lists",
+      "text": "Enum Dispatch for Heterogeneous Command Lists"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-typed-commands",
+      "text": "Testing Typed Commands"
+    },
+    {
+      "depth": 3,
+      "slug": "how-this-maps-to-haskell-gadts",
+      "text": "How This Maps to Haskell GADTs"
+    },
+    {
+      "depth": 3,
+      "slug": "before-vs-after-summary",
+      "text": "Before vs After Summary"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-typed-commands",
+      "text": "When to Use Typed Commands"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-repository-with-associated-types--40-min",
+      "text": "Exercise: Repository with Associated Types ★★★ (~40 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch02-traits-in-depth.md",
+  "summaryLabel": "2. Traits In Depth",
+  "title": "Traits In Depth",
+  "titleRaw": "2. Traits In Depth 🟡",
+  "totalCodeBlockCount": 87,
+  "whatYouWillLearn": [
+    "Associated types vs generic parameters — and when to use each",
+    "GATs, blanket impls, marker traits, and trait object safety rules",
+    "How vtables and fat pointers work under the hood",
+    "Extension traits, enum dispatch, and typed command patterns"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 3051
+}

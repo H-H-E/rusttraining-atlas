@@ -1,0 +1,120 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch18-summary-and-reference-card",
+  "chapterSlug": "ch18-summary-and-reference-card",
+  "codeLanguages": [
+    "text",
+    "rust"
+  ],
+  "content": "## Quick Reference Card\n\n### Pattern Decision Guide\n\n```text\nNeed type safety for primitives?\n└── Newtype pattern (Ch3)\n\nNeed compile-time state enforcement?\n└── Type-state pattern (Ch3)\n\nNeed a \"tag\" with no runtime data?\n└── PhantomData (Ch4)\n\nNeed to break Rc/Arc reference cycles?\n└── Weak<T> / sync::Weak<T> (Ch8)\n\nNeed to wait for a condition without busy-looping?\n└── Condvar + Mutex (Ch6)\n\nNeed to handle \"one of N types\"?\n├── Known closed set → Enum\n├── Open set, hot path → Generics\n├── Open set, cold path → dyn Trait\n└── Completely unknown types → Any + TypeId (Ch2)\n\nNeed shared state across threads?\n├── Simple counter/flag → Atomics\n├── Short critical section → Mutex\n├── Read-heavy → RwLock\n├── Lazy one-time init → OnceLock / LazyLock (Ch6)\n└── Complex state → Actor + Channels\n\nNeed to parallelize computation?\n├── Collection processing → rayon::par_iter\n├── Background task → thread::spawn\n└── Borrow local data → thread::scope\n\nNeed async I/O or concurrent networking?\n├── Basic → tokio + async/await (Ch15)\n└── Advanced (streams, middleware) → see Async Rust Training\n\nNeed error handling?\n├── Library → thiserror (#[derive(Error)])\n└── Application → anyhow (Result<T>)\n\nNeed to prevent a value from being moved?\n└── Pin<T> (Ch8) — required for Futures, self-referential types\n```\n\n### Trait Bounds Cheat Sheet\n\n| Bound | Meaning |\n|-------|---------|\n| `T: Clone` | Can be duplicated |\n| `T: Send` | Can be moved to another thread |\n| `T: Sync` | `&T` can be shared between threads |\n| `T: 'static` | Contains no non-static references |\n| `T: Sized` | Size known at compile time (default) |\n| `T: ?Sized` | Size may not be known (`[T]`, `dyn Trait`) |\n| `T: Unpin` | Safe to move after pinning |\n| `T: Default` | Has a default value |\n| `T: Into<U>` | Can be converted to `U` |\n| `T: AsRef<U>` | Can be borrowed as `&U` |\n| `T: Deref<Target = U>` | Auto-derefs to `&U` |\n| `F: Fn(A) -> B` | Callable, borrows state immutably |\n| `F: FnMut(A) -> B` | Callable, may mutate state |\n| `F: FnOnce(A) -> B` | Callable exactly once, may consume state |\n\n### Lifetime Elision Rules\n\nThe compiler inserts lifetimes automatically in three cases (so you don't have to):\n\n```rust\n// Rule 1: Each reference parameter gets its own lifetime\n// fn foo(x: &str, y: &str)  →  fn foo<'a, 'b>(x: &'a str, y: &'b str)\n\n// Rule 2: If there's exactly ONE input lifetime, it's used for all outputs\n// fn foo(x: &str) -> &str   →  fn foo<'a>(x: &'a str) -> &'a str\n\n// Rule 3: If one parameter is &self or &mut self, its lifetime is used\n// fn foo(&self, x: &str) -> &str  →  fn foo<'a>(&'a self, x: &str) -> &'a str\n```\n\n**When you MUST write explicit lifetimes**:\n- Multiple input references and a reference output (compiler can't guess which input)\n- Struct fields that hold references: `struct Ref<'a> { data: &'a str }`\n- `'static` bounds when you need data without borrowed references\n\n### Common Derive Traits\n\n```rust\n#[derive(\n    Debug,          // {:?} formatting\n    Clone,          // .clone()\n    Copy,           // Implicit copy (only for simple types)\n    PartialEq, Eq,  // == comparison\n    PartialOrd, Ord, // < > comparison + sorting\n    Hash,           // HashMap/HashSet key\n    Default,        // Type::default()\n)]\nstruct MyType { /* ... */ }\n```\n\n### Module Visibility Quick Reference\n\n```text\npub           → visible everywhere\npub(crate)    → visible within the crate\npub(super)    → visible to parent module\npub(in path)  → visible within a specific path\n(nothing)     → private to current module + children\n```\n\n### Further Reading\n\n| Resource | Why |\n|----------|-----|\n| [Rust Design Patterns](https://rust-unofficial.github.io/patterns/) | Catalog of idiomatic patterns and anti-patterns |\n| [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/) | Official checklist for polished public APIs |\n| [Rust Atomics and Locks](https://marabos.nl/atomics/) | Mara Bos's deep dive into concurrency primitives |\n| [The Rustonomicon](https://doc.rust-lang.org/nomicon/) | Official guide to unsafe Rust and dark corners |\n| [Error Handling in Rust](https://blog.burntsushi.net/rust-error-handling/) | Andrew Gallant's comprehensive guide |\n| [Jon Gjengset — Crust of Rust series](https://www.youtube.com/playlist?list=PLqbS7AVVErFiWDOAVrPt7aYmnuuOLYvOa) | Deep dives into iterators, lifetimes, channels, etc. |\n| [Effective Rust](https://www.lurklurk.org/effective-rust/) | 35 specific ways to improve your Rust code |\n\n***\n\n*End of Rust Patterns & Engineering How-Tos*\n\n",
+  "contentPlain": "Quick Reference Card Pattern Decision Guide Trait Bounds Cheat Sheet | Bound | Meaning | |-------|---------| | T: Clone | Can be duplicated | | T: Send | Can be moved to another thread | | T: Sync | &T can be shared between threads | | T: 'static | Contains no non-static references | | T: Sized | Size known at compile time (default) | | T: ?Sized | Size may not be known ([T], dyn Trait) | | T: Unpin | Safe to move after pinning | | T: Default | Has a default value | | T: Into | Can be converted to U | | T: AsRef | Can be borrowed as &U | | T: Deref | Auto-derefs to &U | | F: Fn(A) -> B | Callable, borrows state immutably | | F: FnMut(A) -> B | Callable, may mutate state | | F: FnOnce(A) -> B | Callable exactly once, may consume state | Lifetime Elision Rules The compiler inserts lifetimes automatically in three cases (so you don't have to): When you MUST write explicit lifetimes: - Multiple input references and a reference output (compiler can't guess which input) - Struct fields that hold references: struct Ref { data: &'a str } - 'static bounds when you need data without borrowed references Common Derive Traits Module Visibility Quick Reference Further Reading | Resource | Why | |----------|-----| | Rust Design Patterns | Catalog of idiomatic patterns and anti-patterns | | Rust API Guidelines | Official checklist for polished public APIs | | Rust Atomics and Locks | Mara Bos's deep dive into concurrency primitives | | The Rustonomicon | Official guide to unsafe Rust and dark corners | | Error Handling in Rust | Andrew Gallant's comprehensive guide | | Jon Gjengset — Crust of Rust series | Deep dives into iterators, lifetimes, channels, etc. | | Effective Rust | 35 specific ways to improve your Rust code | End of Rust Patterns & Engineering How-Tos",
+  "contentType": "reference",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "Need type safety for primitives?",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://rust-unofficial.github.io/patterns/",
+    "https://rust-lang.github.io/api-guidelines/",
+    "https://marabos.nl/atomics/",
+    "https://doc.rust-lang.org/nomicon/",
+    "https://blog.burntsushi.net/rust-error-handling/",
+    "https://www.youtube.com/playlist?list=PLqbS7AVVErFiWDOAVrPt7aYmnuuOLYvOa",
+    "https://www.lurklurk.org/effective-rust/"
+  ],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "quick-reference-card",
+      "text": "Quick Reference Card"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-decision-guide",
+      "text": "Pattern Decision Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-bounds-cheat-sheet",
+      "text": "Trait Bounds Cheat Sheet"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetime-elision-rules",
+      "text": "Lifetime Elision Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "common-derive-traits",
+      "text": "Common Derive Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "module-visibility-quick-reference",
+      "text": "Module Visibility Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "further-reading",
+      "text": "Further Reading"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 19,
+  "partTitle": "Appendices",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 2,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "quick-reference-card",
+      "text": "Quick Reference Card"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-decision-guide",
+      "text": "Pattern Decision Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-bounds-cheat-sheet",
+      "text": "Trait Bounds Cheat Sheet"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetime-elision-rules",
+      "text": "Lifetime Elision Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "common-derive-traits",
+      "text": "Common Derive Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "module-visibility-quick-reference",
+      "text": "Module Visibility Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "further-reading",
+      "text": "Further Reading"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "rust-patterns-book/src/ch18-summary-and-reference-card.md",
+  "summaryLabel": "Summary and Reference Card",
+  "title": "Quick Reference Card",
+  "titleRaw": "Quick Reference Card",
+  "totalCodeBlockCount": 8,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 333
+}

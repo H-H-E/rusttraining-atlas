@@ -1,0 +1,408 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch01-introduction-and-motivation",
+  "chapterSlug": "ch01-introduction-and-motivation",
+  "codeLanguages": [
+    "python",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Speaker Intro and General Approach\n\n- Speaker intro\n    - Principal Firmware Architect in Microsoft SCHIE (Silicon and Cloud Hardware Infrastructure Engineering) team\n    - Industry veteran with expertise in security, systems programming (firmware, operating systems, hypervisors), CPU and platform architecture, and C++ systems\n    - Started programming in Rust in 2017 (@AWS EC2), and have been in love with the language ever since\n- This course is intended to be as interactive as possible\n    - Assumption: You know Python and its ecosystem\n    - Examples deliberately map Python concepts to Rust equivalents\n    - **Please feel free to ask clarifying questions at any point of time**\n\n---\n\n## The Case for Rust for Python Developers\n\n> **What you'll learn:** Why Python developers are adopting Rust, real-world performance wins (Dropbox, Discord, Pydantic),\n> when Rust is the right choice vs staying with Python, and the core philosophical differences between the two languages.\n>\n> **Difficulty:** 🟢 Beginner\n\n### Performance: From Minutes to Milliseconds\n\nPython is famously slow for CPU-bound work. Rust provides C-level performance\nwith a high-level feel.\n\n```python\n# Python — ~2 seconds for 10 million calls\nimport time\n\ndef fibonacci(n: int) -> int:\n    if n <= 1:\n        return n\n    a, b = 0, 1\n    for _ in range(2, n + 1):\n        a, b = b, a + b\n    return b\n\nstart = time.perf_counter()\nresults = [fibonacci(n % 30) for n in range(10_000_000)]\nelapsed = time.perf_counter() - start\nprint(f\"Elapsed: {elapsed:.2f}s\")  # ~2s on typical hardware\n```\n\n```rust\n// Rust — ~0.07 seconds for the same 10 million calls\nuse std::time::Instant;\n\nfn fibonacci(n: u64) -> u64 {\n    if n <= 1 {\n        return n;\n    }\n    let (mut a, mut b) = (0u64, 1u64);\n    for _ in 2..=n {\n        let temp = b;\n        b = a + b;\n        a = temp;\n    }\n    b\n}\n\nfn main() {\n    let start = Instant::now();\n    let results: Vec<u64> = (0..10_000_000).map(|n| fibonacci(n % 30)).collect();\n    println!(\"Elapsed: {:.2?}\", start.elapsed());  // ~0.07s\n}\n```\n> Note: Rust should be run in release mode (`cargo run --release`) for a fair performance comparison.\n> **Why the difference?** Python dispatches every `+` through a dictionary lookup,\n> unboxes integers from heap objects, and checks types at every operation. Rust compiles\n> `fibonacci` directly to a handful of x86 `add`/`mov` instructions — the same code a\n> C compiler would produce.\n\n### Memory Safety Without a Garbage Collector\n\nPython's reference-counting GC has known issues: circular references, unpredictable\n`__del__` timing, and memory fragmentation. Rust eliminates these at compile time.\n\n```python\n# Python — circular reference that CPython's ref counter can't free\nclass Node:\n    def __init__(self, value):\n        self.value = value\n        self.parent = None\n        self.children = []\n\n    def add_child(self, child):\n        self.children.append(child)\n        child.parent = self  # Circular reference!\n\n# These two nodes reference each other — ref count never reaches 0.\n# CPython's cycle detector will *eventually* clean them up,\n# but you can't control when, and it adds GC pause overhead.\nroot = Node(\"root\")\nchild = Node(\"child\")\nroot.add_child(child)\n```\n\n```rust\n// Rust — ownership prevents circular references by design\nstruct Node {\n    value: String,\n    children: Vec<Node>,  // Children are OWNED — no cycles possible\n}\n\nimpl Node {\n    fn new(value: &str) -> Self {\n        Node {\n            value: value.to_string(),\n            children: Vec::new(),\n        }\n    }\n\n    fn add_child(&mut self, child: Node) {\n        self.children.push(child);  // Ownership transfers here\n    }\n}\n\nfn main() {\n    let mut root = Node::new(\"root\");\n    let child = Node::new(\"child\");\n    root.add_child(child);\n    // When root is dropped, all children are dropped too.\n    // Deterministic, zero overhead, no GC.\n}\n```\n\n> **Key insight**: In Rust, the child doesn't hold a reference back to the parent.\n> If you truly need cross-references (like a graph), you use explicit mechanisms\n> like `Rc<RefCell<T>>` or indices — making the complexity visible and intentional.\n\n***\n\n## Common Python Pain Points That Rust Addresses\n\n### 1. Runtime Type Errors\n\nThe most common Python production bug: passing the wrong type to a function.\nType hints help, but they aren't enforced.\n\n```python\n# Python — type hints are suggestions, not rules\ndef process_user(user_id: int, name: str) -> dict:\n    return {\"id\": user_id, \"name\": name.upper()}\n\n# These all \"work\" at the call site — fail at runtime\nprocess_user(\"not-a-number\", 42)        # TypeError at .upper()\nprocess_user(None, \"Alice\")             # Works until you use user_id as int\n\n# Even with mypy, you can still bypass types:\ndata = json.loads('{\"id\": \"oops\"}')     # Always returns Any\nprocess_user(data[\"id\"], data[\"name\"])  # mypy can't catch this\n```\n\n```rust\n// Rust — the compiler catches all of these before the program runs\nfn process_user(user_id: i64, name: &str) -> User {\n    User {\n        id: user_id,\n        name: name.to_uppercase(),\n    }\n}\n\n// process_user(\"not-a-number\", 42);     // ❌ Compile error: expected i64, found &str\n// process_user(None, \"Alice\");           // ❌ Compile error: expected i64, found Option\n// Extra arguments are always a compile error.\n\n// Deserializing JSON is type-safe too:\n#[derive(Deserialize)]\nstruct UserInput {\n    id: i64,     // Must be a number in the JSON\n    name: String, // Must be a string in the JSON\n}\nlet input: UserInput = serde_json::from_str(json_str)?; // Returns Err if types mismatch\nprocess_user(input.id, &input.name); // ✅ Guaranteed correct types\n```\n\n### 2. None: The Billion Dollar Mistake (Python Edition)\n\n`None` can appear anywhere a value is expected. Python has no compile-time way\nto prevent `AttributeError: 'NoneType' object has no attribute ...`.\n\n```python\n# Python — None sneaks in everywhere\ndef find_user(user_id: int) -> dict | None:\n    users = {1: {\"name\": \"Alice\"}, 2: {\"name\": \"Bob\"}}\n    return users.get(user_id)\n\nuser = find_user(999)         # Returns None\nprint(user[\"name\"])           # 💥 TypeError: 'NoneType' object is not subscriptable\n\n# Even with Optional type hint, nothing enforces the check:\nfrom typing import Optional\ndef get_name(user_id: int) -> Optional[str]:\n    return None\n\nname: Optional[str] = get_name(1)\nprint(name.upper())          # 💥 AttributeError — mypy warns, runtime doesn't care\n```\n\n```rust\n// Rust — None is impossible unless explicitly handled\nfn find_user(user_id: i64) -> Option<User> {\n    let users = HashMap::from([\n        (1, User { name: \"Alice\".into() }),\n        (2, User { name: \"Bob\".into() }),\n    ]);\n    users.get(&user_id).cloned()\n}\n\nlet user = find_user(999);  // Returns None variant of Option<User>\n// println!(\"{}\", user.name);  // ❌ Compile error: Option<User> has no field `name`\n\n// You MUST handle the None case:\nmatch find_user(999) {\n    Some(user) => println!(\"{}\", user.name),\n    None => println!(\"User not found\"),\n}\n\n// Or use combinators:\nlet name = find_user(999)\n    .map(|u| u.name)\n    .unwrap_or_else(|| \"Unknown\".to_string());\n```\n\n### 3. The GIL: Python's Concurrency Ceiling\n\nPython's Global Interpreter Lock means threads don't run Python code in parallel.\n`threading` is only useful for I/O-bound work; CPU-bound work requires `multiprocessing`\n(with its serialization overhead) or C extensions.\n\n```python\n# Python — threads DON'T speed up CPU work because of the GIL\nimport threading\nimport time\n\ndef cpu_work(n):\n    total = 0\n    for i in range(n):\n        total += i * i\n    return total\n\nstart = time.perf_counter()\nthreads = [threading.Thread(target=cpu_work, args=(10_000_000,)) for _ in range(4)]\nfor t in threads:\n    t.start()\nfor t in threads:\n    t.join()\nelapsed = time.perf_counter() - start\nprint(f\"4 threads: {elapsed:.2f}s\")  # About the SAME as 1 thread! GIL prevents parallelism.\n\n# multiprocessing \"works\" but serializes data between processes:\nfrom multiprocessing import Pool\nwith Pool(4) as p:\n    results = p.map(cpu_work, [10_000_000] * 4)  # ~4x faster, but pickle overhead\n```\n\n```rust\n// Rust — true parallelism, no GIL, no serialization overhead\nuse std::thread;\n\nfn cpu_work(n: u64) -> u64 {\n    (0..n).map(|i| i * i).sum()\n}\n\nfn main() {\n    let start = std::time::Instant::now();\n    let handles: Vec<_> = (0..4)\n        .map(|_| thread::spawn(|| cpu_work(10_000_000)))\n        .collect();\n\n    let results: Vec<u64> = handles.into_iter()\n        .map(|h| h.join().unwrap())\n        .collect();\n\n    println!(\"4 threads: {:.2?}\", start.elapsed());  // ~4x faster than single thread\n}\n```\n\n> **With Rayon** (Rust's parallel iterator library), parallelism is even simpler:\n> ```rust\n> use rayon::prelude::*;\n> let results: Vec<u64> = inputs.par_iter().map(|&n| cpu_work(n)).collect();\n> ```\n\n### 4. Deployment and Distribution Pain\n\nPython deployment is notoriously difficult: venvs, system Python conflicts,\n`pip install` failures, C extension wheels, Docker images with full Python runtime.\n\n```python\n# Python deployment checklist:\n# 1. Which Python version? 3.9? 3.10? 3.11? 3.12?\n# 2. Virtual environment: venv, conda, poetry, pipenv?\n# 3. C extensions: need compiler? manylinux wheels?\n# 4. System dependencies: libssl, libffi, etc.?\n# 5. Docker: full python:3.12 image is 1.0 GB\n# 6. Startup time: 200-500ms for import-heavy apps\n\n# Docker image: ~1 GB\n# FROM python:3.12-slim\n# COPY requirements.txt .\n# RUN pip install -r requirements.txt\n# COPY . .\n# CMD [\"python\", \"app.py\"]\n```\n\n```rust\n// Rust deployment: single static binary, no runtime needed\n// cargo build --release → one binary, ~5-20 MB\n// Copy it anywhere — no Python, no venv, no dependencies\n\n// Docker image: ~5 MB (from scratch or distroless)\n// FROM scratch\n// COPY target/release/my_app /my_app\n// CMD [\"/my_app\"]\n\n// Startup time: <1ms\n// Cross-compile: cargo build --target x86_64-unknown-linux-musl\n```\n\n***\n\n## When to Choose Rust Over Python\n\n### Choose Rust When:\n- **Performance is critical**: Data pipelines, real-time processing, compute-heavy services\n- **Correctness matters**: Financial systems, safety-critical code, protocol implementations\n- **Deployment simplicity**: Single binary, no runtime dependencies\n- **Low-level control**: Hardware interaction, OS integration, embedded systems\n- **True concurrency**: CPU-bound parallelism without GIL workarounds\n- **Memory efficiency**: Reduce cloud costs for memory-intensive services\n- **Long-running services**: Where predictable latency matters (no GC pauses)\n\n### Stay with Python When:\n- **Rapid prototyping**: Exploratory data analysis, scripts, one-off tools\n- **ML/AI workflows**: PyTorch, TensorFlow, scikit-learn ecosystem\n- **Glue code**: Connecting APIs, data transformation scripts\n- **Team expertise**: When Rust learning curve doesn't justify benefits\n- **Time to market**: When development speed trumps execution speed\n- **Interactive work**: Jupyter notebooks, REPL-driven development\n- **Scripting**: Automation, sys-admin tasks, quick utilities\n\n### Consider Both (Hybrid Approach with PyO3):\n- **Compute-heavy code in Rust**: Called from Python via PyO3/maturin\n- **Business logic and orchestration in Python**: Familiar, productive\n- **Gradual migration**: Identify hotspots, replace with Rust extensions\n- **Best of both**: Python's ecosystem + Rust's performance\n\n***\n\n## Real-World Impact: Why Companies Choose Rust\n\n### Dropbox: Storage Infrastructure\n- **Before (Python)**: High CPU usage, memory overhead in sync engine\n- **After (Rust)**: 10x performance improvement, 50% memory reduction\n- **Result**: Millions saved in infrastructure costs\n\n### Discord: Voice/Video Backend\n- **Before (Python → Go)**: GC pauses causing audio drops\n- **After (Rust)**: Consistent low-latency performance\n- **Result**: Better user experience, reduced server costs\n\n### Cloudflare: Edge Workers\n- **Why Rust**: WebAssembly compilation, predictable performance at edge\n- **Result**: Workers run with microsecond cold starts\n\n### Pydantic V2\n- **Before**: Pure Python validation — slow for large payloads\n- **After**: Rust core (via PyO3) — **5–50x faster** validation\n- **Result**: Same Python API, dramatically faster execution\n\n### Why This Matters for Python Developers:\n1. **Complementary skills**: Rust and Python solve different problems\n2. **PyO3 bridge**: Write Rust extensions callable from Python\n3. **Performance understanding**: Learn why Python is slow and how to fix hotspots\n4. **Career growth**: Systems programming expertise increasingly valuable\n5. **Cloud costs**: 10x faster code = significantly lower infrastructure spend\n\n***\n\n## Language Philosophy Comparison\n\n### Python Philosophy\n- **Readability counts**: Clean syntax, \"one obvious way to do it\"\n- **Batteries included**: Extensive standard library, rapid prototyping\n- **Duck typing**: \"If it walks like a duck and quacks like a duck...\"\n- **Developer velocity**: Optimize for writing speed, not execution speed\n- **Dynamic everything**: Modify classes at runtime, monkey-patching, metaclasses\n\n### Rust Philosophy\n- **Performance without sacrifice**: Zero-cost abstractions, no runtime overhead\n- **Correctness first**: If it compiles, entire categories of bugs are impossible\n- **Explicit over implicit**: No hidden behavior, no implicit conversions\n- **Ownership**: Resources have exactly one owner — memory, files, sockets\n- **Fearless concurrency**: The type system prevents data races at compile time\n\n```mermaid\ngraph LR\n    subgraph PY[\"🐍 Python\"]\n        direction TB\n        PY_CODE[\"Your Code\"] --> PY_INTERP[\"Interpreter — CPython VM\"]\n        PY_INTERP --> PY_GC[\"Garbage Collector — ref count + GC\"]\n        PY_GC --> PY_GIL[\"GIL — no true parallelism\"]\n        PY_GIL --> PY_OS[\"OS / Hardware\"]\n    end\n\n    subgraph RS[\"🦀 Rust\"]\n        direction TB\n        RS_CODE[\"Your Code\"] --> RS_NONE[\"No runtime overhead\"]\n        RS_NONE --> RS_OWN[\"Ownership — compile-time, zero-cost\"]\n        RS_OWN --> RS_THR[\"Native threads — true parallelism\"]\n        RS_THR --> RS_OS[\"OS / Hardware\"]\n    end\n\n    style PY_INTERP fill:#fff3e0,color:#000,stroke:#e65100\n    style PY_GC fill:#fff3e0,color:#000,stroke:#e65100\n    style PY_GIL fill:#ffcdd2,color:#000,stroke:#c62828\n    style RS_NONE fill:#c8e6c9,color:#000,stroke:#2e7d32\n    style RS_OWN fill:#c8e6c9,color:#000,stroke:#2e7d32\n    style RS_THR fill:#c8e6c9,color:#000,stroke:#2e7d32\n```\n\n***\n\n## Quick Reference: Rust vs Python\n\n| **Concept** | **Python** | **Rust** | **Key Difference** |\n|-------------|-----------|----------|-------------------|\n| Typing | Dynamic (`duck typing`) | Static (compile-time) | Errors caught before runtime |\n| Memory | Garbage collected (ref counting + cycle GC) | Ownership system | Zero-cost, deterministic cleanup |\n| None/null | `None` anywhere | `Option<T>` | Compile-time None safety |\n| Error handling | `raise`/`try`/`except` | `Result<T, E>` | Explicit, no hidden control flow |\n| Mutability | Everything mutable | Immutable by default | Opt-in to mutation |\n| Speed | Interpreted (~10–100x slower) | Compiled (C/C++ speed) | Orders of magnitude faster |\n| Concurrency | GIL limits threads | No GIL, `Send`/`Sync` traits | True parallelism by default |\n| Dependencies | `pip install` / `poetry add` | `cargo add` | Built-in dependency management |\n| Build system | setuptools/poetry/hatch | Cargo | Single unified tool |\n| Packaging | `pyproject.toml` | `Cargo.toml` | Similar declarative config |\n| REPL | `python` interactive | No REPL (use tests/`cargo run`) | Compile-first workflow |\n| Type hints | Optional, not enforced | Required, compiler-enforced | Types are not decorative |\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Mental Model Check</strong> (click to expand)</summary>\n\n**Challenge**: For each Python snippet, predict what Rust would require differently. Don't write code — just describe the constraint.\n\n1. `x = [1, 2, 3]; y = x; x.append(4)` — What happens in Rust?\n2. `data = None; print(data.upper())` — How does Rust prevent this?\n3. `import threading; shared = []; threading.Thread(target=shared.append, args=(1,)).start()` — What does Rust demand?\n\n<details>\n<summary>🔑 Solution</summary>\n\n1. **Ownership move**: `let y = x;` moves `x` — `x.push(4)` is a compile error. You'd need `let y = x.clone();` or borrow with `let y = &x;`.\n2. **No null**: `data` can't be `None` unless it's `Option<String>`. You must `match` or use `.unwrap()` / `if let` — no surprise `NoneType` errors.\n3. **Send + Sync**: The compiler requires `shared` to be wrapped in `Arc<Mutex<Vec<i32>>>`. Forgetting the lock = compile error, not a race condition.\n\n**Key takeaway**: Rust shifts runtime failures to compile-time errors. The \"friction\" you feel is the compiler catching real bugs.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Speaker Intro and General Approach - Speaker intro - Principal Firmware Architect in Microsoft SCHIE (Silicon and Cloud Hardware Infrastructure Engineering) team - Industry veteran with expertise in security, systems programming (firmware, operating systems, hypervisors), CPU and platform architecture, and C++ systems - Started programming in Rust in 2017 (@AWS EC2), and have been in love with the language ever since - This course is intended to be as interactive as possible - Assumption: You know Python and its ecosystem - Examples deliberately map Python concepts to Rust equivalents - Please feel free to ask clarifying questions at any point of time --- The Case for Rust for Python Developers What you'll learn: Why Python developers are adopting Rust, real-world performance wins (Dropbox, Discord, Pydantic), when Rust is the right choice vs staying with Python, and the core philosophical differences between the two languages. Difficulty: 🟢 Beginner Performance: From Minutes to Milliseconds Python is famously slow for CPU-bound work. Rust provides C-level performance with a high-level feel. Note: Rust should be run in release mode (cargo run --release) for a fair performance comparison. Why the difference? Python dispatches every + through a dictionary lookup, unboxes integers from heap objects, and checks types at every operation. Rust compiles fibonacci directly to a handful of x86 add/mov instructions — the same code a C compiler would produce. Memory Safety Without a Garbage Collector Python's reference-counting GC has known issues: circular references, unpredictable del timing, and memory fragmentation. Rust eliminates these at compile time. Key insight: In Rust, the child doesn't hold a reference back to the parent. If you truly need cross-references (like a graph), you use explicit mechanisms like Rc > or indices — making the complexity visible and intentional. Common Python Pain Points That Rust Addresses 1. Runtime Type Errors The most common Python production bug: passing the wrong type to a function. Type hints help, but they aren't enforced. 2. None: The Billion Dollar Mistake (Python Edition) None can appear anywhere a value is expected. Python has no compile-time way to prevent AttributeError: 'NoneType' object has no attribute .... 3. The GIL: Python's Concurrency Ceiling Python's Global Interpreter Lock means threads don't run Python code in parallel. threading is only useful for I/O-bound work; CPU-bound work requires multiprocessing (with its serialization overhead) or C extensions. With Rayon (Rust's parallel iterator library), parallelism is even simpler: 4. Deployment and Distribution Pain Python deployment is notoriously difficult: venvs, system Python conflicts, pip install failures, C extension wheels, Docker images with full Python runtime. When to Choose Rust Over Python Choose Rust When: - Performance is critical: Data pipelines, real-time processing, compute-heavy services - Correctness matters: Financial systems, safety-critical code, protocol implementations - Deployment simplicity: Single binary, no runtime dependencies - Low-level control: Hardware interaction, OS integration, embedded systems - True concurrency: CPU-bound parallelism without GIL workarounds - Memory efficiency: Reduce cloud costs for memory-intensive services - Long-running services: Where predictable latency matters (no GC pauses) Stay with Python When: - Rapid prototyping: Exploratory data analysis, scripts, one-off tools - ML/AI workflows: PyTorch, TensorFlow, scikit-learn ecosystem - Glue code: Connecting APIs, data transformation scripts - Team expertise: When Rust learning curve doesn't justify benefits - Time to market: When development speed trumps execution speed - Interactive work: Jupyter notebooks, REPL-driven development - Scripting: Automation, sys-admin tasks, quick utilities Consider Both (Hybrid Approach with PyO3): - Compute-heavy code in Rust: Called from Python via PyO3/maturin - Business logic and orchestration in Python: Familiar, productive - Gradual migration: Identify hotspots, replace with Rust extensions - Best of both: Python's ecosystem + Rust's performance Real-World Impact: Why Companies Choose Rust Dropbox: Storage Infrastructure - Before (Python): High CPU usage, memory overhead in sync engine - After (Rust): 10x performance improvement, 50% memory reduction - Result: Millions saved in infrastructure costs Discord: Voice/Video Backend - Before (Python → Go): GC pauses causing audio drops - After (Rust): Consistent low-latency performance - Result: Better user experience, reduced server costs Cloudflare: Edge Workers - Why Rust: WebAssembly compilation, predictable performance at edge - Result: Workers run with microsecond cold starts Pydantic V2 - Before: Pure Python validation — slow for large payloads - After: Rust core (via PyO3) — 5–50x faster validation - Result: Same Python API, dramatically faster execution Why This Matters for Python Developers: 1. Complementary skills: Rust and Python solve different problems 2. PyO3 bridge: Write Rust extensions callable from Python 3. Performance understanding: Learn why Python is slow and how to fix hotspots 4. Career growth: Systems programming expertise increasingly valuable 5. Cloud costs: 10x faster code = significantly lower infrastructure spend Language Philosophy Comparison Python Philosophy - Readability counts: Clean syntax, \"one obvious way to do it\" - Batteries included: Extensive standard library, rapid prototyping - Duck typing: \"If it walks like a duck and quacks like a duck...\" - Developer velocity: Optimize for writing speed, not execution speed - Dynamic everything: Modify classes at runtime, monkey-patching, metaclasses Rust Philosophy - Performance without sacrifice: Zero-cost abstractions, no runtime overhead - Correctness first: If it compiles, entire categories of bugs are impossible - Explicit over implicit: No hidden behavior, no implicit conversions - Ownership: Resources have exactly one owner — memory, files, sockets - Fearless concurrency: The type system prevents data races at compile time Quick Reference: Rust vs Python | Concept | Python | Rust | Key Difference | |-------------|-----------|----------|-------------------| | Typing | Dynamic (duck typing) | Static (compile-time) | Errors caught before runtime | | Memory | Garbage collected (ref counting + cycle GC) | Ownership system | Zero-cost, deterministic cleanup | | None/null | None anywhere | Option | Compile-time None safety | | Error handling | raise/try/except | Result | Explicit, no hidden control flow | | Mutability | Everything mutable | Immutable by default | Opt-in to mutation | | Speed | Interpreted (10–100x slower) | Compiled (C/C++ speed) | Orders of magnitude faster | | Concurrency | GIL limits threads | No GIL, Send/Sync traits | True parallelism by default | | Dependencies | pip install / poetry add | cargo add | Built-in dependency management | | Build system | setuptools/poetry/hatch | Cargo | Single unified tool | | Packaging | pyproject.toml | Cargo.toml | Similar declarative config | | REPL | python interactive | No REPL (use tests/cargo run) | Compile-first workflow | | Type hints | Optional, not enforced | Required, compiler-enforced | Types are not decorative | --- Exercises 🏋️ Exercise: Mental Model Check (click to expand) Challenge: For each Python snippet, predict what Rust would require differently. Don't write code — just describe the constraint. 1. x = [1, 2, 3]; y = x; x.append(4) — What happens in Rust? 2. data = None; print(data.upper()) — How does Rust prevent this? 3. import threading; shared = []; threading.Thread(target=shared.append, args=(1,)).start() — What does Rust demand? 🔑 Solution 1. Ownership move: let y = x; moves x — x.push(4) is a compile error. You'd need let y = x.clone(); or borrow with let y = &x;. 2. No null: data can't be None unless it's Option . You must match or use .unwrap() / if let — no surprise NoneType errors. 3. Send + Sync: The compiler requires shared to be wrapped in Arc >>. Forgetting the lock = compile error, not a race condition. Key takeaway: Rust shifts runtime failures to compile-time errors. The \"friction\" you feel is the compiler catching real bugs.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "speaker-intro-and-general-approach",
+      "text": "Speaker Intro and General Approach"
+    },
+    {
+      "depth": 2,
+      "slug": "the-case-for-rust-for-python-developers",
+      "text": "The Case for Rust for Python Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "performance-from-minutes-to-milliseconds",
+      "text": "Performance: From Minutes to Milliseconds"
+    },
+    {
+      "depth": 1,
+      "slug": "python--2-seconds-for-10-million-calls",
+      "text": "Python — ~2 seconds for 10 million calls"
+    },
+    {
+      "depth": 3,
+      "slug": "memory-safety-without-a-garbage-collector",
+      "text": "Memory Safety Without a Garbage Collector"
+    },
+    {
+      "depth": 1,
+      "slug": "python--circular-reference-that-cpythons-ref-counter-cant-free",
+      "text": "Python — circular reference that CPython's ref counter can't free"
+    },
+    {
+      "depth": 1,
+      "slug": "these-two-nodes-reference-each-other--ref-count-never-reaches-0",
+      "text": "These two nodes reference each other — ref count never reaches 0."
+    },
+    {
+      "depth": 1,
+      "slug": "cpythons-cycle-detector-will-eventually-clean-them-up",
+      "text": "CPython's cycle detector will eventually clean them up,"
+    },
+    {
+      "depth": 1,
+      "slug": "but-you-cant-control-when-and-it-adds-gc-pause-overhead",
+      "text": "but you can't control when, and it adds GC pause overhead."
+    },
+    {
+      "depth": 2,
+      "slug": "common-python-pain-points-that-rust-addresses",
+      "text": "Common Python Pain Points That Rust Addresses"
+    },
+    {
+      "depth": 3,
+      "slug": "1-runtime-type-errors",
+      "text": "1. Runtime Type Errors"
+    },
+    {
+      "depth": 1,
+      "slug": "python--type-hints-are-suggestions-not-rules",
+      "text": "Python — type hints are suggestions, not rules"
+    },
+    {
+      "depth": 1,
+      "slug": "these-all-work-at-the-call-site--fail-at-runtime",
+      "text": "These all \"work\" at the call site — fail at runtime"
+    },
+    {
+      "depth": 1,
+      "slug": "even-with-mypy-you-can-still-bypass-types",
+      "text": "Even with mypy, you can still bypass types:"
+    },
+    {
+      "depth": 3,
+      "slug": "2-none-the-billion-dollar-mistake-python-edition",
+      "text": "2. None: The Billion Dollar Mistake (Python Edition)"
+    },
+    {
+      "depth": 1,
+      "slug": "python--none-sneaks-in-everywhere",
+      "text": "Python — None sneaks in everywhere"
+    },
+    {
+      "depth": 1,
+      "slug": "even-with-optional-type-hint-nothing-enforces-the-check",
+      "text": "Even with Optional type hint, nothing enforces the check:"
+    },
+    {
+      "depth": 3,
+      "slug": "3-the-gil-pythons-concurrency-ceiling",
+      "text": "3. The GIL: Python's Concurrency Ceiling"
+    },
+    {
+      "depth": 1,
+      "slug": "python--threads-dont-speed-up-cpu-work-because-of-the-gil",
+      "text": "Python — threads DON'T speed up CPU work because of the GIL"
+    },
+    {
+      "depth": 1,
+      "slug": "multiprocessing-works-but-serializes-data-between-processes",
+      "text": "multiprocessing \"works\" but serializes data between processes:"
+    },
+    {
+      "depth": 3,
+      "slug": "4-deployment-and-distribution-pain",
+      "text": "4. Deployment and Distribution Pain"
+    },
+    {
+      "depth": 1,
+      "slug": "python-deployment-checklist",
+      "text": "Python deployment checklist:"
+    },
+    {
+      "depth": 1,
+      "slug": "1-which-python-version-39-310-311-312",
+      "text": "1. Which Python version? 3.9? 3.10? 3.11? 3.12?"
+    },
+    {
+      "depth": 1,
+      "slug": "2-virtual-environment-venv-conda-poetry-pipenv",
+      "text": "2. Virtual environment: venv, conda, poetry, pipenv?"
+    },
+    {
+      "depth": 1,
+      "slug": "3-c-extensions-need-compiler-manylinux-wheels",
+      "text": "3. C extensions: need compiler? manylinux wheels?"
+    },
+    {
+      "depth": 1,
+      "slug": "4-system-dependencies-libssl-libffi-etc",
+      "text": "4. System dependencies: libssl, libffi, etc.?"
+    },
+    {
+      "depth": 1,
+      "slug": "5-docker-full-python312-image-is-10-gb",
+      "text": "5. Docker: full python:3.12 image is 1.0 GB"
+    },
+    {
+      "depth": 1,
+      "slug": "6-startup-time-200-500ms-for-import-heavy-apps",
+      "text": "6. Startup time: 200-500ms for import-heavy apps"
+    },
+    {
+      "depth": 1,
+      "slug": "docker-image-1-gb",
+      "text": "Docker image: ~1 GB"
+    },
+    {
+      "depth": 1,
+      "slug": "from-python312-slim",
+      "text": "FROM python:3.12-slim"
+    },
+    {
+      "depth": 1,
+      "slug": "copy-requirementstxt-",
+      "text": "COPY requirements.txt ."
+    },
+    {
+      "depth": 1,
+      "slug": "run-pip-install--r-requirementstxt",
+      "text": "RUN pip install -r requirements.txt"
+    },
+    {
+      "depth": 1,
+      "slug": "copy--",
+      "text": "COPY . ."
+    },
+    {
+      "depth": 1,
+      "slug": "cmd-python-apppy",
+      "text": "CMD [\"python\", \"app.py\"]"
+    },
+    {
+      "depth": 2,
+      "slug": "when-to-choose-rust-over-python",
+      "text": "When to Choose Rust Over Python"
+    },
+    {
+      "depth": 3,
+      "slug": "choose-rust-when",
+      "text": "Choose Rust When:"
+    },
+    {
+      "depth": 3,
+      "slug": "stay-with-python-when",
+      "text": "Stay with Python When:"
+    },
+    {
+      "depth": 3,
+      "slug": "consider-both-hybrid-approach-with-pyo3",
+      "text": "Consider Both (Hybrid Approach with PyO3):"
+    },
+    {
+      "depth": 2,
+      "slug": "real-world-impact-why-companies-choose-rust",
+      "text": "Real-World Impact: Why Companies Choose Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "dropbox-storage-infrastructure",
+      "text": "Dropbox: Storage Infrastructure"
+    },
+    {
+      "depth": 3,
+      "slug": "discord-voicevideo-backend",
+      "text": "Discord: Voice/Video Backend"
+    },
+    {
+      "depth": 3,
+      "slug": "cloudflare-edge-workers",
+      "text": "Cloudflare: Edge Workers"
+    },
+    {
+      "depth": 3,
+      "slug": "pydantic-v2",
+      "text": "Pydantic V2"
+    },
+    {
+      "depth": 3,
+      "slug": "why-this-matters-for-python-developers",
+      "text": "Why This Matters for Python Developers:"
+    },
+    {
+      "depth": 2,
+      "slug": "language-philosophy-comparison",
+      "text": "Language Philosophy Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "python-philosophy",
+      "text": "Python Philosophy"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-philosophy",
+      "text": "Rust Philosophy"
+    },
+    {
+      "depth": 2,
+      "slug": "quick-reference-rust-vs-python",
+      "text": "Quick Reference: Rust vs Python"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 2,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 6,
+  "rustBlockCount": 6,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "speaker-intro-and-general-approach",
+      "text": "Speaker Intro and General Approach"
+    },
+    {
+      "depth": 2,
+      "slug": "the-case-for-rust-for-python-developers",
+      "text": "The Case for Rust for Python Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "performance-from-minutes-to-milliseconds",
+      "text": "Performance: From Minutes to Milliseconds"
+    },
+    {
+      "depth": 3,
+      "slug": "memory-safety-without-a-garbage-collector",
+      "text": "Memory Safety Without a Garbage Collector"
+    },
+    {
+      "depth": 2,
+      "slug": "common-python-pain-points-that-rust-addresses",
+      "text": "Common Python Pain Points That Rust Addresses"
+    },
+    {
+      "depth": 3,
+      "slug": "1-runtime-type-errors",
+      "text": "1. Runtime Type Errors"
+    },
+    {
+      "depth": 3,
+      "slug": "2-none-the-billion-dollar-mistake-python-edition",
+      "text": "2. None: The Billion Dollar Mistake (Python Edition)"
+    },
+    {
+      "depth": 3,
+      "slug": "3-the-gil-pythons-concurrency-ceiling",
+      "text": "3. The GIL: Python's Concurrency Ceiling"
+    },
+    {
+      "depth": 3,
+      "slug": "4-deployment-and-distribution-pain",
+      "text": "4. Deployment and Distribution Pain"
+    },
+    {
+      "depth": 2,
+      "slug": "when-to-choose-rust-over-python",
+      "text": "When to Choose Rust Over Python"
+    },
+    {
+      "depth": 3,
+      "slug": "choose-rust-when",
+      "text": "Choose Rust When:"
+    },
+    {
+      "depth": 3,
+      "slug": "stay-with-python-when",
+      "text": "Stay with Python When:"
+    },
+    {
+      "depth": 3,
+      "slug": "consider-both-hybrid-approach-with-pyo3",
+      "text": "Consider Both (Hybrid Approach with PyO3):"
+    },
+    {
+      "depth": 2,
+      "slug": "real-world-impact-why-companies-choose-rust",
+      "text": "Real-World Impact: Why Companies Choose Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "dropbox-storage-infrastructure",
+      "text": "Dropbox: Storage Infrastructure"
+    },
+    {
+      "depth": 3,
+      "slug": "discord-voicevideo-backend",
+      "text": "Discord: Voice/Video Backend"
+    },
+    {
+      "depth": 3,
+      "slug": "cloudflare-edge-workers",
+      "text": "Cloudflare: Edge Workers"
+    },
+    {
+      "depth": 3,
+      "slug": "pydantic-v2",
+      "text": "Pydantic V2"
+    },
+    {
+      "depth": 3,
+      "slug": "why-this-matters-for-python-developers",
+      "text": "Why This Matters for Python Developers:"
+    },
+    {
+      "depth": 2,
+      "slug": "language-philosophy-comparison",
+      "text": "Language Philosophy Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "python-philosophy",
+      "text": "Python Philosophy"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-philosophy",
+      "text": "Rust Philosophy"
+    },
+    {
+      "depth": 2,
+      "slug": "quick-reference-rust-vs-python",
+      "text": "Quick Reference: Rust vs Python"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch01-introduction-and-motivation.md",
+  "summaryLabel": "1. Introduction and Motivation",
+  "title": "Speaker Intro and General Approach",
+  "titleRaw": "Speaker Intro and General Approach",
+  "totalCodeBlockCount": 26,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 1239
+}

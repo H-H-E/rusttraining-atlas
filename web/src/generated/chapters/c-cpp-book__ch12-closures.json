@@ -1,0 +1,184 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch12-closures",
+  "chapterSlug": "ch12-closures",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "## Rust closures\n\n> **What you'll learn:** Closures as anonymous functions, the three capture traits (`Fn`, `FnMut`, `FnOnce`), `move` closures, and how Rust closures compare to C++ lambdas — with automatic capture analysis instead of manual `[&]`/`[=]` specifications.\n\n- Closures are anonymous functions that can capture their environment\n    - C++ equivalent: lambdas (`[&](int x) { return x + 1; }`)\n    - Key difference: Rust closures have **three** capture traits (`Fn`, `FnMut`, `FnOnce`) that the compiler selects automatically\n    - C++ capture modes (`[=]`, `[&]`, `[this]`) are manual and error-prone (dangling `[&]`!)\n    - Rust's borrow checker prevents dangling captures at compile time\n- Closures can be identified by the `||` symbol. The parameters for the types are enclosed within the `||` and can use type inference\n- Closures are frequently used in conjunction with iterators (next topic)\n```rust\nfn add_one(x: u32) -> u32 {\n    x + 1\n}\nfn main() {\n    let add_one_v1 = |x : u32| {x + 1}; // Explicitly specified type\n    let add_one_v2 = |x| {x + 1};   // Type is inferred from call site\n    let add_one_v3 = |x| x+1;   // Permitted for single line functions\n    println!(\"{} {} {} {}\", add_one(42), add_one_v1(42), add_one_v2(42), add_one_v3(42) );\n}\n```\n\n\n# Exercise: Closures and capturing\n\n🟡 **Intermediate**\n\n- Create a closure that captures a `String` from the enclosing scope and appends to it (hint: use `move`)\n- Create a vector of closures: `Vec<Box<dyn Fn(i32) -> i32>>` containing closures that add 1, multiply by 2, and square the input. Iterate over the vector and apply each closure to the number 5\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nfn main() {\n    // Part 1: Closure that captures and appends to a String\n    let mut greeting = String::from(\"Hello\");\n    let mut append = |suffix: &str| {\n        greeting.push_str(suffix);\n    };\n    append(\", world\");\n    append(\"!\");\n    println!(\"{greeting}\");  // \"Hello, world!\"\n\n    // Part 2: Vector of closures\n    let operations: Vec<Box<dyn Fn(i32) -> i32>> = vec![\n        Box::new(|x| x + 1),      // add 1\n        Box::new(|x| x * 2),      // multiply by 2\n        Box::new(|x| x * x),      // square\n    ];\n\n    let input = 5;\n    for (i, op) in operations.iter().enumerate() {\n        println!(\"Operation {i} on {input}: {}\", op(input));\n    }\n}\n// Output:\n// Hello, world!\n// Operation 0 on 5: 6\n// Operation 1 on 5: 10\n// Operation 2 on 5: 25\n```\n\n</details>\n\n# Rust iterators\n- Iterators are one of the most powerful features of Rust. They enable very elegant methods for perform operations on collections, including filtering (```filter()```), transformation (```map()```), filter and map (```filter_and_map()```), searching (```find()```) and much more\n- In the example below, the ```|&x| *x >= 42``` is a closure that performs the same comparison. The ```|x| println!(\"{x}\")``` is another closure\n```rust\nfn main() {\n    let a = [0, 1, 2, 3, 42, 43];\n    for x in &a {\n        if *x >= 42 {\n            println!(\"{x}\");\n        }\n    }\n    // Same as above\n    a.iter().filter(|&x| *x >= 42).for_each(|x| println!(\"{x}\"))\n}\n```\n\n# Rust iterators\n- A key feature of iterators is that most of them are ```lazy```, i.e., they do not do anything until they are evaluated. For example, ```a.iter().filter(|&x| *x >= 42);``` wouldn't have done *anything* without the ```for_each```. The Rust compiler emits an explicit warning when it detects such a situation\n```rust\nfn main() {\n    let a = [0, 1, 2, 3, 42, 43];\n    // Add one to each element and print it\n    let _ = a.iter().map(|x|x + 1).for_each(|x|println!(\"{x}\"));\n    let found = a.iter().find(|&x|*x == 42);\n    println!(\"{found:?}\");\n    // Count elements\n    let count = a.iter().count();\n    println!(\"{count}\");\n}\n```\n\n# Rust iterators\n- The ```collect()``` method can be used to gather the results into a separate collection\n    - In the below the ```_``` in ```Vec<_>``` is the equivalent of a wildcard character for the type returned by the ```map```. For example, we can even return a ```String``` from ```map``` \n```rust\nfn main() {\n    let a = [0, 1, 2, 3, 42, 43];\n    let squared_a : Vec<_> = a.iter().map(|x|x*x).collect();\n    for x in &squared_a {\n        println!(\"{x}\");\n    }\n    let squared_a_strings : Vec<_> = a.iter().map(|x|(x*x).to_string()).collect();\n    // These are actually string representations\n    for x in &squared_a_strings {\n        println!(\"{x}\");\n    }\n}\n```\n\n# Exercise: Rust iterators\n\n🟢 **Starter**\n- Create an integer array composed of odd and even elements. Iterate over the array and split it into two different vectors with even and odd elements in each\n- Can this be done in a single pass (hint: use ```partition()```)?\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nfn main() {\n    let numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];\n\n    // Approach 1: Manual iteration\n    let mut evens = Vec::new();\n    let mut odds = Vec::new();\n    for n in numbers {\n        if n % 2 == 0 {\n            evens.push(n);\n        } else {\n            odds.push(n);\n        }\n    }\n    println!(\"Evens: {evens:?}\");\n    println!(\"Odds:  {odds:?}\");\n\n    // Approach 2: Single pass with partition()\n    let (evens, odds): (Vec<i32>, Vec<i32>) = numbers\n        .into_iter()\n        .partition(|n| n % 2 == 0);\n    println!(\"Evens (partition): {evens:?}\");\n    println!(\"Odds  (partition): {odds:?}\");\n}\n// Output:\n// Evens: [2, 4, 6, 8, 10]\n// Odds:  [1, 3, 5, 7, 9]\n// Evens (partition): [2, 4, 6, 8, 10]\n// Odds  (partition): [1, 3, 5, 7, 9]\n```\n\n</details>\n\n> **Production patterns**: See [Collapsing assignment pyramids with closures](ch17-3-collapsing-assignment-pyramids.md#collapsing-assignment-pyramids-with-closures) for real iterator chains (`.map().collect()`, `.filter().collect()`, `.find_map()`) from production Rust code.\n\n### Iterator power tools: the methods that replace C++ loops\n\nThe following iterator adapters are used *extensively* in production Rust code. C++ has\n`<algorithm>` and C++20 ranges, but Rust's iterator chains are more composable\nand more commonly used.\n\n#### `enumerate` — index + value (replaces `for (int i = 0; ...)`)\n\n```rust\nlet sensors = vec![\"temp0\", \"temp1\", \"temp2\"];\nfor (idx, name) in sensors.iter().enumerate() {\n    println!(\"Sensor {idx}: {name}\");\n}\n// Sensor 0: temp0\n// Sensor 1: temp1\n// Sensor 2: temp2\n```\n\nC++ equivalent: `for (size_t i = 0; i < sensors.size(); ++i) { auto& name = sensors[i]; ... }`\n\n#### `zip` — pair elements from two iterators (replaces parallel index loops)\n\n```rust\nlet names = [\"gpu0\", \"gpu1\", \"gpu2\"];\nlet temps = [72.5, 68.0, 75.3];\n\nlet report: Vec<String> = names.iter()\n    .zip(temps.iter())\n    .map(|(name, temp)| format!(\"{name}: {temp}°C\"))\n    .collect();\nprintln!(\"{report:?}\");\n// [\"gpu0: 72.5°C\", \"gpu1: 68.0°C\", \"gpu2: 75.3°C\"]\n\n// Stops at the shorter iterator — no out-of-bounds risk\n```\n\nC++ equivalent: `for (size_t i = 0; i < std::min(names.size(), temps.size()); ++i) { ... }`\n\n#### `flat_map` — map + flatten nested collections\n\n```rust\n// Each GPU has multiple PCIe BDFs; collect all BDFs across all GPUs\nlet gpu_bdfs = vec![\n    vec![\"0000:01:00.0\", \"0000:02:00.0\"],\n    vec![\"0000:41:00.0\"],\n    vec![\"0000:81:00.0\", \"0000:82:00.0\"],\n];\n\nlet all_bdfs: Vec<&str> = gpu_bdfs.iter()\n    .flat_map(|bdfs| bdfs.iter().copied())\n    .collect();\nprintln!(\"{all_bdfs:?}\");\n// [\"0000:01:00.0\", \"0000:02:00.0\", \"0000:41:00.0\", \"0000:81:00.0\", \"0000:82:00.0\"]\n```\n\nC++ equivalent: nested `for` loop pushing into a single vector.\n\n#### `chain` — concatenate two iterators\n\n```rust\nlet critical_gpus = vec![\"gpu0\", \"gpu3\"];\nlet warning_gpus = vec![\"gpu1\", \"gpu5\"];\n\n// Process all flagged GPUs, critical first\nfor gpu in critical_gpus.iter().chain(warning_gpus.iter()) {\n    println!(\"Flagged: {gpu}\");\n}\n```\n\n#### `windows` and `chunks` — sliding/fixed-size views over slices\n\n```rust\nlet temps = [70, 72, 75, 73, 71, 68, 65];\n\n// windows(3): sliding window of size 3 — detect trends\nlet rising = temps.windows(3)\n    .any(|w| w[0] < w[1] && w[1] < w[2]);\nprintln!(\"Rising trend detected: {rising}\"); // true (70 < 72 < 75)\n\n// chunks(2): fixed-size groups — process in pairs\nfor pair in temps.chunks(2) {\n    println!(\"Pair: {pair:?}\");\n}\n// Pair: [70, 72]\n// Pair: [75, 73]\n// Pair: [71, 68]\n// Pair: [65]       ← last chunk can be smaller\n```\n\nC++ equivalent: manual index arithmetic with `i` and `i+1`/`i+2`.\n\n#### `fold` — accumulate into a single value (replaces `std::accumulate`)\n\n```rust\nlet errors = vec![\n    (\"gpu0\", 3u32),\n    (\"gpu1\", 0),\n    (\"gpu2\", 7),\n    (\"gpu3\", 1),\n];\n\n// Count total errors and build summary in one pass\nlet (total, summary) = errors.iter().fold(\n    (0u32, String::new()),\n    |(count, mut s), (name, errs)| {\n        if *errs > 0 {\n            s.push_str(&format!(\"{name}:{errs} \"));\n        }\n        (count + errs, s)\n    },\n);\nprintln!(\"Total errors: {total}, details: {summary}\");\n// Total errors: 11, details: gpu0:3 gpu2:7 gpu3:1\n```\n\n#### `scan` — stateful transform (running total, delta detection)\n\n```rust\nlet readings = [100, 105, 103, 110, 108];\n\n// Compute deltas between consecutive readings\nlet deltas: Vec<i32> = readings.iter()\n    .scan(None::<i32>, |prev, &val| {\n        let delta = prev.map(|p| val - p);\n        *prev = Some(val);\n        Some(delta)\n    })\n    .flatten()  // Remove the initial None\n    .collect();\nprintln!(\"Deltas: {deltas:?}\"); // [5, -2, 7, -2]\n```\n\n#### Quick reference: C++ loop → Rust iterator\n\n| **C++ Pattern** | **Rust Iterator** | **Example** |\n|----------------|------------------|------------|\n| `for (int i = 0; i < v.size(); i++)` | `.enumerate()` | `v.iter().enumerate()` |\n| Parallel iteration with index | `.zip()` | `a.iter().zip(b.iter())` |\n| Nested loop → flat result | `.flat_map()` | `vecs.iter().flat_map(\\|v\\| v.iter())` |\n| Concatenate two containers | `.chain()` | `a.iter().chain(b.iter())` |\n| Sliding window `v[i..i+n]` | `.windows(n)` | `v.windows(3)` |\n| Process in fixed-size groups | `.chunks(n)` | `v.chunks(4)` |\n| `std::accumulate` / manual accumulator | `.fold()` | `.fold(init, \\|acc, x\\| ...)` |\n| Running total / delta tracking | `.scan()` | `.scan(state, \\|s, x\\| ...)` |\n| `while (it != end && count < n) { ++it; ++count; }` | `.take(n)` | `.iter().take(5)` |\n| `while (it != end && !pred(*it)) { ++it; }` | `.skip_while()` | `.skip_while(\\|x\\| x < &threshold)` |\n| `std::any_of` | `.any()` | `.iter().any(\\|x\\| x > &limit)` |\n| `std::all_of` | `.all()` | `.iter().all(\\|x\\| x.is_valid())` |\n| `std::none_of` | `!.any()` | `!iter.any(\\|x\\| x.failed())` |\n| `std::count_if` | `.filter().count()` | `.filter(\\|x\\| x > &0).count()` |\n| `std::min_element` / `std::max_element` | `.min()` / `.max()` | `.iter().max()` → `Option<&T>` |\n| `std::unique` | `.dedup()` (on sorted) | `v.dedup()` (in-place on Vec) |\n\n### Exercise: Iterator chains\n\nGiven sensor data as `Vec<(String, f64)>` (name, temperature), write a **single\niterator chain** that:\n1. Filters sensors with temp > 80.0\n2. Sorts them by temperature (descending)\n3. Formats each as `\"{name}: {temp}°C [ALARM]\"`\n4. Collects into `Vec<String>`\n\nHint: you'll need `.collect()` before `.sort_by()`, since sorting requires a `Vec`.\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nfn alarm_report(sensors: &[(String, f64)]) -> Vec<String> {\n    let mut hot: Vec<_> = sensors.iter()\n        .filter(|(_, temp)| *temp > 80.0)\n        .collect();\n    hot.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());\n    hot.iter()\n        .map(|(name, temp)| format!(\"{name}: {temp}°C [ALARM]\"))\n        .collect()\n}\n\nfn main() {\n    let sensors = vec![\n        (\"gpu0\".to_string(), 72.5),\n        (\"gpu1\".to_string(), 85.3),\n        (\"gpu2\".to_string(), 91.0),\n        (\"gpu3\".to_string(), 78.0),\n        (\"gpu4\".to_string(), 88.7),\n    ];\n    for line in alarm_report(&sensors) {\n        println!(\"{line}\");\n    }\n}\n// Output:\n// gpu2: 91°C [ALARM]\n// gpu4: 88.7°C [ALARM]\n// gpu1: 85.3°C [ALARM]\n```\n\n</details>\n\n----\n\n# Rust iterators\n- The ```Iterator``` trait is used to implement iteration over user defined types (https://doc.rust-lang.org/std/iter/trait.IntoIterator.html)\n    - In the example, we'll implement an iterator for the Fibonacci sequence, which starts with 1, 1, 2, ... and the successor is the sum of the previous two numbers\n    - The ```associated type``` in the ```Iterator``` (```type Item = u32;```) defines the output type from our iterator (```u32```)\n    - The ```next()``` method simply contains the logic for implementing our iterator. In this case, all state information is available in the ```Fibonacci``` structure\n    - We could have implemented another trait called ```IntoIterator``` to implement the ```into_iter()``` method for more specialized iterators\n    - [▶ Try it in the Rust Playground](https://play.rust-lang.org/)\n\n\n",
+  "contentPlain": "Rust closures What you'll learn: Closures as anonymous functions, the three capture traits (Fn, FnMut, FnOnce), move closures, and how Rust closures compare to C++ lambdas — with automatic capture analysis instead of manual [&]/[=] specifications. - Closures are anonymous functions that can capture their environment - C++ equivalent: lambdas (& { return x + 1; }) - Key difference: Rust closures have three capture traits (Fn, FnMut, FnOnce) that the compiler selects automatically - C++ capture modes ([=], [&], [this]) are manual and error-prone (dangling [&]!) - Rust's borrow checker prevents dangling captures at compile time - Closures can be identified by the || symbol. The parameters for the types are enclosed within the || and can use type inference - Closures are frequently used in conjunction with iterators (next topic) Exercise: Closures and capturing 🟡 Intermediate - Create a closure that captures a String from the enclosing scope and appends to it (hint: use move) - Create a vector of closures: Vec i32>> containing closures that add 1, multiply by 2, and square the input. Iterate over the vector and apply each closure to the number 5 Solution (click to expand) Rust iterators - Iterators are one of the most powerful features of Rust. They enable very elegant methods for perform operations on collections, including filtering ( ), transformation ( ), filter and map ( ), searching ( ) and much more - In the example below, the is a closure that performs the same comparison. The is another closure Rust iterators - A key feature of iterators is that most of them are , i.e., they do not do anything until they are evaluated. For example, wouldn't have done anything without the . The Rust compiler emits an explicit warning when it detects such a situation Rust iterators - The method can be used to gather the results into a separate collection - In the below the in is the equivalent of a wildcard character for the type returned by the . For example, we can even return a from Exercise: Rust iterators 🟢 Starter - Create an integer array composed of odd and even elements. Iterate over the array and split it into two different vectors with even and odd elements in each - Can this be done in a single pass (hint: use )? Solution (click to expand) Production patterns: See Collapsing assignment pyramids with closures for real iterator chains (.map().collect(), .filter().collect(), .findmap()) from production Rust code. Iterator power tools: the methods that replace C++ loops The following iterator adapters are used extensively in production Rust code. C++ has and C++20 ranges, but Rust's iterator chains are more composable and more commonly used. enumerate — index + value (replaces for (int i = 0; ...)) C++ equivalent: for (sizet i = 0; i &limit) | | std::allof | .all() | .iter().all(\\|x\\| x.isvalid()) | | std::noneof | !.any() | !iter.any(\\|x\\| x.failed()) | | std::countif | .filter().count() | .filter(\\|x\\| x > &0).count() | | std::minelement / std::maxelement | .min() / .max() | .iter().max() → Option | | std::unique | .dedup() (on sorted) | v.dedup() (in-place on Vec) | Exercise: Iterator chains Given sensor data as Vec (name, temperature), write a single iterator chain that: 1. Filters sensors with temp > 80.0 2. Sorts them by temperature (descending) 3. Formats each as \"{name}: {temp}°C [ALARM]\" 4. Collects into Vec Hint: you'll need .collect() before .sortby(), since sorting requires a Vec. Solution (click to expand) ---- Rust iterators - The trait is used to implement iteration over user defined types (https://doc.rust-lang.org/std/iter/trait.IntoIterator.html) - In the example, we'll implement an iterator for the Fibonacci sequence, which starts with 1, 1, 2, ... and the successor is the sum of the previous two numbers - The in the ( ) defines the output type from our iterator ( ) - The method simply contains the logic for implementing our iterator. In this case, all state information is available in the structure - We could have implemented another trait called to implement the method for more specialized iterators - ▶ Try it in the Rust Playground",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "fn add_one(x: u32) -> u32 {",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "rust-closures",
+      "text": "Rust closures"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-closures-and-capturing",
+      "text": "Exercise: Closures and capturing"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-iterators",
+      "text": "Rust iterators"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-iterators-1",
+      "text": "Rust iterators"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-iterators-2",
+      "text": "Rust iterators"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-rust-iterators",
+      "text": "Exercise: Rust iterators"
+    },
+    {
+      "depth": 3,
+      "slug": "iterator-power-tools-the-methods-that-replace-c-loops",
+      "text": "Iterator power tools: the methods that replace C++ loops"
+    },
+    {
+      "depth": 4,
+      "slug": "enumerate--index--value-replaces-for-int-i--0-",
+      "text": "enumerate — index + value (replaces for (int i = 0; ...))"
+    },
+    {
+      "depth": 4,
+      "slug": "zip--pair-elements-from-two-iterators-replaces-parallel-index-loops",
+      "text": "zip — pair elements from two iterators (replaces parallel index loops)"
+    },
+    {
+      "depth": 4,
+      "slug": "flat_map--map--flatten-nested-collections",
+      "text": "flat_map — map + flatten nested collections"
+    },
+    {
+      "depth": 4,
+      "slug": "chain--concatenate-two-iterators",
+      "text": "chain — concatenate two iterators"
+    },
+    {
+      "depth": 4,
+      "slug": "windows-and-chunks--slidingfixed-size-views-over-slices",
+      "text": "windows and chunks — sliding/fixed-size views over slices"
+    },
+    {
+      "depth": 4,
+      "slug": "fold--accumulate-into-a-single-value-replaces-stdaccumulate",
+      "text": "fold — accumulate into a single value (replaces std::accumulate)"
+    },
+    {
+      "depth": 4,
+      "slug": "scan--stateful-transform-running-total-delta-detection",
+      "text": "scan — stateful transform (running total, delta detection)"
+    },
+    {
+      "depth": 4,
+      "slug": "quick-reference-c-loop--rust-iterator",
+      "text": "Quick reference: C++ loop → Rust iterator"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-iterator-chains",
+      "text": "Exercise: Iterator chains"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-iterators-3",
+      "text": "Rust iterators"
+    }
+  ],
+  "localLinks": [
+    "int x",
+    "/books/c-cpp-book/ch17-3-collapsing-assignment-pyramids#collapsing-assignment-pyramids-with-closures"
+  ],
+  "mermaidCount": 0,
+  "order": 19,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 14,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "rust-closures",
+      "text": "Rust closures"
+    },
+    {
+      "depth": 3,
+      "slug": "iterator-power-tools-the-methods-that-replace-c-loops",
+      "text": "Iterator power tools: the methods that replace C++ loops"
+    },
+    {
+      "depth": 4,
+      "slug": "enumerate--index--value-replaces-for-int-i--0-",
+      "text": "enumerate — index + value (replaces for (int i = 0; ...))"
+    },
+    {
+      "depth": 4,
+      "slug": "zip--pair-elements-from-two-iterators-replaces-parallel-index-loops",
+      "text": "zip — pair elements from two iterators (replaces parallel index loops)"
+    },
+    {
+      "depth": 4,
+      "slug": "flat_map--map--flatten-nested-collections",
+      "text": "flat_map — map + flatten nested collections"
+    },
+    {
+      "depth": 4,
+      "slug": "chain--concatenate-two-iterators",
+      "text": "chain — concatenate two iterators"
+    },
+    {
+      "depth": 4,
+      "slug": "windows-and-chunks--slidingfixed-size-views-over-slices",
+      "text": "windows and chunks — sliding/fixed-size views over slices"
+    },
+    {
+      "depth": 4,
+      "slug": "fold--accumulate-into-a-single-value-replaces-stdaccumulate",
+      "text": "fold — accumulate into a single value (replaces std::accumulate)"
+    },
+    {
+      "depth": 4,
+      "slug": "scan--stateful-transform-running-total-delta-detection",
+      "text": "scan — stateful transform (running total, delta detection)"
+    },
+    {
+      "depth": 4,
+      "slug": "quick-reference-c-loop--rust-iterator",
+      "text": "Quick reference: C++ loop → Rust iterator"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-iterator-chains",
+      "text": "Exercise: Iterator chains"
+    }
+  ],
+  "solutionCount": 3,
+  "sourcePath": "c-cpp-book/src/ch12-closures.md",
+  "summaryLabel": "12. Closures",
+  "title": "Rust closures",
+  "titleRaw": "Rust closures",
+  "totalCodeBlockCount": 28,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 683
+}

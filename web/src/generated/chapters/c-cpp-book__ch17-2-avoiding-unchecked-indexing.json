@@ -1,0 +1,258 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch17-2-avoiding-unchecked-indexing",
+  "chapterSlug": "ch17-2-avoiding-unchecked-indexing",
+  "codeLanguages": [
+    "cpp",
+    "rust",
+    "json"
+  ],
+  "content": "## Avoiding unchecked indexing\n\n> **What you'll learn:** Why `vec[i]` is dangerous in Rust (panics on out-of-bounds), and safe alternatives like `.get()`, iterators, and `entry()` API for `HashMap`. Replaces C++'s undefined behavior with explicit handling.\n\n- In C++, `vec[i]` and `map[key]` have undefined behavior / auto-insert on missing keys. Rust's `[]` panics on out-of-bounds.\n- **Rule**: Use `.get()` instead of `[]` unless you can *prove* the index is valid.\n\n### C++ → Rust comparison\n```cpp\n// C++ — silent UB or insertion\nstd::vector<int> v = {1, 2, 3};\nint x = v[10];        // UB! No bounds check with operator[]\n\nstd::map<std::string, int> m;\nint y = m[\"missing\"]; // Silently inserts key with value 0!\n```\n\n```rust\n// Rust — safe alternatives\nlet v = vec![1, 2, 3];\n\n// Bad: panics if index out of bounds\n// let x = v[10];\n\n// Good: returns Option<&i32>\nlet x = v.get(10);              // None — no panic\nlet x = v.get(1).copied().unwrap_or(0);  // 2, or 0 if missing\n```\n\n### Real example: safe byte parsing from production Rust code\n```rust\n// Example: diagnostics.rs\n// Parsing a binary SEL record — buffer might be shorter than expected\nlet sensor_num = bytes.get(7).copied().unwrap_or(0);\nlet ppin = cpu_ppin.get(i).map(|s| s.as_str()).unwrap_or(\"\");\n```\n\n### Real example: chained safe lookups with `.and_then()`\n```rust\n// Example: profile.rs — double lookup: HashMap → Vec\npub fn get_processor(&self, location: &str) -> Option<&Processor> {\n    self.processor_by_location\n        .get(location)                              // HashMap → Option<&usize>\n        .and_then(|&idx| self.processors.get(idx))   // Vec → Option<&Processor>\n}\n// Both lookups return Option — no panics, no UB\n```\n\n### Real example: safe JSON navigation\n```rust\n// Example: framework.rs — every JSON key returns Option\nlet manufacturer = product_fru\n    .get(\"Manufacturer\")            // Option<&Value>\n    .and_then(|v| v.as_str())       // Option<&str>\n    .unwrap_or(UNKNOWN_VALUE)       // &str (safe fallback)\n    .to_string();\n```\nCompare to the C++ pattern: `json[\"SystemInfo\"][\"ProductFru\"][\"Manufacturer\"]` — any missing key throws `nlohmann::json::out_of_range`.\n\n### When `[]` is acceptable\n- **After a bounds check**: `if i < v.len() { v[i] }`\n- **In tests**: Where panicking is the desired behavior\n- **With constants**: `let first = v[0];` right after `assert!(!v.is_empty());`\n\n----\n\n## Safe value extraction with unwrap_or\n\n- `unwrap()` panics on `None` / `Err`. In production code, prefer the safe alternatives.\n\n### The unwrap family\n| **Method** | **Behavior on None/Err** | **Use When** |\n|-----------|------------------------|-------------|\n| `.unwrap()` | **Panics** | Tests only, or provably infallible |\n| `.expect(\"msg\")` | Panics with message | When panic is justified, explain why |\n| `.unwrap_or(default)` | Returns `default` | You have a cheap constant fallback |\n| `.unwrap_or_else(\\|\\| expr)` | Calls closure | Fallback is expensive to compute |\n| `.unwrap_or_default()` | Returns `Default::default()` | Type implements `Default` |\n\n### Real example: parsing with safe defaults\n```rust\n// Example: peripherals.rs\n// Regex capture groups might not match — provide safe fallbacks\nlet bus_hex = caps.get(1).map(|m| m.as_str()).unwrap_or(\"00\");\nlet fw_status = caps.get(5).map(|m| m.as_str()).unwrap_or(\"0x0\");\nlet bus = u8::from_str_radix(bus_hex, 16).unwrap_or(0);\n```\n\n### Real example: `unwrap_or_else` with fallback struct\n```rust\n// Example: framework.rs\n// Full function wraps logic in an Option-returning closure;\n// if anything fails, return a default struct:\n(|| -> Option<BaseboardFru> {\n    let content = std::fs::read_to_string(path).ok()?;\n    let json: serde_json::Value = serde_json::from_str(&content).ok()?;\n    // ... extract fields with .get()? chains\n    Some(baseboard_fru)\n})()\n.unwrap_or_else(|| BaseboardFru {\n    manufacturer: String::new(),\n    model: String::new(),\n    product_part_number: String::new(),\n    serial_number: String::new(),\n    asset_tag: String::new(),\n})\n```\n\n### Real example: `unwrap_or_default` on config deserialization\n```rust\n// Example: framework.rs\n// If JSON config parsing fails, fall back to Default — no crash\nOk(json) => serde_json::from_str(&json).unwrap_or_default(),\n```\nThe C++ equivalent would be a `try/catch` around `nlohmann::json::parse()` with manual default construction in the catch block.\n\n----\n\n## Functional transforms: map, map_err, find_map\n\n- These methods on `Option` and `Result` let you transform the contained value without unwrapping, replacing nested `if/else` with linear chains.\n\n### Quick reference\n| **Method** | **On** | **Does** | **C++ Equivalent** |\n|-----------|-------|---------|-------------------|\n| `.map(\\|v\\| ...)` | `Option` / `Result` | Transform the `Some`/`Ok` value | `if (opt) { *opt = transform(*opt); }` |\n| `.map_err(\\|e\\| ...)` | `Result` | Transform the `Err` value | Adding context to catch block |\n| `.and_then(\\|v\\| ...)` | `Option` / `Result` | Chain operations that return `Option`/`Result` | Nested if-checks |\n| `.find_map(\\|v\\| ...)` | Iterator | `find` + `map` in one pass | Loop with `if + break` |\n| `.filter(\\|v\\| ...)` | `Option` / Iterator | Keep only values matching predicate | `if (!predicate) return nullopt;` |\n| `.ok()?` | `Result` | Convert `Result → Option` and propagate `None` | `if (result.has_error()) return nullopt;` |\n\n### Real example: `.and_then()` chain for JSON field extraction\n```rust\n// Example: framework.rs — finding serial number with fallbacks\nlet sys_info = json.get(\"SystemInfo\")?;\n\n// Try BaseboardFru.BoardSerialNumber first\nif let Some(serial) = sys_info\n    .get(\"BaseboardFru\")\n    .and_then(|b| b.get(\"BoardSerialNumber\"))\n    .and_then(|v| v.as_str())\n    .filter(valid_serial)     // Only accept non-empty, valid serials\n{\n    return Some(serial.to_string());\n}\n\n// Fallback to BoardFru.SerialNumber\nsys_info\n    .get(\"BoardFru\")\n    .and_then(|b| b.get(\"SerialNumber\"))\n    .and_then(|v| v.as_str())\n    .filter(valid_serial)\n    .map(|s| s.to_string())   // Convert &str → String only if Some\n```\nIn C++ this would be a pyramid of `if (json.contains(\"BaseboardFru\")) { if (json[\"BaseboardFru\"].contains(\"BoardSerialNumber\")) { ... } }`.\n\n### Real example: `find_map` — search + transform in one pass\n```rust\n// Example: context.rs — find SDR record matching sensor + owner\npub fn find_for_event(&self, sensor_number: u8, owner_id: u8) -> Option<&SdrRecord> {\n    self.by_sensor.get(&sensor_number).and_then(|indices| {\n        indices.iter().find_map(|&i| {\n            let record = &self.records[i];\n            if record.sensor_owner_id() == Some(owner_id) {\n                Some(record)\n            } else {\n                None\n            }\n        })\n    })\n}\n```\n`find_map` is `find` + `map` fused: it stops at the first match and transforms it. The C++ equivalent is a `for` loop with an `if` + `break`.\n\n### Real example: `map_err` for error context\n```rust\n// Example: main.rs — add context to errors before propagating\nlet json_str = serde_json::to_string_pretty(&config)\n    .map_err(|e| format!(\"Failed to serialize config: {}\", e))?;\n```\nTransforms a `serde_json::Error` into a descriptive `String` error that includes context about *what* failed.\n\n----\n\n## JSON handling: nlohmann::json → serde\n\n- C++ teams typically use `nlohmann::json` for JSON parsing. Rust uses **serde** + **serde_json** — which is more powerful because the JSON schema is encoded *in the type system*.\n\n### C++ (nlohmann) vs Rust (serde) comparison\n\n```cpp\n// C++ with nlohmann::json — runtime field access\n#include <nlohmann/json.hpp>\nusing json = nlohmann::json;\n\nstruct Fan {\n    std::string logical_id;\n    std::vector<std::string> sensor_ids;\n};\n\nFan parse_fan(const json& j) {\n    Fan f;\n    f.logical_id = j.at(\"LogicalID\").get<std::string>();    // throws if missing\n    if (j.contains(\"SDRSensorIdHexes\")) {                   // manual default handling\n        f.sensor_ids = j[\"SDRSensorIdHexes\"].get<std::vector<std::string>>();\n    }\n    return f;\n}\n```\n\n```rust\n// Rust with serde — compile-time schema, automatic field mapping\nuse serde::{Serialize, Deserialize};\n\n#[derive(Debug, Clone, Serialize, Deserialize)]\npub struct Fan {\n    pub logical_id: String,\n    #[serde(rename = \"SDRSensorIdHexes\", default)]  // JSON key → Rust field\n    pub sensor_ids: Vec<String>,                     // Missing → empty Vec\n    #[serde(default)]\n    pub sensor_names: Vec<String>,                   // Missing → empty Vec\n}\n\n// One line replaces the entire parse function:\nlet fan: Fan = serde_json::from_str(json_str)?;\n```\n\n### Key serde attributes (real examples from production Rust code)\n\n| **Attribute** | **Purpose** | **C++ Equivalent** |\n|--------------|------------|--------------------|\n| `#[serde(default)]` | Use `Default::default()` for missing fields | `if (j.contains(key)) { ... } else { default; }` |\n| `#[serde(rename = \"Key\")]` | Map JSON key name to Rust field name | Manual `j.at(\"Key\")` access |\n| `#[serde(flatten)]` | Absorb unknown keys into `HashMap` | `for (auto& [k,v] : j.items()) { ... }` |\n| `#[serde(skip)]` | Don't serialize/deserialize this field | Not storing in JSON |\n| `#[serde(tag = \"type\")]` | Internally tagged enum (discriminator field) | `if (j[\"type\"] == \"gpu\") { ... }` |\n\n### Real example: full config struct\n```rust\n// Example: diag.rs\n#[derive(Debug, Clone, Serialize, Deserialize)]\npub struct DiagConfig {\n    pub sku: SkuConfig,\n    #[serde(default)]\n    pub level: DiagLevel,            // Missing → DiagLevel::default()\n    #[serde(default)]\n    pub modules: ModuleConfig,       // Missing → ModuleConfig::default()\n    #[serde(default)]\n    pub output_dir: String,          // Missing → \"\"\n    #[serde(default, flatten)]\n    pub options: HashMap<String, serde_json::Value>,  // Absorbs unknown keys\n}\n\n// Loading is 3 lines (vs ~20+ in C++ with nlohmann):\nlet content = std::fs::read_to_string(path)?;\nlet config: DiagConfig = serde_json::from_str(&content)?;\nOk(config)\n```\n\n### Enum deserialization with `#[serde(tag = \"type\")]`\n```rust\n// Example: components.rs\n#[derive(Debug, Clone, Serialize, Deserialize)]\n#[serde(tag = \"type\")]                   // JSON: {\"type\": \"Gpu\", \"product\": ...}\npub enum PcieDeviceKind {\n    Gpu { product: GpuProduct, manufacturer: GpuManufacturer },\n    Nic { product: NicProduct, manufacturer: NicManufacturer },\n    NvmeDrive { drive_type: StorageDriveType, capacity_gb: u32 },\n    // ... 9 more variants\n}\n// serde automatically dispatches on the \"type\" field — no manual if/else chain\n```\nThe C++ equivalent would be: `if (j[\"type\"] == \"Gpu\") { parse_gpu(j); } else if (j[\"type\"] == \"Nic\") { parse_nic(j); } ...`\n\n# Exercise: JSON deserialization with serde\n\n- Define a `ServerConfig` struct that can be deserialized from the following JSON:\n```json\n{\n    \"hostname\": \"diag-node-01\",\n    \"port\": 8080,\n    \"debug\": true,\n    \"modules\": [\"accel_diag\", \"nic_diag\", \"cpu_diag\"]\n}\n```\n- Use `#[derive(Deserialize)]` and `serde_json::from_str()` to parse it\n- Add `#[serde(default)]` to `debug` so it defaults to `false` if missing\n- **Bonus**: Add an `enum DiagLevel { Quick, Full, Extended }` field with `#[serde(default)]` that defaults to `Quick`\n\n**Starter code** (requires `cargo add serde --features derive` and `cargo add serde_json`):\n```rust\nuse serde::Deserialize;\n\n// TODO: Define DiagLevel enum with Default impl\n\n// TODO: Define ServerConfig struct with serde attributes\n\nfn main() {\n    let json_input = r#\"{\n        \"hostname\": \"diag-node-01\",\n        \"port\": 8080,\n        \"debug\": true,\n        \"modules\": [\"accel_diag\", \"nic_diag\", \"cpu_diag\"]\n    }\"#;\n\n    // TODO: Deserialize and print the config\n    // TODO: Try parsing JSON with \"debug\" field missing — verify it defaults to false\n}\n```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nuse serde::Deserialize;\n\n#[derive(Debug, Deserialize, Default)]\nenum DiagLevel {\n    #[default]\n    Quick,\n    Full,\n    Extended,\n}\n\n#[derive(Debug, Deserialize)]\nstruct ServerConfig {\n    hostname: String,\n    port: u16,\n    #[serde(default)]       // defaults to false if missing\n    debug: bool,\n    modules: Vec<String>,\n    #[serde(default)]       // defaults to DiagLevel::Quick if missing\n    level: DiagLevel,\n}\n\nfn main() {\n    let json_input = r#\"{\n        \"hostname\": \"diag-node-01\",\n        \"port\": 8080,\n        \"debug\": true,\n        \"modules\": [\"accel_diag\", \"nic_diag\", \"cpu_diag\"]\n    }\"#;\n\n    let config: ServerConfig = serde_json::from_str(json_input)\n        .expect(\"Failed to parse JSON\");\n    println!(\"{config:#?}\");\n\n    // Test with missing optional fields\n    let minimal = r#\"{\n        \"hostname\": \"node-02\",\n        \"port\": 9090,\n        \"modules\": []\n    }\"#;\n    let config2: ServerConfig = serde_json::from_str(minimal)\n        .expect(\"Failed to parse minimal JSON\");\n    println!(\"debug (default): {}\", config2.debug);    // false\n    println!(\"level (default): {:?}\", config2.level);  // Quick\n}\n// Output:\n// ServerConfig {\n//     hostname: \"diag-node-01\",\n//     port: 8080,\n//     debug: true,\n//     modules: [\"accel_diag\", \"nic_diag\", \"cpu_diag\"],\n//     level: Quick,\n// }\n// debug (default): false\n// level (default): Quick\n```\n\n</details>\n\n----\n\n\n",
+  "contentPlain": "Avoiding unchecked indexing What you'll learn: Why vec[i] is dangerous in Rust (panics on out-of-bounds), and safe alternatives like .get(), iterators, and entry() API for HashMap. Replaces C++'s undefined behavior with explicit handling. - In C++, vec[i] and map[key] have undefined behavior / auto-insert on missing keys. Rust's [] panics on out-of-bounds. - Rule: Use .get() instead of [] unless you can prove the index is valid. C++ → Rust comparison Real example: safe byte parsing from production Rust code Real example: chained safe lookups with .andthen() Real example: safe JSON navigation Compare to the C++ pattern: json[\"SystemInfo\"][\"ProductFru\"][\"Manufacturer\"] — any missing key throws nlohmann::json::outofrange. When [] is acceptable - After a bounds check: if i Solution (click to expand) ----",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "// C++ — silent UB or insertion",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "avoiding-unchecked-indexing",
+      "text": "Avoiding unchecked indexing"
+    },
+    {
+      "depth": 3,
+      "slug": "c--rust-comparison",
+      "text": "C++ → Rust comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-safe-byte-parsing-from-production-rust-code",
+      "text": "Real example: safe byte parsing from production Rust code"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-chained-safe-lookups-with-and_then",
+      "text": "Real example: chained safe lookups with .and_then()"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-safe-json-navigation",
+      "text": "Real example: safe JSON navigation"
+    },
+    {
+      "depth": 3,
+      "slug": "when--is-acceptable",
+      "text": "When [] is acceptable"
+    },
+    {
+      "depth": 2,
+      "slug": "safe-value-extraction-with-unwrap_or",
+      "text": "Safe value extraction with unwrap_or"
+    },
+    {
+      "depth": 3,
+      "slug": "the-unwrap-family",
+      "text": "The unwrap family"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-parsing-with-safe-defaults",
+      "text": "Real example: parsing with safe defaults"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-unwrap_or_else-with-fallback-struct",
+      "text": "Real example: unwrap_or_else with fallback struct"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-unwrap_or_default-on-config-deserialization",
+      "text": "Real example: unwrap_or_default on config deserialization"
+    },
+    {
+      "depth": 2,
+      "slug": "functional-transforms-map-map_err-find_map",
+      "text": "Functional transforms: map, map_err, find_map"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference",
+      "text": "Quick reference"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-and_then-chain-for-json-field-extraction",
+      "text": "Real example: .and_then() chain for JSON field extraction"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-find_map--search--transform-in-one-pass",
+      "text": "Real example: find_map — search + transform in one pass"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-map_err-for-error-context",
+      "text": "Real example: map_err for error context"
+    },
+    {
+      "depth": 2,
+      "slug": "json-handling-nlohmannjson--serde",
+      "text": "JSON handling: nlohmann::json → serde"
+    },
+    {
+      "depth": 3,
+      "slug": "c-nlohmann-vs-rust-serde-comparison",
+      "text": "C++ (nlohmann) vs Rust (serde) comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "key-serde-attributes-real-examples-from-production-rust-code",
+      "text": "Key serde attributes (real examples from production Rust code)"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-full-config-struct",
+      "text": "Real example: full config struct"
+    },
+    {
+      "depth": 3,
+      "slug": "enum-deserialization-with-serdetag--type",
+      "text": "Enum deserialization with #[serde(tag = \"type\")]"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-json-deserialization-with-serde",
+      "text": "Exercise: JSON deserialization with serde"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 29,
+  "partTitle": "Part III — Best Practices & Reference",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 15,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "avoiding-unchecked-indexing",
+      "text": "Avoiding unchecked indexing"
+    },
+    {
+      "depth": 3,
+      "slug": "c--rust-comparison",
+      "text": "C++ → Rust comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-safe-byte-parsing-from-production-rust-code",
+      "text": "Real example: safe byte parsing from production Rust code"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-chained-safe-lookups-with-and_then",
+      "text": "Real example: chained safe lookups with .and_then()"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-safe-json-navigation",
+      "text": "Real example: safe JSON navigation"
+    },
+    {
+      "depth": 3,
+      "slug": "when--is-acceptable",
+      "text": "When [] is acceptable"
+    },
+    {
+      "depth": 2,
+      "slug": "safe-value-extraction-with-unwrap_or",
+      "text": "Safe value extraction with unwrap_or"
+    },
+    {
+      "depth": 3,
+      "slug": "the-unwrap-family",
+      "text": "The unwrap family"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-parsing-with-safe-defaults",
+      "text": "Real example: parsing with safe defaults"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-unwrap_or_else-with-fallback-struct",
+      "text": "Real example: unwrap_or_else with fallback struct"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-unwrap_or_default-on-config-deserialization",
+      "text": "Real example: unwrap_or_default on config deserialization"
+    },
+    {
+      "depth": 2,
+      "slug": "functional-transforms-map-map_err-find_map",
+      "text": "Functional transforms: map, map_err, find_map"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference",
+      "text": "Quick reference"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-and_then-chain-for-json-field-extraction",
+      "text": "Real example: .and_then() chain for JSON field extraction"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-find_map--search--transform-in-one-pass",
+      "text": "Real example: find_map — search + transform in one pass"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-map_err-for-error-context",
+      "text": "Real example: map_err for error context"
+    },
+    {
+      "depth": 2,
+      "slug": "json-handling-nlohmannjson--serde",
+      "text": "JSON handling: nlohmann::json → serde"
+    },
+    {
+      "depth": 3,
+      "slug": "c-nlohmann-vs-rust-serde-comparison",
+      "text": "C++ (nlohmann) vs Rust (serde) comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "key-serde-attributes-real-examples-from-production-rust-code",
+      "text": "Key serde attributes (real examples from production Rust code)"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-full-config-struct",
+      "text": "Real example: full config struct"
+    },
+    {
+      "depth": 3,
+      "slug": "enum-deserialization-with-serdetag--type",
+      "text": "Enum deserialization with #[serde(tag = \"type\")]"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "c-cpp-book/src/ch17-2-avoiding-unchecked-indexing.md",
+  "summaryLabel": "Avoiding Unchecked Indexing",
+  "title": "Avoiding unchecked indexing",
+  "titleRaw": "Avoiding unchecked indexing",
+  "totalCodeBlockCount": 36,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 120
+}

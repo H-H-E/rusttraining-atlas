@@ -1,0 +1,83 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch03-1-true-immutability-vs-record-illusions",
+  "chapterSlug": "ch03-1-true-immutability-vs-record-illusions",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## True Immutability vs Record Illusions\n\n> **What you'll learn:** Why C# `record` types aren't truly immutable (mutable fields, reflection bypass),\n> how Rust enforces real immutability at compile time, and when to use interior mutability patterns.\n>\n> **Difficulty:** 🟡 Intermediate\n\n### C# Records - Immutability Theater\n```csharp\n// C# records look immutable but have escape hatches\npublic record Person(string Name, int Age, List<string> Hobbies);\n\nvar person = new Person(\"John\", 30, new List<string> { \"reading\" });\n\n// These all \"look\" like they create new instances:\nvar older = person with { Age = 31 };  // New record\nvar renamed = person with { Name = \"Jonathan\" };  // New record\n\n// But the reference types are still mutable!\nperson.Hobbies.Add(\"gaming\");  // Mutates the original!\nConsole.WriteLine(older.Hobbies.Count);  // 2 - older person affected!\nConsole.WriteLine(renamed.Hobbies.Count); // 2 - renamed person also affected!\n\n// Init-only properties can still be set via reflection\ntypeof(Person).GetProperty(\"Age\")?.SetValue(person, 25);\n\n// Collection expressions help but don't solve the fundamental issue\npublic record BetterPerson(string Name, int Age, IReadOnlyList<string> Hobbies);\n\nvar betterPerson = new BetterPerson(\"Jane\", 25, new List<string> { \"painting\" });\n// Still mutable via casting: \n((List<string>)betterPerson.Hobbies).Add(\"hacking the system\");\n\n// Even \"immutable\" collections aren't truly immutable\nusing System.Collections.Immutable;\npublic record SafePerson(string Name, int Age, ImmutableList<string> Hobbies);\n// This is better, but requires discipline and has performance overhead\n```\n\n### Rust - True Immutability by Default\n```rust\n#[derive(Debug, Clone)]\nstruct Person {\n    name: String,\n    age: u32,\n    hobbies: Vec<String>,\n}\n\nlet person = Person {\n    name: \"John\".to_string(),\n    age: 30,\n    hobbies: vec![\"reading\".to_string()],\n};\n\n// This simply won't compile:\n// person.age = 31;  // ERROR: cannot assign to immutable field\n// person.hobbies.push(\"gaming\".to_string());  // ERROR: cannot borrow as mutable\n\n// To modify, you must explicitly opt-in with 'mut':\nlet mut older_person = person.clone();\nolder_person.age = 31;  // Now it's clear this is mutation\n\n// Or use functional update patterns:\nlet renamed = Person {\n    name: \"Jonathan\".to_string(),\n    ..person  // Copies other fields (move semantics apply)\n};\n\n// The original is guaranteed unchanged (until moved):\nprintln!(\"{:?}\", person.hobbies);  // Always [\"reading\"] - immutable\n\n// Structural sharing with efficient immutable data structures\nuse std::rc::Rc;\n\n#[derive(Debug, Clone)]\nstruct EfficientPerson {\n    name: String,\n    age: u32,\n    hobbies: Rc<Vec<String>>,  // Shared, immutable reference\n}\n\n// Creating new versions shares data efficiently\nlet person1 = EfficientPerson {\n    name: \"Alice\".to_string(),\n    age: 30,\n    hobbies: Rc::new(vec![\"reading\".to_string(), \"cycling\".to_string()]),\n};\n\nlet person2 = EfficientPerson {\n    name: \"Bob\".to_string(),\n    age: 25,\n    hobbies: Rc::clone(&person1.hobbies),  // Shared reference, no deep copy\n};\n```\n\n```mermaid\ngraph TD\n    subgraph \"C# Records - Shallow Immutability\"\n        CS_RECORD[\"record Person(...)\"]\n        CS_WITH[\"with expressions\"]\n        CS_SHALLOW[\"⚠️ Only top-level immutable\"]\n        CS_REF_MUT[\"❌ Reference types still mutable\"]\n        CS_REFLECTION[\"❌ Reflection can bypass\"]\n        CS_RUNTIME[\"❌ Runtime surprises\"]\n        CS_DISCIPLINE[\"😓 Requires team discipline\"]\n        \n        CS_RECORD --> CS_WITH\n        CS_WITH --> CS_SHALLOW\n        CS_SHALLOW --> CS_REF_MUT\n        CS_RECORD --> CS_REFLECTION\n        CS_REF_MUT --> CS_RUNTIME\n        CS_RUNTIME --> CS_DISCIPLINE\n    end\n    \n    subgraph \"Rust - True Immutability\"\n        RUST_STRUCT[\"struct Person { ... }\"]\n        RUST_DEFAULT[\"✅ Immutable by default\"]\n        RUST_COMPILE[\"✅ Compile-time enforcement\"]\n        RUST_MUT[\"🔒 Explicit 'mut' required\"]\n        RUST_MOVE[\"🔄 Move semantics\"]\n        RUST_ZERO[\"⚡ Zero runtime overhead\"]\n        RUST_SAFE[\"🛡️ Memory safe\"]\n        \n        RUST_STRUCT --> RUST_DEFAULT\n        RUST_DEFAULT --> RUST_COMPILE\n        RUST_COMPILE --> RUST_MUT\n        RUST_MUT --> RUST_MOVE\n        RUST_MOVE --> RUST_ZERO\n        RUST_ZERO --> RUST_SAFE\n    end\n    \n    style CS_REF_MUT fill:#ffcdd2,color:#000\n    style CS_REFLECTION fill:#ffcdd2,color:#000\n    style CS_RUNTIME fill:#ffcdd2,color:#000\n    style RUST_COMPILE fill:#c8e6c9,color:#000\n    style RUST_ZERO fill:#c8e6c9,color:#000\n    style RUST_SAFE fill:#c8e6c9,color:#000\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Prove the Immutability</strong> (click to expand)</summary>\n\nA C# colleague claims their `record` is immutable. Translate this C# code to Rust and explain why Rust's version is truly immutable:\n\n```csharp\npublic record Config(string Host, int Port, List<string> AllowedOrigins);\n\nvar config = new Config(\"localhost\", 8080, new List<string> { \"example.com\" });\n// \"Immutable\" record... but:\nconfig.AllowedOrigins.Add(\"evil.com\"); // Compiles! List is mutable.\n```\n\n1. Create an equivalent Rust struct that is **truly** immutable\n2. Show that attempting to mutate `allowed_origins` is a **compile error**\n3. Write a function that creates a modified copy (new host) without mutation\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\n#[derive(Debug, Clone)]\nstruct Config {\n    host: String,\n    port: u16,\n    allowed_origins: Vec<String>,\n}\n\nimpl Config {\n    fn with_host(&self, host: impl Into<String>) -> Self {\n        Config {\n            host: host.into(),\n            ..self.clone()\n        }\n    }\n}\n\nfn main() {\n    let config = Config {\n        host: \"localhost\".into(),\n        port: 8080,\n        allowed_origins: vec![\"example.com\".into()],\n    };\n\n    // config.allowed_origins.push(\"evil.com\".into());\n    // ❌ ERROR: cannot borrow `config.allowed_origins` as mutable\n\n    let production = config.with_host(\"prod.example.com\");\n    println!(\"Dev: {:?}\", config);       // original unchanged\n    println!(\"Prod: {:?}\", production);  // new copy with different host\n}\n```\n\n**Key insight**: In Rust, `let config = ...` (no `mut`) makes the *entire value tree* immutable — including nested `Vec`. C# records only make the *reference* immutable, not the contents.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "True Immutability vs Record Illusions What you'll learn: Why C# record types aren't truly immutable (mutable fields, reflection bypass), how Rust enforces real immutability at compile time, and when to use interior mutability patterns. Difficulty: 🟡 Intermediate C# Records - Immutability Theater Rust - True Immutability by Default --- Exercises 🏋️ Exercise: Prove the Immutability (click to expand) A C# colleague claims their record is immutable. Translate this C# code to Rust and explain why Rust's version is truly immutable: 1. Create an equivalent Rust struct that is truly immutable 2. Show that attempting to mutate allowedorigins is a compile error 3. Write a function that creates a modified copy (new host) without mutation 🔑 Solution Key insight: In Rust, let config = ... (no mut) makes the entire value tree immutable — including nested Vec. C# records only make the reference immutable, not the contents.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "true-immutability-vs-record-illusions",
+      "text": "True Immutability vs Record Illusions"
+    },
+    {
+      "depth": 3,
+      "slug": "c-records---immutability-theater",
+      "text": "C# Records - Immutability Theater"
+    },
+    {
+      "depth": 3,
+      "slug": "rust---true-immutability-by-default",
+      "text": "Rust - True Immutability by Default"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 6,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 2,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "true-immutability-vs-record-illusions",
+      "text": "True Immutability vs Record Illusions"
+    },
+    {
+      "depth": 3,
+      "slug": "c-records---immutability-theater",
+      "text": "C# Records - Immutability Theater"
+    },
+    {
+      "depth": 3,
+      "slug": "rust---true-immutability-by-default",
+      "text": "Rust - True Immutability by Default"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch03-1-true-immutability-vs-record-illusions.md",
+  "summaryLabel": "True Immutability vs Record Illusions",
+  "title": "True Immutability vs Record Illusions",
+  "titleRaw": "True Immutability vs Record Illusions",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 146
+}

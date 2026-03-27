@@ -1,0 +1,172 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch16-1-case-study-lifetime-borrowing",
+  "chapterSlug": "ch16-1-case-study-lifetime-borrowing",
+  "codeLanguages": [
+    "cpp",
+    "rust"
+  ],
+  "content": "# Case Study 3: Framework communication → Lifetime borrowing\n\n> **What you'll learn:** How to convert C++ raw-pointer framework communication patterns to Rust's lifetime-based borrowing system, eliminating dangling pointer risks while maintaining zero-cost abstractions.\n\n## The C++ Pattern: Raw Pointer to Framework\n```cpp\n// C++ original: Every diagnostic module stores a raw pointer to the framework\nclass DiagBase {\nprotected:\n    DiagFramework* m_pFramework;  // Raw pointer — who owns this?\npublic:\n    DiagBase(DiagFramework* fw) : m_pFramework(fw) {}\n    \n    void LogEvent(uint32_t code, const std::string& msg) {\n        m_pFramework->GetEventLog()->Record(code, msg);  // Hope it's still alive!\n    }\n};\n// Problem: m_pFramework is a raw pointer with no lifetime guarantee\n// If framework is destroyed while modules still reference it → UB\n```\n\n## The Rust Solution: DiagContext with Lifetime Borrowing\n```rust\n// Example: module.rs — Borrow, don't store\n\n/// Context passed to diagnostic modules during execution.\n/// The lifetime 'a guarantees the framework outlives the context.\npub struct DiagContext<'a> {\n    pub der_log: &'a mut EventLogManager,\n    pub config: &'a ModuleConfig,\n    pub framework_opts: &'a HashMap<String, String>,\n}\n\n/// Modules receive context as a parameter — never store framework pointers\npub trait DiagModule {\n    fn id(&self) -> &str;\n    fn execute(&mut self, ctx: &mut DiagContext) -> DiagResult<()>;\n    fn pre_execute(&mut self, _ctx: &mut DiagContext) -> DiagResult<()> {\n        Ok(())\n    }\n    fn post_execute(&mut self, _ctx: &mut DiagContext) -> DiagResult<()> {\n        Ok(())\n    }\n}\n```\n\n### Key Insight\n- C++ modules **store** a pointer to the framework (danger: what if the framework is destroyed first?)\n- Rust modules **receive** a context as a function parameter — the borrow checker guarantees the framework is alive during the call\n- No raw pointers, no lifetime ambiguity, no \"hope it's still alive\"\n\n----\n\n# Case Study 4: God object → Composable state\n\n## The C++ Pattern: Monolithic Framework Class\n```cpp\n// C++ original: The framework is god object\nclass DiagFramework {\n    // Health-monitor trap processing\n    std::vector<AlertTriggerInfo> m_alertTriggers;\n    std::vector<WarnTriggerInfo> m_warnTriggers;\n    bool m_healthMonHasBootTimeError;\n    uint32_t m_healthMonActionCounter;\n    \n    // GPU diagnostics\n    std::map<uint32_t, GpuPcieInfo> m_gpuPcieMap;\n    bool m_isRecoveryContext;\n    bool m_healthcheckDetectedDevices;\n    // ... 30+ more GPU-related fields\n    \n    // PCIe tree\n    std::shared_ptr<CPcieTreeLinux> m_pPcieTree;\n    \n    // Event logging\n    CEventLogMgr* m_pEventLogMgr;\n    \n    // ... several other methods\n    void HandleGpuEvents();\n    void HandleNicEvents();\n    void RunGpuDiag();\n    // Everything depends on everything\n};\n```\n\n## The Rust Solution: Composable State Structs\n```rust\n// Example: main.rs — State decomposed into focused structs\n\n#[derive(Default)]\nstruct HealthMonitorState {\n    alert_triggers: Vec<AlertTriggerInfo>,\n    warn_triggers: Vec<WarnTriggerInfo>,\n    health_monitor_action_counter: u32,\n    health_monitor_has_boot_time_error: bool,\n    // Only health-monitor-related fields\n}\n\n#[derive(Default)]\nstruct GpuDiagState {\n    gpu_pcie_map: HashMap<u32, GpuPcieInfo>,\n    is_recovery_context: bool,\n    healthcheck_detected_devices: bool,\n    // Only GPU-related fields\n}\n\n/// The framework composes these states rather than owning everything flat\nstruct DiagFramework {\n    ctx: DiagContext,             // Execution context\n    args: Args,                   // CLI arguments\n    pcie_tree: Option<DeviceTree>,  // No shared_ptr needed\n    event_log_mgr: EventLogManager,   // Owned, not raw pointer\n    fc_manager: FcManager,        // Fault code management\n    health: HealthMonitorState,   // Health-monitor state — its own struct\n    gpu: GpuDiagState,           // GPU state — its own struct\n}\n```\n\n### Key Insight\n- **Testability**: Each state struct can be unit-tested independently\n- **Readability**: `self.health.alert_triggers` vs `m_alertTriggers` — clear ownership\n- **Fearless refactoring**: Changing `GpuDiagState` can't accidentally affect health-monitor processing\n- **No method soup**: Functions that only need health-monitor state take `&mut HealthMonitorState`, not the entire framework\n\n----\n\n# Case Study 5: Trait objects — when they ARE right\n\n- Not everything should be an enum! The **diagnostic module plugin system** is a genuine use case for trait objects\n- Why? Because diagnostic modules are **open for extension** — new modules can be added without modifying the framework\n\n```rust\n// Example: framework.rs — Vec<Box<dyn DiagModule>> is correct here\npub struct DiagFramework {\n    modules: Vec<Box<dyn DiagModule>>,        // Runtime polymorphism\n    pre_diag_modules: Vec<Box<dyn DiagModule>>,\n    event_log_mgr: EventLogManager,\n    // ...\n}\n\nimpl DiagFramework {\n    /// Register a diagnostic module — any type implementing DiagModule\n    pub fn register_module(&mut self, module: Box<dyn DiagModule>) {\n        info!(\"Registering module: {}\", module.id());\n        self.modules.push(module);\n    }\n}\n```\n\n### When to Use Each Pattern\n\n| **Use Case** | **Pattern** | **Why** |\n|-------------|-----------|--------|\n| Fixed set of variants known at compile time | `enum` + `match` | Exhaustive checking, no vtable |\n| Hardware event types (Degrade, Fatal, Boot, ...) | `enum GpuEventKind` | All variants known, performance matters |\n| PCIe device types (GPU, NIC, Switch, ...) | `enum PcieDeviceKind` | Fixed set, each variant has different data |\n| Plugin/module system (open for extension) | `Box<dyn Trait>` | New modules added without modifying framework |\n| Test mocking | `Box<dyn Trait>` | Inject test doubles |\n\n### Exercise: Think Before You Translate\nGiven this C++ code:\n```cpp\nclass Shape { public: virtual double area() = 0; };\nclass Circle : public Shape { double r; double area() override { return 3.14*r*r; } };\nclass Rect : public Shape { double w, h; double area() override { return w*h; } };\nstd::vector<std::unique_ptr<Shape>> shapes;\n```\n**Question**: Should the Rust translation use `enum Shape` or `Vec<Box<dyn Shape>>`?\n\n<details><summary>Solution (click to expand)</summary>\n\n**Answer**: `enum Shape` — because the set of shapes is **closed** (known at compile time). You'd only use `Box<dyn Shape>` if users could add new shape types at runtime.\n\n```rust\n// Correct Rust translation:\nenum Shape {\n    Circle { r: f64 },\n    Rect { w: f64, h: f64 },\n}\n\nimpl Shape {\n    fn area(&self) -> f64 {\n        match self {\n            Shape::Circle { r } => std::f64::consts::PI * r * r,\n            Shape::Rect { w, h } => w * h,\n        }\n    }\n}\n\nfn main() {\n    let shapes: Vec<Shape> = vec![\n        Shape::Circle { r: 5.0 },\n        Shape::Rect { w: 3.0, h: 4.0 },\n    ];\n    for shape in &shapes {\n        println!(\"Area: {:.2}\", shape.area());\n    }\n}\n// Output:\n// Area: 78.54\n// Area: 12.00\n```\n\n</details>\n\n----\n\n# Translation metrics and lessons learned\n\n## What We Learned\n1. **Default to enum dispatch** — In ~100K lines of C++, only ~25 uses of `Box<dyn Trait>` were genuinely needed (plugin systems, test mocks). The other ~900 virtual methods became enums with match\n2. **Arena pattern eliminates reference cycles** — `shared_ptr` and `enable_shared_from_this` are symptoms of unclear ownership. Think about who **owns** the data first\n3. **Pass context, don't store pointers** — Lifetime-bounded `DiagContext<'a>` is safer and clearer than storing `Framework*` in every module\n4. **Decompose god objects** — If a struct has 30+ fields, it's probably 3-4 structs wearing a trenchcoat\n5. **The compiler is your pair programmer** — ~400 `dynamic_cast` calls meant ~400 potential runtime failures. Zero `dynamic_cast` equivalents in Rust means zero runtime type errors\n\n## The Hardest Parts\n- **Lifetime annotations**: Getting borrows right takes time when you're used to raw pointers — but once it compiles, it's correct\n- **Fighting the borrow checker**: Wanting `&mut self` in two places at once. Solution: decompose state into separate structs\n- **Resisting literal translation**: The temptation to write `Vec<Box<dyn Base>>` everywhere. Ask: \"Is this set of variants closed?\" → If yes, use enum\n\n## Recommendation for C++ Teams\n1. Start with a small, self-contained module (not the god object)\n2. Translate data structures first, then behavior\n3. Let the compiler guide you — its error messages are excellent\n4. Reach for `enum` before `dyn Trait`\n5. Use the [Rust playground](https://play.rust-lang.org/) to prototype patterns before integrating\n\n----\n\n\n",
+  "contentPlain": "Case Study 3: Framework communication → Lifetime borrowing What you'll learn: How to convert C++ raw-pointer framework communication patterns to Rust's lifetime-based borrowing system, eliminating dangling pointer risks while maintaining zero-cost abstractions. The C++ Pattern: Raw Pointer to Framework The Rust Solution: DiagContext with Lifetime Borrowing Key Insight - C++ modules store a pointer to the framework (danger: what if the framework is destroyed first?) - Rust modules receive a context as a function parameter — the borrow checker guarantees the framework is alive during the call - No raw pointers, no lifetime ambiguity, no \"hope it's still alive\" ---- Case Study 4: God object → Composable state The C++ Pattern: Monolithic Framework Class The Rust Solution: Composable State Structs Key Insight - Testability: Each state struct can be unit-tested independently - Readability: self.health.alerttriggers vs malertTriggers — clear ownership - Fearless refactoring: Changing GpuDiagState can't accidentally affect health-monitor processing - No method soup: Functions that only need health-monitor state take &mut HealthMonitorState, not the entire framework ---- Case Study 5: Trait objects — when they ARE right - Not everything should be an enum! The diagnostic module plugin system is a genuine use case for trait objects - Why? Because diagnostic modules are open for extension — new modules can be added without modifying the framework When to Use Each Pattern | Use Case | Pattern | Why | |-------------|-----------|--------| | Fixed set of variants known at compile time | enum + match | Exhaustive checking, no vtable | | Hardware event types (Degrade, Fatal, Boot, ...) | enum GpuEventKind | All variants known, performance matters | | PCIe device types (GPU, NIC, Switch, ...) | enum PcieDeviceKind | Fixed set, each variant has different data | | Plugin/module system (open for extension) | Box | New modules added without modifying framework | | Test mocking | Box | Inject test doubles | Exercise: Think Before You Translate Given this C++ code: Question: Should the Rust translation use enum Shape or Vec >? Solution (click to expand) Answer: enum Shape — because the set of shapes is closed (known at compile time). You'd only use Box if users could add new shape types at runtime. ---- Translation metrics and lessons learned What We Learned 1. Default to enum dispatch — In 100K lines of C++, only 25 uses of Box were genuinely needed (plugin systems, test mocks). The other 900 virtual methods became enums with match 2. Arena pattern eliminates reference cycles — sharedptr and enablesharedfromthis are symptoms of unclear ownership. Think about who owns the data first 3. Pass context, don't store pointers — Lifetime-bounded DiagContext is safer and clearer than storing Framework in every module 4. Decompose god objects — If a struct has 30+ fields, it's probably 3-4 structs wearing a trenchcoat 5. The compiler is your pair programmer — 400 dynamiccast calls meant 400 potential runtime failures. Zero dynamiccast equivalents in Rust means zero runtime type errors The Hardest Parts - Lifetime annotations: Getting borrows right takes time when you're used to raw pointers — but once it compiles, it's correct - Fighting the borrow checker: Wanting &mut self in two places at once. Solution: decompose state into separate structs - Resisting literal translation: The temptation to write Vec > everywhere. Ask: \"Is this set of variants closed?\" → If yes, use enum Recommendation for C++ Teams 1. Start with a small, self-contained module (not the god object) 2. Translate data structures first, then behavior 3. Let the compiler guide you — its error messages are excellent 4. Reach for enum before dyn Trait 5. Use the Rust playground to prototype patterns before integrating ----",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "// C++ original: Every diagnostic module stores a raw pointer to the framework",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "case-study-3-framework-communication--lifetime-borrowing",
+      "text": "Case Study 3: Framework communication → Lifetime borrowing"
+    },
+    {
+      "depth": 2,
+      "slug": "the-c-pattern-raw-pointer-to-framework",
+      "text": "The C++ Pattern: Raw Pointer to Framework"
+    },
+    {
+      "depth": 2,
+      "slug": "the-rust-solution-diagcontext-with-lifetime-borrowing",
+      "text": "The Rust Solution: DiagContext with Lifetime Borrowing"
+    },
+    {
+      "depth": 3,
+      "slug": "key-insight",
+      "text": "Key Insight"
+    },
+    {
+      "depth": 1,
+      "slug": "case-study-4-god-object--composable-state",
+      "text": "Case Study 4: God object → Composable state"
+    },
+    {
+      "depth": 2,
+      "slug": "the-c-pattern-monolithic-framework-class",
+      "text": "The C++ Pattern: Monolithic Framework Class"
+    },
+    {
+      "depth": 2,
+      "slug": "the-rust-solution-composable-state-structs",
+      "text": "The Rust Solution: Composable State Structs"
+    },
+    {
+      "depth": 3,
+      "slug": "key-insight-1",
+      "text": "Key Insight"
+    },
+    {
+      "depth": 1,
+      "slug": "case-study-5-trait-objects--when-they-are-right",
+      "text": "Case Study 5: Trait objects — when they ARE right"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-each-pattern",
+      "text": "When to Use Each Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-think-before-you-translate",
+      "text": "Exercise: Think Before You Translate"
+    },
+    {
+      "depth": 1,
+      "slug": "translation-metrics-and-lessons-learned",
+      "text": "Translation metrics and lessons learned"
+    },
+    {
+      "depth": 2,
+      "slug": "what-we-learned",
+      "text": "What We Learned"
+    },
+    {
+      "depth": 2,
+      "slug": "the-hardest-parts",
+      "text": "The Hardest Parts"
+    },
+    {
+      "depth": 2,
+      "slug": "recommendation-for-c-teams",
+      "text": "Recommendation for C++ Teams"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 26,
+  "partTitle": "Part II — Deep Dives",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 4,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-c-pattern-raw-pointer-to-framework",
+      "text": "The C++ Pattern: Raw Pointer to Framework"
+    },
+    {
+      "depth": 2,
+      "slug": "the-rust-solution-diagcontext-with-lifetime-borrowing",
+      "text": "The Rust Solution: DiagContext with Lifetime Borrowing"
+    },
+    {
+      "depth": 3,
+      "slug": "key-insight",
+      "text": "Key Insight"
+    },
+    {
+      "depth": 2,
+      "slug": "the-c-pattern-monolithic-framework-class",
+      "text": "The C++ Pattern: Monolithic Framework Class"
+    },
+    {
+      "depth": 2,
+      "slug": "the-rust-solution-composable-state-structs",
+      "text": "The Rust Solution: Composable State Structs"
+    },
+    {
+      "depth": 3,
+      "slug": "key-insight-1",
+      "text": "Key Insight"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-each-pattern",
+      "text": "When to Use Each Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-think-before-you-translate",
+      "text": "Exercise: Think Before You Translate"
+    },
+    {
+      "depth": 2,
+      "slug": "what-we-learned",
+      "text": "What We Learned"
+    },
+    {
+      "depth": 2,
+      "slug": "the-hardest-parts",
+      "text": "The Hardest Parts"
+    },
+    {
+      "depth": 2,
+      "slug": "recommendation-for-c-teams",
+      "text": "Recommendation for C++ Teams"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "c-cpp-book/src/ch16-1-case-study-lifetime-borrowing.md",
+  "summaryLabel": "Case Study — Lifetime Borrowing",
+  "title": "Case Study 3: Framework communication → Lifetime borrowing",
+  "titleRaw": "Case Study 3: Framework communication → Lifetime borrowing",
+  "totalCodeBlockCount": 14,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 609
+}

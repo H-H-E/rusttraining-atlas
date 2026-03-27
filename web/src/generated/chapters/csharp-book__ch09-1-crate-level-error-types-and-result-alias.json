@@ -1,0 +1,122 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch09-1-crate-level-error-types-and-result-alias",
+  "chapterSlug": "ch09-1-crate-level-error-types-and-result-alias",
+  "codeLanguages": [
+    "rust",
+    "csharp"
+  ],
+  "content": "## Crate-Level Error Types and Result Aliases\n\n> **What you'll learn:** The production pattern of defining a per-crate error enum with `thiserror`,\n> creating a `Result<T>` type alias, and when to choose `thiserror` (libraries) vs `anyhow` (applications).\n>\n> **Difficulty:** 🟡 Intermediate\n\nA critical pattern for production Rust: define a per-crate error enum and a `Result` type alias to eliminate boilerplate.\n\n### The Pattern\n```rust\n// src/error.rs\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\npub enum AppError {\n    #[error(\"Database error: {0}\")]\n    Database(#[from] sqlx::Error),\n\n    #[error(\"HTTP error: {0}\")]\n    Http(#[from] reqwest::Error),\n\n    #[error(\"Serialization error: {0}\")]\n    Serialization(#[from] serde_json::Error),\n\n    #[error(\"Validation error: {message}\")]\n    Validation { message: String },\n\n    #[error(\"Not found: {entity} with id {id}\")]\n    NotFound { entity: String, id: String },\n}\n\n/// Crate-wide Result alias — every function returns this\npub type Result<T> = std::result::Result<T, AppError>;\n```\n\n### Usage Throughout Your Crate\n```rust\nuse crate::error::{AppError, Result};\n\npub async fn get_user(id: Uuid) -> Result<User> {\n    let user = sqlx::query_as!(User, \"SELECT * FROM users WHERE id = $1\", id)\n        .fetch_optional(&pool)\n        .await?;  // sqlx::Error → AppError::Database via #[from]\n\n    user.ok_or_else(|| AppError::NotFound {\n        entity: \"User\".into(),\n        id: id.to_string(),\n    })\n}\n\npub async fn create_user(req: CreateUserRequest) -> Result<User> {\n    if req.name.trim().is_empty() {\n        return Err(AppError::Validation {\n            message: \"Name cannot be empty\".into(),\n        });\n    }\n    // ...\n}\n```\n\n### C# Comparison\n```csharp\n// C# equivalent pattern\npublic class AppException : Exception\n{\n    public string ErrorCode { get; }\n    public AppException(string code, string message) : base(message)\n    {\n        ErrorCode = code;\n    }\n}\n\n// But in C#, callers don't know what exceptions to expect!\n// In Rust, the error type is in the function signature.\n```\n\n### Why This Matters\n- **`thiserror`** generates `Display` and `Error` impls automatically\n- **`#[from]`** enables the `?` operator to convert library errors automatically\n- The `Result<T>` alias means every function signature is clean: `fn foo() -> Result<Bar>`\n- **Unlike C# exceptions**, callers see all possible error variants in the type\n\n\n### thiserror vs anyhow: When to Use Which\n\nTwo crates dominate Rust error handling. Choosing between them is the first decision you'll make:\n\n| | `thiserror` | `anyhow` |\n|---|---|---|\n| **Purpose** | Define structured error types for **libraries** | Quick error handling for **applications** |\n| **Output** | Custom enum you control | Opaque `anyhow::Error` wrapper |\n| **Caller sees** | All error variants in the type | Just `anyhow::Error` — opaque |\n| **Best for** | Library crates, APIs, any code with consumers | Binaries, scripts, prototypes, CLI tools |\n| **Downcasting** | `match` on variants directly | `error.downcast_ref::<MyError>()` |\n\n```rust\n// thiserror — for LIBRARIES (callers need to match on error variants)\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\npub enum StorageError {\n    #[error(\"File not found: {path}\")]\n    NotFound { path: String },\n\n    #[error(\"Permission denied: {0}\")]\n    PermissionDenied(String),\n\n    #[error(transparent)]\n    Io(#[from] std::io::Error),\n}\n\npub fn read_config(path: &str) -> Result<String, StorageError> {\n    std::fs::read_to_string(path).map_err(|e| match e.kind() {\n        std::io::ErrorKind::NotFound => StorageError::NotFound { path: path.into() },\n        std::io::ErrorKind::PermissionDenied => StorageError::PermissionDenied(path.into()),\n        _ => StorageError::Io(e),\n    })\n}\n```\n\n```rust\n// anyhow — for APPLICATIONS (just propagate errors, don't define types)\nuse anyhow::{Context, Result};\n\nfn main() -> Result<()> {\n    let config = std::fs::read_to_string(\"config.toml\")\n        .context(\"Failed to read config file\")?;\n\n    let port: u16 = config.parse()\n        .context(\"Failed to parse port number\")?;\n\n    println!(\"Listening on port {port}\");\n    Ok(())\n}\n// anyhow::Result<T> = Result<T, anyhow::Error>\n// .context() adds human-readable context to any error\n```\n\n```csharp\n// C# comparison:\n// thiserror ≈ defining custom exception classes with specific properties\n// anyhow ≈ catching Exception and wrapping with message:\n//   throw new InvalidOperationException(\"Failed to read config\", ex);\n```\n\n**Guideline**: If your code is a **library** (other code calls it), use `thiserror`. If your code is an **application** (the final binary), use `anyhow`. Many projects use both — `thiserror` for the library crate's public API, `anyhow` in the `main()` binary.\n\n### Error Recovery Patterns\n\nC# developers are used to `try/catch` blocks that recover from specific exceptions. Rust uses combinators on `Result` for the same purpose:\n\n```rust\nuse std::fs;\n\n// Pattern 1: Recover with a fallback value\nlet config = fs::read_to_string(\"config.toml\")\n    .unwrap_or_else(|_| String::from(\"port = 8080\"));  // default if missing\n\n// Pattern 2: Recover from specific errors, propagate others\nfn read_or_create(path: &str) -> Result<String, std::io::Error> {\n    match fs::read_to_string(path) {\n        Ok(content) => Ok(content),\n        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {\n            let default = String::from(\"# new file\");\n            fs::write(path, &default)?;\n            Ok(default)\n        }\n        Err(e) => Err(e),  // propagate permission errors, etc.\n    }\n}\n\n// Pattern 3: Add context before propagating\nuse anyhow::Context;\n\nfn load_config() -> anyhow::Result<Config> {\n    let text = fs::read_to_string(\"config.toml\")\n        .context(\"Failed to read config.toml\")?;\n    let config: Config = toml::from_str(&text)\n        .context(\"Failed to parse config.toml\")?;\n    Ok(config)\n}\n\n// Pattern 4: Map errors to your domain type\nfn parse_port(s: &str) -> Result<u16, AppError> {\n    s.parse::<u16>()\n        .map_err(|_| AppError::Validation {\n            message: format!(\"Invalid port: {s}\"),\n        })\n}\n```\n\n```csharp\n// C# equivalents:\ntry { config = File.ReadAllText(\"config.toml\"); }\ncatch (FileNotFoundException) { config = \"port = 8080\"; }  // Pattern 1\n\ntry { /* ... */ }\ncatch (FileNotFoundException) { /* create file */ }        // Pattern 2\ncatch { throw; }                                            // re-throw others\n```\n\n**When to recover vs propagate:**\n- **Recover** when the error has a sensible default or retry strategy\n- **Propagate with `?`** when the *caller* should decide what to do\n- **Add context** (`.context()`) at module boundaries to build an error trail\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Design a Crate Error Type</strong> (click to expand)</summary>\n\nYou're building a user registration service. Design the error type using `thiserror`:\n\n1. Define `RegistrationError` with variants: `DuplicateEmail(String)`, `WeakPassword(String)`, `DatabaseError(#[from] sqlx::Error)`, `RateLimited { retry_after_secs: u64 }`\n2. Create a `type Result<T> = std::result::Result<T, RegistrationError>;` alias\n3. Write a `register_user(email: &str, password: &str) -> Result<()>` that demonstrates `?` propagation and explicit error construction\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\npub enum RegistrationError {\n    #[error(\"Email already registered: {0}\")]\n    DuplicateEmail(String),\n\n    #[error(\"Password too weak: {0}\")]\n    WeakPassword(String),\n\n    #[error(\"Database error\")]\n    Database(#[from] sqlx::Error),\n\n    #[error(\"Rate limited — retry after {retry_after_secs}s\")]\n    RateLimited { retry_after_secs: u64 },\n}\n\npub type Result<T> = std::result::Result<T, RegistrationError>;\n\npub fn register_user(email: &str, password: &str) -> Result<()> {\n    if password.len() < 8 {\n        return Err(RegistrationError::WeakPassword(\n            \"must be at least 8 characters\".into(),\n        ));\n    }\n\n    // This ? converts sqlx::Error → RegistrationError::Database automatically\n    // db.check_email_unique(email).await?;\n\n    // This is explicit construction for domain logic\n    if email.contains(\"+spam\") {\n        return Err(RegistrationError::DuplicateEmail(email.to_string()));\n    }\n\n    Ok(())\n}\n```\n\n**Key pattern**: `#[from]` enables `?` for library errors; explicit `Err(...)` for domain logic. The Result alias keeps every signature clean.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Crate-Level Error Types and Result Aliases What you'll learn: The production pattern of defining a per-crate error enum with thiserror, creating a Result type alias, and when to choose thiserror (libraries) vs anyhow (applications). Difficulty: 🟡 Intermediate A critical pattern for production Rust: define a per-crate error enum and a Result type alias to eliminate boilerplate. The Pattern Usage Throughout Your Crate C# Comparison Why This Matters - thiserror generates Display and Error impls automatically - #[from] enables the ? operator to convert library errors automatically - The Result alias means every function signature is clean: fn foo() -> Result - Unlike C# exceptions, callers see all possible error variants in the type thiserror vs anyhow: When to Use Which Two crates dominate Rust error handling. Choosing between them is the first decision you'll make: | | thiserror | anyhow | |---|---|---| | Purpose | Define structured error types for libraries | Quick error handling for applications | | Output | Custom enum you control | Opaque anyhow::Error wrapper | | Caller sees | All error variants in the type | Just anyhow::Error — opaque | | Best for | Library crates, APIs, any code with consumers | Binaries, scripts, prototypes, CLI tools | | Downcasting | match on variants directly | error.downcastref:: () | Guideline: If your code is a library (other code calls it), use thiserror. If your code is an application (the final binary), use anyhow. Many projects use both — thiserror for the library crate's public API, anyhow in the main() binary. Error Recovery Patterns C# developers are used to try/catch blocks that recover from specific exceptions. Rust uses combinators on Result for the same purpose: When to recover vs propagate: - Recover when the error has a sensible default or retry strategy - Propagate with ? when the caller should decide what to do - Add context (.context()) at module boundaries to build an error trail --- Exercises 🏋️ Exercise: Design a Crate Error Type (click to expand) You're building a user registration service. Design the error type using thiserror: 1. Define RegistrationError with variants: DuplicateEmail(String), WeakPassword(String), DatabaseError(#[from] sqlx::Error), RateLimited { retryaftersecs: u64 } 2. Create a type Result = std::result::Result ; alias 3. Write a registeruser(email: &str, password: &str) -> Result that demonstrates ? propagation and explicit error construction 🔑 Solution Key pattern: #[from] enables ? for library errors; explicit Err(...) for domain logic. The Result alias keeps every signature clean.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "crate-level-error-types-and-result-aliases",
+      "text": "Crate-Level Error Types and Result Aliases"
+    },
+    {
+      "depth": 3,
+      "slug": "the-pattern",
+      "text": "The Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "usage-throughout-your-crate",
+      "text": "Usage Throughout Your Crate"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison",
+      "text": "C# Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "why-this-matters",
+      "text": "Why This Matters"
+    },
+    {
+      "depth": 3,
+      "slug": "thiserror-vs-anyhow-when-to-use-which",
+      "text": "thiserror vs anyhow: When to Use Which"
+    },
+    {
+      "depth": 3,
+      "slug": "error-recovery-patterns",
+      "text": "Error Recovery Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 20,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 6,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "crate-level-error-types-and-result-aliases",
+      "text": "Crate-Level Error Types and Result Aliases"
+    },
+    {
+      "depth": 3,
+      "slug": "the-pattern",
+      "text": "The Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "usage-throughout-your-crate",
+      "text": "Usage Throughout Your Crate"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison",
+      "text": "C# Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "why-this-matters",
+      "text": "Why This Matters"
+    },
+    {
+      "depth": 3,
+      "slug": "thiserror-vs-anyhow-when-to-use-which",
+      "text": "thiserror vs anyhow: When to Use Which"
+    },
+    {
+      "depth": 3,
+      "slug": "error-recovery-patterns",
+      "text": "Error Recovery Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch09-1-crate-level-error-types-and-result-alias.md",
+  "summaryLabel": "Crate-Level Error Types and Result Aliases",
+  "title": "Crate-Level Error Types and Result Aliases",
+  "titleRaw": "Crate-Level Error Types and Result Aliases",
+  "totalCodeBlockCount": 18,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 407
+}

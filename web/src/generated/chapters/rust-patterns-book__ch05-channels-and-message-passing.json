@@ -1,0 +1,114 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch05-channels-and-message-passing",
+  "chapterSlug": "ch05-channels-and-message-passing",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "# 5. Channels and Message Passing 🟢\n\n> **What you'll learn:**\n> - `std::sync::mpsc` basics and when to upgrade to crossbeam-channel\n> - Channel selection with `select!` for multi-source message handling\n> - Bounded vs unbounded channels and backpressure strategies\n> - The actor pattern for encapsulating concurrent state\n\n## std::sync::mpsc — The Standard Channel\n\nRust's standard library provides a multi-producer, single-consumer channel:\n\n```rust\nuse std::sync::mpsc;\nuse std::thread;\nuse std::time::Duration;\n\nfn main() {\n    // Create a channel: tx (transmitter) and rx (receiver)\n    let (tx, rx) = mpsc::channel();\n\n    // Spawn a producer thread\n    let tx1 = tx.clone(); // Clone for multiple producers\n    thread::spawn(move || {\n        for i in 0..5 {\n            tx1.send(format!(\"producer-1: msg {i}\")).unwrap();\n            thread::sleep(Duration::from_millis(100));\n        }\n    });\n\n    // Second producer\n    thread::spawn(move || {\n        for i in 0..5 {\n            tx.send(format!(\"producer-2: msg {i}\")).unwrap();\n            thread::sleep(Duration::from_millis(150));\n        }\n    });\n\n    // Consumer: receive all messages\n    for msg in rx {\n        // rx iterator ends when ALL senders are dropped\n        println!(\"Received: {msg}\");\n    }\n    println!(\"All producers done.\");\n}\n```\n\n> **Note:** `.unwrap()` on `.send()` is used for brevity. It panics if the receiver has been dropped. Production code should handle `SendError` gracefully.\n\n**Key properties**:\n- **Unbounded** by default (can fill memory if consumer is slow)\n- `mpsc::sync_channel(N)` creates a **bounded** channel with backpressure\n- `rx.recv()` blocks the current thread until a message arrives\n- `rx.try_recv()` returns immediately with `Err(TryRecvError::Empty)` if nothing is ready\n- The channel closes when all `Sender`s are dropped\n\n```rust\n// Bounded channel with backpressure:\nlet (tx, rx) = mpsc::sync_channel(10); // Buffer of 10 messages\n\nthread::spawn(move || {\n    for i in 0..1000 {\n        tx.send(i).unwrap(); // BLOCKS if buffer is full — natural backpressure\n    }\n});\n```\n\n> **Note:** `.unwrap()` is used for brevity. In production, handle `SendError` (receiver dropped) instead of panicking.\n\n### crossbeam-channel — The Production Workhorse\n\n`crossbeam-channel` is the de facto standard for production channel usage. It's faster than `std::sync::mpsc` and supports multi-consumer (`mpmc`):\n\n```rust,ignore\n// Cargo.toml:\n//   [dependencies]\n//   crossbeam-channel = \"0.5\"\nuse crossbeam_channel::{bounded, unbounded, select, Sender, Receiver};\nuse std::thread;\nuse std::time::Duration;\n\nfn main() {\n    // Bounded MPMC channel\n    let (tx, rx) = bounded::<String>(100);\n\n    // Multiple producers\n    for id in 0..4 {\n        let tx = tx.clone();\n        thread::spawn(move || {\n            for i in 0..10 {\n                tx.send(format!(\"worker-{id}: item-{i}\")).unwrap();\n            }\n        });\n    }\n    drop(tx); // Drop the original sender so the channel can close\n\n    // Multiple consumers (not possible with std::sync::mpsc!)\n    let rx2 = rx.clone();\n    let consumer1 = thread::spawn(move || {\n        while let Ok(msg) = rx.recv() {\n            println!(\"[consumer-1] {msg}\");\n        }\n    });\n    let consumer2 = thread::spawn(move || {\n        while let Ok(msg) = rx2.recv() {\n            println!(\"[consumer-2] {msg}\");\n        }\n    });\n\n    consumer1.join().unwrap();\n    consumer2.join().unwrap();\n}\n```\n\n### Channel Selection (select!)\n\nListen on multiple channels simultaneously — like `select` in Go:\n\n```rust,ignore\nuse crossbeam_channel::{bounded, tick, after, select};\nuse std::time::Duration;\n\nfn main() {\n    let (work_tx, work_rx) = bounded::<String>(10);\n    let ticker = tick(Duration::from_secs(1));        // Periodic tick\n    let deadline = after(Duration::from_secs(10));     // One-shot timeout\n\n    // Producer\n    let tx = work_tx.clone();\n    std::thread::spawn(move || {\n        for i in 0..100 {\n            tx.send(format!(\"job-{i}\")).unwrap();\n            std::thread::sleep(Duration::from_millis(500));\n        }\n    });\n    drop(work_tx);\n\n    loop {\n        select! {\n            recv(work_rx) -> msg => {\n                match msg {\n                    Ok(job) => println!(\"Processing: {job}\"),\n                    Err(_) => {\n                        println!(\"Work channel closed\");\n                        break;\n                    }\n                }\n            },\n            recv(ticker) -> _ => {\n                println!(\"Tick — heartbeat\");\n            },\n            recv(deadline) -> _ => {\n                println!(\"Deadline reached — shutting down\");\n                break;\n            },\n        }\n    }\n}\n```\n\n> **Go comparison**: This is exactly like Go's `select` statement over channels.\n> crossbeam's `select!` macro randomizes order to prevent starvation, just like Go.\n\n### Bounded vs Unbounded and Backpressure\n\n| Type | Behavior When Full | Memory | Use Case |\n|------|-------------------|--------|----------|\n| **Unbounded** | Never blocks (grows heap) | Unbounded ⚠️ | Rare — only when producer is slower than consumer |\n| **Bounded** | `send()` blocks until space | Fixed | Production default — prevents OOM |\n| **Rendezvous** (bounded(0)) | `send()` blocks until receiver is ready | None | Synchronization / handoff |\n\n```rust\n// Rendezvous channel — zero capacity, direct handoff\nlet (tx, rx) = crossbeam_channel::bounded(0);\n// tx.send(x) blocks until rx.recv() is called, and vice versa.\n// This synchronizes the two threads precisely.\n```\n\n**Rule**: Always use bounded channels in production unless you can prove the\nproducer will never outpace the consumer.\n\n### Actor Pattern with Channels\n\nThe actor pattern uses channels to serialize access to mutable state — no mutexes needed:\n\n```rust\nuse std::sync::mpsc;\nuse std::thread;\n\n// Messages the actor can receive\nenum CounterMsg {\n    Increment,\n    Decrement,\n    Get(mpsc::Sender<i64>), // Reply channel\n}\n\nstruct CounterActor {\n    count: i64,\n    rx: mpsc::Receiver<CounterMsg>,\n}\n\nimpl CounterActor {\n    fn new(rx: mpsc::Receiver<CounterMsg>) -> Self {\n        CounterActor { count: 0, rx }\n    }\n\n    fn run(mut self) {\n        while let Ok(msg) = self.rx.recv() {\n            match msg {\n                CounterMsg::Increment => self.count += 1,\n                CounterMsg::Decrement => self.count -= 1,\n                CounterMsg::Get(reply) => {\n                    let _ = reply.send(self.count);\n                }\n            }\n        }\n    }\n}\n\n// Actor handle — cheap to clone, Send + Sync\n#[derive(Clone)]\nstruct Counter {\n    tx: mpsc::Sender<CounterMsg>,\n}\n\nimpl Counter {\n    fn spawn() -> Self {\n        let (tx, rx) = mpsc::channel();\n        thread::spawn(move || CounterActor::new(rx).run());\n        Counter { tx }\n    }\n\n    fn increment(&self) { let _ = self.tx.send(CounterMsg::Increment); }\n    fn decrement(&self) { let _ = self.tx.send(CounterMsg::Decrement); }\n\n    fn get(&self) -> i64 {\n        let (reply_tx, reply_rx) = mpsc::channel();\n        self.tx.send(CounterMsg::Get(reply_tx)).unwrap();\n        reply_rx.recv().unwrap()\n    }\n}\n\nfn main() {\n    let counter = Counter::spawn();\n\n    // Multiple threads can safely use the counter — no mutex!\n    let handles: Vec<_> = (0..10).map(|_| {\n        let counter = counter.clone();\n        thread::spawn(move || {\n            for _ in 0..1000 {\n                counter.increment();\n            }\n        })\n    }).collect();\n\n    for h in handles { h.join().unwrap(); }\n    println!(\"Final count: {}\", counter.get()); // 10000\n}\n```\n\n> **When to use actors vs mutexes**: Actors are great when the state has complex\n> invariants, operations take a long time, or you want to serialize access\n> without thinking about lock ordering. Mutexes are simpler for short critical sections.\n\n> **Key Takeaways — Channels**\n> - `crossbeam-channel` is the production workhorse — faster and more feature-rich than `std::sync::mpsc`\n> - `select!` replaces complex multi-source polling with declarative channel selection\n> - Bounded channels provide natural backpressure; unbounded channels risk OOM\n\n> **See also:** [Ch 6 — Concurrency](ch06-concurrency-vs-parallelism-vs-threads.md) for threads, Mutex, and shared state. [Ch 15 — Async](ch15-asyncawait-essentials.md) for async channels (`tokio::sync::mpsc`).\n\n---\n\n### Exercise: Channel-Based Worker Pool ★★★ (~45 min)\n\nBuild a worker pool using channels where:\n- A dispatcher sends `Job` structs through a channel\n- N workers consume jobs and send results back\n- Use `std::sync::mpsc` with `Arc<Mutex<Receiver>>` for work-stealing\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::sync::mpsc;\nuse std::thread;\n\nstruct Job {\n    id: u64,\n    data: String,\n}\n\nstruct JobResult {\n    job_id: u64,\n    output: String,\n    worker_id: usize,\n}\n\nfn worker_pool(jobs: Vec<Job>, num_workers: usize) -> Vec<JobResult> {\n    let (job_tx, job_rx) = mpsc::channel::<Job>();\n    let (result_tx, result_rx) = mpsc::channel::<JobResult>();\n\n    let job_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));\n\n    let mut handles = Vec::new();\n    for worker_id in 0..num_workers {\n        let job_rx = job_rx.clone();\n        let result_tx = result_tx.clone();\n        handles.push(thread::spawn(move || {\n            loop {\n                let job = {\n                    let rx = job_rx.lock().unwrap();\n                    rx.recv()\n                };\n                match job {\n                    Ok(job) => {\n                        let output = format!(\"processed '{}' by worker {worker_id}\", job.data);\n                        result_tx.send(JobResult {\n                            job_id: job.id, output, worker_id,\n                        }).unwrap();\n                    }\n                    Err(_) => break,\n                }\n            }\n        }));\n    }\n    drop(result_tx);\n\n    let num_jobs = jobs.len();\n    for job in jobs {\n        job_tx.send(job).unwrap();\n    }\n    drop(job_tx);\n\n    let results: Vec<_> = result_rx.into_iter().collect();\n    assert_eq!(results.len(), num_jobs);\n\n    for h in handles { h.join().unwrap(); }\n    results\n}\n\nfn main() {\n    let jobs: Vec<Job> = (0..20).map(|i| Job {\n        id: i, data: format!(\"task-{i}\"),\n    }).collect();\n\n    let results = worker_pool(jobs, 4);\n    for r in &results {\n        println!(\"[worker {}] job {}: {}\", r.worker_id, r.job_id, r.output);\n    }\n}\n```\n\n</details>\n\n***\n\n",
+  "contentPlain": "5. Channels and Message Passing 🟢 What you'll learn: - std::sync::mpsc basics and when to upgrade to crossbeam-channel - Channel selection with select! for multi-source message handling - Bounded vs unbounded channels and backpressure strategies - The actor pattern for encapsulating concurrent state std::sync::mpsc — The Standard Channel Rust's standard library provides a multi-producer, single-consumer channel: Note: .unwrap() on .send() is used for brevity. It panics if the receiver has been dropped. Production code should handle SendError gracefully. Key properties: - Unbounded by default (can fill memory if consumer is slow) - mpsc::syncchannel(N) creates a bounded channel with backpressure - rx.recv() blocks the current thread until a message arrives - rx.tryrecv() returns immediately with Err(TryRecvError::Empty) if nothing is ready - The channel closes when all Senders are dropped Note: .unwrap() is used for brevity. In production, handle SendError (receiver dropped) instead of panicking. crossbeam-channel — The Production Workhorse crossbeam-channel is the de facto standard for production channel usage. It's faster than std::sync::mpsc and supports multi-consumer (mpmc): Channel Selection (select!) Listen on multiple channels simultaneously — like select in Go: Go comparison: This is exactly like Go's select statement over channels. crossbeam's select! macro randomizes order to prevent starvation, just like Go. Bounded vs Unbounded and Backpressure | Type | Behavior When Full | Memory | Use Case | |------|-------------------|--------|----------| | Unbounded | Never blocks (grows heap) | Unbounded ⚠️ | Rare — only when producer is slower than consumer | | Bounded | send() blocks until space | Fixed | Production default — prevents OOM | | Rendezvous (bounded(0)) | send() blocks until receiver is ready | None | Synchronization / handoff | Rule: Always use bounded channels in production unless you can prove the producer will never outpace the consumer. Actor Pattern with Channels The actor pattern uses channels to serialize access to mutable state — no mutexes needed: When to use actors vs mutexes: Actors are great when the state has complex invariants, operations take a long time, or you want to serialize access without thinking about lock ordering. Mutexes are simpler for short critical sections. Key Takeaways — Channels - crossbeam-channel is the production workhorse — faster and more feature-rich than std::sync::mpsc - select! replaces complex multi-source polling with declarative channel selection - Bounded channels provide natural backpressure; unbounded channels risk OOM See also: Ch 6 — Concurrency for threads, Mutex, and shared state. Ch 15 — Async for async channels (tokio::sync::mpsc). --- Exercise: Channel-Based Worker Pool ★★★ (45 min) Build a worker pool using channels where: - A dispatcher sends Job structs through a channel - N workers consume jobs and send results back - Use std::sync::mpsc with Arc > for work-stealing 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": "Rust's standard library provides a multi-producer, single-consumer channel:",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "5-channels-and-message-passing-",
+      "text": "5. Channels and Message Passing 🟢"
+    },
+    {
+      "depth": 2,
+      "slug": "stdsyncmpsc--the-standard-channel",
+      "text": "std::sync::mpsc — The Standard Channel"
+    },
+    {
+      "depth": 3,
+      "slug": "crossbeam-channel--the-production-workhorse",
+      "text": "crossbeam-channel — The Production Workhorse"
+    },
+    {
+      "depth": 3,
+      "slug": "channel-selection-select",
+      "text": "Channel Selection (select!)"
+    },
+    {
+      "depth": 3,
+      "slug": "bounded-vs-unbounded-and-backpressure",
+      "text": "Bounded vs Unbounded and Backpressure"
+    },
+    {
+      "depth": 3,
+      "slug": "actor-pattern-with-channels",
+      "text": "Actor Pattern with Channels"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-channel-based-worker-pool--45-min",
+      "text": "Exercise: Channel-Based Worker Pool ★★★ (~45 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch06-concurrency-vs-parallelism-vs-threads",
+    "/books/rust-patterns-book/ch15-asyncawait-essentials"
+  ],
+  "mermaidCount": 0,
+  "order": 6,
+  "partTitle": "Part II: Concurrency & Runtime",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 5,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "stdsyncmpsc--the-standard-channel",
+      "text": "std::sync::mpsc — The Standard Channel"
+    },
+    {
+      "depth": 3,
+      "slug": "crossbeam-channel--the-production-workhorse",
+      "text": "crossbeam-channel — The Production Workhorse"
+    },
+    {
+      "depth": 3,
+      "slug": "channel-selection-select",
+      "text": "Channel Selection (select!)"
+    },
+    {
+      "depth": 3,
+      "slug": "bounded-vs-unbounded-and-backpressure",
+      "text": "Bounded vs Unbounded and Backpressure"
+    },
+    {
+      "depth": 3,
+      "slug": "actor-pattern-with-channels",
+      "text": "Actor Pattern with Channels"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-channel-based-worker-pool--45-min",
+      "text": "Exercise: Channel-Based Worker Pool ★★★ (~45 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch05-channels-and-message-passing.md",
+  "summaryLabel": "5. Channels and Message Passing",
+  "title": "Channels and Message Passing",
+  "titleRaw": "5. Channels and Message Passing 🟢",
+  "totalCodeBlockCount": 12,
+  "whatYouWillLearn": [
+    "std::sync::mpsc basics and when to upgrade to crossbeam-channel",
+    "Channel selection with select! for multi-source message handling",
+    "Bounded vs unbounded channels and backpressure strategies",
+    "The actor pattern for encapsulating concurrent state"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 448
+}

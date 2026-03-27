@@ -1,0 +1,106 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch11-streams-and-asynciterator",
+  "chapterSlug": "ch11-streams-and-asynciterator",
+  "codeLanguages": [
+    "rust",
+    "mermaid",
+    "csharp"
+  ],
+  "content": "# 11. Streams and AsyncIterator 🟡\n\n> **What you'll learn:**\n> - The `Stream` trait: async iteration over multiple values\n> - Creating streams: `stream::iter`, `async_stream`, `unfold`\n> - Stream combinators: `map`, `filter`, `buffer_unordered`, `fold`\n> - Async I/O traits: `AsyncRead`, `AsyncWrite`, `AsyncBufRead`\n\n## Stream Trait Overview\n\nA `Stream` is to `Iterator` what `Future` is to a single value — it yields multiple values asynchronously:\n\n```rust\n// std::iter::Iterator (synchronous, multiple values)\ntrait Iterator {\n    type Item;\n    fn next(&mut self) -> Option<Self::Item>;\n}\n\n// futures::Stream (async, multiple values)\ntrait Stream {\n    type Item;\n    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>>;\n}\n```\n\n```mermaid\ngraph LR\n    subgraph \"Sync\"\n        VAL[\"Value<br/>(T)\"]\n        ITER[\"Iterator<br/>(multiple T)\"]\n    end\n\n    subgraph \"Async\"\n        FUT[\"Future<br/>(async T)\"]\n        STREAM[\"Stream<br/>(async multiple T)\"]\n    end\n\n    VAL -->|\"make async\"| FUT\n    ITER -->|\"make async\"| STREAM\n    VAL -->|\"make multiple\"| ITER\n    FUT -->|\"make multiple\"| STREAM\n\n    style VAL fill:#e3f2fd,color:#000\n    style ITER fill:#e3f2fd,color:#000\n    style FUT fill:#c8e6c9,color:#000\n    style STREAM fill:#c8e6c9,color:#000\n```\n\n### Creating Streams\n\n```rust\nuse futures::stream::{self, StreamExt};\nuse tokio::time::{interval, Duration};\nuse tokio_stream::wrappers::IntervalStream;\n\n// 1. From an iterator\nlet s = stream::iter(vec![1, 2, 3]);\n\n// 2. From an async generator (using async_stream crate)\n// Cargo.toml: async-stream = \"0.3\"\nuse async_stream::stream;\n\nfn countdown(from: u32) -> impl futures::Stream<Item = u32> {\n    stream! {\n        for i in (0..=from).rev() {\n            tokio::time::sleep(Duration::from_millis(500)).await;\n            yield i;\n        }\n    }\n}\n\n// 3. From a tokio interval\nlet tick_stream = IntervalStream::new(interval(Duration::from_secs(1)));\n\n// 4. From a channel receiver (tokio_stream::wrappers)\nlet (tx, rx) = tokio::sync::mpsc::channel::<String>(100);\nlet rx_stream = tokio_stream::wrappers::ReceiverStream::new(rx);\n\n// 5. From unfold (generate from async state)\nlet s = stream::unfold(0u32, |state| async move {\n    if state >= 5 {\n        None // Stream ends\n    } else {\n        let next = state + 1;\n        Some((state, next)) // yield `state`, new state is `next`\n    }\n});\n```\n\n### Consuming Streams\n\n```rust\nuse futures::stream::{self, StreamExt};\n\nasync fn stream_examples() {\n    let s = stream::iter(vec![1, 2, 3, 4, 5]);\n\n    // for_each — process each item\n    s.for_each(|x| async move {\n        println!(\"{x}\");\n    }).await;\n\n    // map + collect\n    let doubled: Vec<i32> = stream::iter(vec![1, 2, 3])\n        .map(|x| x * 2)\n        .collect()\n        .await;\n\n    // filter\n    let evens: Vec<i32> = stream::iter(1..=10)\n        .filter(|x| futures::future::ready(x % 2 == 0))\n        .collect()\n        .await;\n\n    // buffer_unordered — process N items concurrently\n    let results: Vec<_> = stream::iter(vec![\"url1\", \"url2\", \"url3\"])\n        .map(|url| async move {\n            // Simulate HTTP fetch\n            tokio::time::sleep(Duration::from_millis(100)).await;\n            format!(\"response from {url}\")\n        })\n        .buffer_unordered(10) // Up to 10 concurrent fetches\n        .collect()\n        .await;\n\n    // take, skip, zip, chain — just like Iterator\n    let first_three: Vec<i32> = stream::iter(1..=100)\n        .take(3)\n        .collect()\n        .await;\n}\n```\n\n### Comparison with C# IAsyncEnumerable\n\n| Feature | Rust `Stream` | C# `IAsyncEnumerable<T>` |\n|---------|--------------|--------------------------|\n| **Syntax** | `stream! { yield x; }` | `await foreach` / `yield return` |\n| **Cancellation** | Drop the stream | `CancellationToken` |\n| **Backpressure** | Consumer controls poll rate | Consumer controls `MoveNextAsync` |\n| **Built-in** | No (needs `futures` crate) | Yes (since C# 8.0) |\n| **Combinators** | `.map()`, `.filter()`, `.buffer_unordered()` | LINQ + `System.Linq.Async` |\n| **Error handling** | `Stream<Item = Result<T, E>>` | Throw in async iterator |\n\n```rust\n// Rust: Stream of database rows\n// NOTE: try_stream! (not stream!) is required when using ? inside the body.\n// stream! doesn't propagate errors — try_stream! yields Err(e) and ends.\nfn get_users(db: &Database) -> impl Stream<Item = Result<User, DbError>> + '_ {\n    try_stream! {\n        let mut cursor = db.query(\"SELECT * FROM users\").await?;\n        while let Some(row) = cursor.next().await {\n            yield User::from_row(row?);\n        }\n    }\n}\n\n// Consume:\nlet mut users = pin!(get_users(&db));\nwhile let Some(result) = users.next().await {\n    match result {\n        Ok(user) => println!(\"{}\", user.name),\n        Err(e) => eprintln!(\"Error: {e}\"),\n    }\n}\n```\n\n```csharp\n// C# equivalent:\nasync IAsyncEnumerable<User> GetUsers() {\n    await using var reader = await db.QueryAsync(\"SELECT * FROM users\");\n    while (await reader.ReadAsync()) {\n        yield return User.FromRow(reader);\n    }\n}\n\n// Consume:\nawait foreach (var user in GetUsers()) {\n    Console.WriteLine(user.Name);\n}\n```\n\n<details>\n<summary><strong>🏋️ Exercise: Build an Async Stats Aggregator</strong> (click to expand)</summary>\n\n**Challenge**: Given a stream of sensor readings `Stream<Item = f64>`, write an async function that consumes the stream and returns `(count, min, max, average)`. Use `StreamExt` combinators — don't just collect into a Vec.\n\n*Hint*: Use `.fold()` to accumulate state across the stream.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse futures::stream::{self, StreamExt};\n\n#[derive(Debug)]\nstruct Stats {\n    count: usize,\n    min: f64,\n    max: f64,\n    sum: f64,\n}\n\nimpl Stats {\n    fn average(&self) -> f64 {\n        if self.count == 0 { 0.0 } else { self.sum / self.count as f64 }\n    }\n}\n\nasync fn compute_stats<S: futures::Stream<Item = f64> + Unpin>(stream: S) -> Stats {\n    stream\n        .fold(\n            Stats { count: 0, min: f64::INFINITY, max: f64::NEG_INFINITY, sum: 0.0 },\n            |mut acc, value| async move {\n                acc.count += 1;\n                acc.min = acc.min.min(value);\n                acc.max = acc.max.max(value);\n                acc.sum += value;\n                acc\n            },\n        )\n        .await\n}\n\n#[tokio::test]\nasync fn test_stats() {\n    let readings = stream::iter(vec![23.5, 24.1, 22.8, 25.0, 23.9]);\n    let stats = compute_stats(readings).await;\n\n    assert_eq!(stats.count, 5);\n    assert!((stats.min - 22.8).abs() < f64::EPSILON);\n    assert!((stats.max - 25.0).abs() < f64::EPSILON);\n    assert!((stats.average() - 23.86).abs() < 0.01);\n}\n```\n\n**Key takeaway**: Stream combinators like `.fold()` process items one-at-a-time without collecting into memory — essential for processing large or unbounded data streams.\n\n</details>\n</details>\n\n### Async I/O Traits: AsyncRead, AsyncWrite, AsyncBufRead\n\nJust as `std::io::Read`/`Write` are the foundation of synchronous I/O, their async counterparts are the foundation of async I/O. These traits are provided by `tokio::io` (or `futures::io` for runtime-agnostic code):\n\n```rust\n// tokio::io — the async versions of std::io traits\n\n/// Read bytes from a source asynchronously\npub trait AsyncRead {\n    fn poll_read(\n        self: Pin<&mut Self>,\n        cx: &mut Context<'_>,\n        buf: &mut ReadBuf<'_>,  // Tokio's safe wrapper around uninitialized memory\n    ) -> Poll<io::Result<()>>;\n}\n\n/// Write bytes to a sink asynchronously\npub trait AsyncWrite {\n    fn poll_write(\n        self: Pin<&mut Self>,\n        cx: &mut Context<'_>,\n        buf: &[u8],\n    ) -> Poll<io::Result<usize>>;\n\n    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>>;\n    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>>;\n}\n\n/// Buffered reading with line support\npub trait AsyncBufRead: AsyncRead {\n    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>>;\n    fn consume(self: Pin<&mut Self>, amt: usize);\n}\n```\n\n**In practice**, you rarely call these `poll_*` methods directly. Instead, use the extension traits `AsyncReadExt` and `AsyncWriteExt` which provide `.await`-friendly helper methods:\n\n```rust\nuse tokio::io::{AsyncReadExt, AsyncWriteExt, AsyncBufReadExt};\nuse tokio::net::TcpStream;\nuse tokio::io::BufReader;\n\nasync fn io_examples() -> tokio::io::Result<()> {\n    let mut stream = TcpStream::connect(\"127.0.0.1:8080\").await?;\n\n    // AsyncWriteExt: write_all, write_u32, write_buf, etc.\n    stream.write_all(b\"GET / HTTP/1.0\\r\\n\\r\\n\").await?;\n\n    // AsyncReadExt: read, read_exact, read_to_end, read_to_string\n    let mut response = Vec::new();\n    stream.read_to_end(&mut response).await?;\n\n    // AsyncBufReadExt: read_line, lines(), split()\n    let file = tokio::fs::File::open(\"config.txt\").await?;\n    let reader = BufReader::new(file);\n    let mut lines = reader.lines();\n    while let Some(line) = lines.next_line().await? {\n        println!(\"{line}\");\n    }\n\n    Ok(())\n}\n```\n\n**Implementing custom async I/O** — wrap a protocol over raw TCP:\n\n```rust\nuse tokio::io::{AsyncRead, AsyncWrite, ReadBuf};\nuse std::pin::Pin;\nuse std::task::{Context, Poll};\n\n/// A length-prefixed protocol: [u32 length][payload bytes]\nstruct FramedStream<T> {\n    inner: T,\n}\n\nimpl<T: AsyncRead + AsyncReadExt + Unpin> FramedStream<T> {\n    /// Read one complete frame\n    async fn read_frame(&mut self) -> tokio::io::Result<Vec<u8>>\n    {\n        // Read the 4-byte length prefix\n        let len = self.inner.read_u32().await? as usize;\n\n        // Read exactly that many bytes\n        let mut payload = vec![0u8; len];\n        self.inner.read_exact(&mut payload).await?;\n        Ok(payload)\n    }\n}\n\nimpl<T: AsyncWrite + AsyncWriteExt + Unpin> FramedStream<T> {\n    /// Write one complete frame\n    async fn write_frame(&mut self, data: &[u8]) -> tokio::io::Result<()>\n    {\n        self.inner.write_u32(data.len() as u32).await?;\n        self.inner.write_all(data).await?;\n        self.inner.flush().await?;\n        Ok(())\n    }\n}\n```\n\n| Sync Trait | Async Trait (tokio) | Async Trait (futures) | Extension Trait |\n|-----------|--------------------|-----------------------|----------------|\n| `std::io::Read` | `tokio::io::AsyncRead` | `futures::io::AsyncRead` | `AsyncReadExt` |\n| `std::io::Write` | `tokio::io::AsyncWrite` | `futures::io::AsyncWrite` | `AsyncWriteExt` |\n| `std::io::BufRead` | `tokio::io::AsyncBufRead` | `futures::io::AsyncBufRead` | `AsyncBufReadExt` |\n| `std::io::Seek` | `tokio::io::AsyncSeek` | `futures::io::AsyncSeek` | `AsyncSeekExt` |\n\n> **tokio vs futures I/O traits**: They're similar but not identical — tokio's `AsyncRead` uses `ReadBuf` (handles uninitialized memory safely), while `futures::AsyncRead` uses `&mut [u8]`. Use `tokio_util::compat` to convert between them.\n\n> **Copy utilities**: `tokio::io::copy(&mut reader, &mut writer)` is the async equivalent of `std::io::copy` — useful for proxy servers or file transfers. `tokio::io::copy_bidirectional` copies both directions concurrently.\n\n<details>\n<summary><strong>🏋️ Exercise: Build an Async Line Counter</strong> (click to expand)</summary>\n\n**Challenge**: Write an async function that takes any `AsyncBufRead` source and returns the number of non-empty lines. It should work with files, TCP streams, or any buffered reader.\n\n*Hint*: Use `AsyncBufReadExt::lines()` and count lines where `!line.is_empty()`.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse tokio::io::AsyncBufReadExt;\n\nasync fn count_non_empty_lines<R: tokio::io::AsyncBufRead + Unpin>(\n    reader: R,\n) -> tokio::io::Result<usize> {\n    let mut lines = reader.lines();\n    let mut count = 0;\n    while let Some(line) = lines.next_line().await? {\n        if !line.is_empty() {\n            count += 1;\n        }\n    }\n    Ok(count)\n}\n\n// Works with any AsyncBufRead:\n// let file = tokio::io::BufReader::new(tokio::fs::File::open(\"data.txt\").await?);\n// let count = count_non_empty_lines(file).await?;\n//\n// let tcp = tokio::io::BufReader::new(TcpStream::connect(\"...\").await?);\n// let count = count_non_empty_lines(tcp).await?;\n```\n\n**Key takeaway**: By programming against `AsyncBufRead` instead of a concrete type, your I/O code is reusable across files, sockets, pipes, and even in-memory buffers (`tokio::io::BufReader::new(std::io::Cursor::new(data))`).\n\n</details>\n</details>\n\n> **Key Takeaways — Streams and AsyncIterator**\n> - `Stream` is the async equivalent of `Iterator` — yields `Poll::Ready(Some(item))` or `Poll::Ready(None)`\n> - `.buffer_unordered(N)` processes N stream items concurrently — the key concurrency tool for streams\n> - `async_stream::stream!` is the easiest way to create custom streams (uses `yield`)\n> - `AsyncRead`/`AsyncBufRead` enable generic, reusable I/O code across files, sockets, and pipes\n\n> **See also:** [Ch 9 — When Tokio Isn't the Right Fit](ch09-when-tokio-isnt-the-right-fit.md) for `FuturesUnordered` (related pattern), [Ch 13 — Production Patterns](ch13-production-patterns.md) for backpressure with bounded channels\n\n***\n\n\n",
+  "contentPlain": "11. Streams and AsyncIterator 🟡 What you'll learn: - The Stream trait: async iteration over multiple values - Creating streams: stream::iter, asyncstream, unfold - Stream combinators: map, filter, bufferunordered, fold - Async I/O traits: AsyncRead, AsyncWrite, AsyncBufRead Stream Trait Overview A Stream is to Iterator what Future is to a single value — it yields multiple values asynchronously: Creating Streams Consuming Streams Comparison with C# IAsyncEnumerable | Feature | Rust Stream | C# IAsyncEnumerable | |---------|--------------|--------------------------| | Syntax | stream! { yield x; } | await foreach / yield return | | Cancellation | Drop the stream | CancellationToken | | Backpressure | Consumer controls poll rate | Consumer controls MoveNextAsync | | Built-in | No (needs futures crate) | Yes (since C# 8.0) | | Combinators | .map(), .filter(), .bufferunordered() | LINQ + System.Linq.Async | | Error handling | Stream > | Throw in async iterator | 🏋️ Exercise: Build an Async Stats Aggregator (click to expand) Challenge: Given a stream of sensor readings Stream , write an async function that consumes the stream and returns (count, min, max, average). Use StreamExt combinators — don't just collect into a Vec. Hint: Use .fold() to accumulate state across the stream. 🔑 Solution Key takeaway: Stream combinators like .fold() process items one-at-a-time without collecting into memory — essential for processing large or unbounded data streams. Async I/O Traits: AsyncRead, AsyncWrite, AsyncBufRead Just as std::io::Read/Write are the foundation of synchronous I/O, their async counterparts are the foundation of async I/O. These traits are provided by tokio::io (or futures::io for runtime-agnostic code): In practice, you rarely call these poll methods directly. Instead, use the extension traits AsyncReadExt and AsyncWriteExt which provide .await-friendly helper methods: Implementing custom async I/O — wrap a protocol over raw TCP: | Sync Trait | Async Trait (tokio) | Async Trait (futures) | Extension Trait | |-----------|--------------------|-----------------------|----------------| | std::io::Read | tokio::io::AsyncRead | futures::io::AsyncRead | AsyncReadExt | | std::io::Write | tokio::io::AsyncWrite | futures::io::AsyncWrite | AsyncWriteExt | | std::io::BufRead | tokio::io::AsyncBufRead | futures::io::AsyncBufRead | AsyncBufReadExt | | std::io::Seek | tokio::io::AsyncSeek | futures::io::AsyncSeek | AsyncSeekExt | tokio vs futures I/O traits: They're similar but not identical — tokio's AsyncRead uses ReadBuf (handles uninitialized memory safely), while futures::AsyncRead uses &mut [u8]. Use tokioutil::compat to convert between them. Copy utilities: tokio::io::copy(&mut reader, &mut writer) is the async equivalent of std::io::copy — useful for proxy servers or file transfers. tokio::io::copybidirectional copies both directions concurrently. 🏋️ Exercise: Build an Async Line Counter (click to expand) Challenge: Write an async function that takes any AsyncBufRead source and returns the number of non-empty lines. It should work with files, TCP streams, or any buffered reader. Hint: Use AsyncBufReadExt::lines() and count lines where !line.isempty(). 🔑 Solution Key takeaway: By programming against AsyncBufRead instead of a concrete type, your I/O code is reusable across files, sockets, pipes, and even in-memory buffers (tokio::io::BufReader::new(std::io::Cursor::new(data))). Key Takeaways — Streams and AsyncIterator - Stream is the async equivalent of Iterator — yields Poll::Ready(Some(item)) or Poll::Ready(None) - .bufferunordered(N) processes N stream items concurrently — the key concurrency tool for streams - asyncstream::stream! is the easiest way to create custom streams (uses yield) - AsyncRead/AsyncBufRead enable generic, reusable I/O code across files, sockets, and pipes See also: Ch 9 — When Tokio Isn't the Right Fit for FuturesUnordered (related pattern), Ch 13 — Production Patterns for backpressure with bounded channels",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "A Stream is to Iterator what Future is to a single value — it yields multiple values asynchronously:",
+  "exerciseCount": 2,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "11-streams-and-asynciterator-",
+      "text": "11. Streams and AsyncIterator 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "stream-trait-overview",
+      "text": "Stream Trait Overview"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-streams",
+      "text": "Creating Streams"
+    },
+    {
+      "depth": 3,
+      "slug": "consuming-streams",
+      "text": "Consuming Streams"
+    },
+    {
+      "depth": 3,
+      "slug": "comparison-with-c-iasyncenumerable",
+      "text": "Comparison with C# IAsyncEnumerable"
+    },
+    {
+      "depth": 3,
+      "slug": "async-io-traits-asyncread-asyncwrite-asyncbufread",
+      "text": "Async I/O Traits: AsyncRead, AsyncWrite, AsyncBufRead"
+    }
+  ],
+  "localLinks": [
+    "/books/async-book/ch09-when-tokio-isnt-the-right-fit",
+    "/books/async-book/ch13-production-patterns"
+  ],
+  "mermaidCount": 1,
+  "order": 12,
+  "partTitle": "Part III: Production Async",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 9,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "stream-trait-overview",
+      "text": "Stream Trait Overview"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-streams",
+      "text": "Creating Streams"
+    },
+    {
+      "depth": 3,
+      "slug": "consuming-streams",
+      "text": "Consuming Streams"
+    },
+    {
+      "depth": 3,
+      "slug": "comparison-with-c-iasyncenumerable",
+      "text": "Comparison with C# IAsyncEnumerable"
+    },
+    {
+      "depth": 3,
+      "slug": "async-io-traits-asyncread-asyncwrite-asyncbufread",
+      "text": "Async I/O Traits: AsyncRead, AsyncWrite, AsyncBufRead"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "async-book/src/ch11-streams-and-asynciterator.md",
+  "summaryLabel": "11. Streams and AsyncIterator",
+  "title": "Streams and AsyncIterator",
+  "titleRaw": "11. Streams and AsyncIterator 🟡",
+  "totalCodeBlockCount": 22,
+  "whatYouWillLearn": [
+    "The Stream trait: async iteration over multiple values",
+    "Creating streams: stream::iter, async_stream, unfold",
+    "Stream combinators: map, filter, buffer_unordered, fold",
+    "Async I/O traits: AsyncRead, AsyncWrite, AsyncBufRead"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 554
+}

@@ -1,0 +1,86 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch09-when-tokio-isnt-the-right-fit",
+  "chapterSlug": "ch09-when-tokio-isnt-the-right-fit",
+  "codeLanguages": [
+    "mermaid",
+    "rust"
+  ],
+  "content": "# 9. When Tokio Isn't the Right Fit 🟡\n\n> **What you'll learn:**\n> - The `'static` problem: when `tokio::spawn` forces you into `Arc` everywhere\n> - `LocalSet` for `!Send` futures\n> - `FuturesUnordered` for borrow-friendly concurrency (no spawn needed)\n> - `JoinSet` for managed task groups\n> - Writing runtime-agnostic libraries\n\n```mermaid\ngraph TD\n    START[\"Need concurrent futures?\"] --> STATIC{\"Can futures be 'static?\"}\n    STATIC -->|Yes| SEND{\"Are futures Send?\"}\n    STATIC -->|No| FU[\"FuturesUnordered<br/>Runs on current task\"]\n    SEND -->|Yes| SPAWN[\"tokio::spawn<br/>Multi-threaded\"]\n    SEND -->|No| LOCAL[\"LocalSet<br/>Single-threaded\"]\n    SPAWN --> MANAGE{\"Need to track/abort tasks?\"}\n    MANAGE -->|Yes| JOINSET[\"JoinSet / TaskTracker\"]\n    MANAGE -->|No| HANDLE[\"JoinHandle\"]\n\n    style START fill:#f5f5f5,stroke:#333,color:#000\n    style FU fill:#d4efdf,stroke:#27ae60,color:#000\n    style SPAWN fill:#e8f4f8,stroke:#2980b9,color:#000\n    style LOCAL fill:#fef9e7,stroke:#f39c12,color:#000\n    style JOINSET fill:#e8daef,stroke:#8e44ad,color:#000\n    style HANDLE fill:#e8f4f8,stroke:#2980b9,color:#000\n```\n\n## The 'static Future Problem\n\nTokio's `spawn` requires `'static` futures. This means you can't borrow local data in spawned tasks:\n\n```rust\nasync fn process_items(items: &[String]) {\n    // ❌ Can't do this — items is borrowed, not 'static\n    // for item in items {\n    //     tokio::spawn(async {\n    //         process(item).await;\n    //     });\n    // }\n\n    // 😐 Workaround 1: Clone everything\n    for item in items {\n        let item = item.clone();\n        tokio::spawn(async move {\n            process(&item).await;\n        });\n    }\n\n    // 😐 Workaround 2: Use Arc\n    let items = Arc::new(items.to_vec());\n    for i in 0..items.len() {\n        let items = Arc::clone(&items);\n        tokio::spawn(async move {\n            process(&items[i]).await;\n        });\n    }\n}\n```\n\nThis is annoying! In Go, you can just `go func() { use(item) }` with a closure. In Rust, the ownership system forces you to think about who owns what and how long it lives.\n\n### Scoped Tasks and Alternatives\n\nSeveral solutions exist for the `'static` problem:\n\n```rust\n// 1. tokio::task::LocalSet — run !Send futures on current thread\nuse tokio::task::LocalSet;\n\nlet local_set = LocalSet::new();\nlocal_set.run_until(async {\n    tokio::task::spawn_local(async {\n        // Can use Rc, Cell, and other !Send types here\n        let rc = std::rc::Rc::new(42);\n        println!(\"{rc}\");\n    }).await.unwrap();\n}).await;\n\n// 2. FuturesUnordered — concurrent without spawning\nuse futures::stream::{FuturesUnordered, StreamExt};\n\nasync fn process_items(items: &[String]) {\n    let futures: FuturesUnordered<_> = items\n        .iter()\n        .map(|item| async move {\n            // ✅ Can borrow item — no spawn, no 'static needed!\n            process(item).await\n        })\n        .collect();\n\n    // Drive all futures to completion\n    futures.for_each(|result| async {\n        println!(\"Result: {result:?}\");\n    }).await;\n}\n\n// 3. tokio JoinSet (tokio 1.21+) — managed set of spawned tasks\nuse tokio::task::JoinSet;\n\nasync fn with_joinset() {\n    let mut set = JoinSet::new();\n\n    for i in 0..10 {\n        set.spawn(async move {\n            tokio::time::sleep(Duration::from_millis(100)).await;\n            i * 2\n        });\n    }\n\n    while let Some(result) = set.join_next().await {\n        println!(\"Task completed: {:?}\", result.unwrap());\n    }\n}\n```\n\n### Lightweight Runtimes for Libraries\n\nIf you're writing a library — don't force users into tokio:\n\n```rust\n// ❌ BAD: Library forces tokio on users\npub async fn my_lib_function() {\n    tokio::time::sleep(Duration::from_secs(1)).await;\n    // Now your users MUST use tokio\n}\n\n// ✅ GOOD: Library is runtime-agnostic\npub async fn my_lib_function() {\n    // Use only types from std::future and futures crate\n    do_computation().await;\n}\n\n// ✅ GOOD: Accept a generic future for I/O operations\npub async fn fetch_with_retry<F, Fut, T, E>(\n    operation: F,\n    max_retries: usize,\n) -> Result<T, E>\nwhere\n    F: Fn() -> Fut,\n    Fut: Future<Output = Result<T, E>>,\n{\n    for attempt in 0..max_retries {\n        match operation().await {\n            Ok(val) => return Ok(val),\n            Err(e) if attempt == max_retries - 1 => return Err(e),\n            Err(_) => continue,\n        }\n    }\n    unreachable!()\n}\n```\n\n> **Rule of thumb**: Libraries should depend on `futures` crate, not `tokio`.\n> Applications should depend on `tokio` (or their chosen runtime).\n> This keeps the ecosystem composable.\n\n<details>\n<summary><strong>🏋️ Exercise: FuturesUnordered vs Spawn</strong> (click to expand)</summary>\n\n**Challenge**: Write the same function two ways — once using `tokio::spawn` (requires `'static`) and once using `FuturesUnordered` (borrows data). The function receives `&[String]` and returns the length of each string after a simulated async lookup.\n\nCompare: Which approach requires `.clone()`? Which can borrow the input slice?\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse futures::stream::{FuturesUnordered, StreamExt};\nuse tokio::time::{sleep, Duration};\n\n// Version 1: tokio::spawn — requires 'static, must clone\nasync fn lengths_with_spawn(items: &[String]) -> Vec<usize> {\n    let mut handles = Vec::new();\n    for item in items {\n        let owned = item.clone(); // Must clone — spawn requires 'static\n        handles.push(tokio::spawn(async move {\n            sleep(Duration::from_millis(10)).await;\n            owned.len()\n        }));\n    }\n\n    let mut results = Vec::new();\n    for handle in handles {\n        results.push(handle.await.unwrap());\n    }\n    results\n}\n\n// Version 2: FuturesUnordered — borrows data, no clone needed\nasync fn lengths_without_spawn(items: &[String]) -> Vec<usize> {\n    let futures: FuturesUnordered<_> = items\n        .iter()\n        .map(|item| async move {\n            sleep(Duration::from_millis(10)).await;\n            item.len() // ✅ Borrows item — no clone!\n        })\n        .collect();\n\n    futures.collect().await\n}\n\n#[tokio::test]\nasync fn test_both_versions() {\n    let items = vec![\"hello\".into(), \"world\".into(), \"rust\".into()];\n\n    let v1 = lengths_with_spawn(&items).await;\n    // Note: v1 preserves insertion order (sequential join)\n\n    let mut v2 = lengths_without_spawn(&items).await;\n    v2.sort(); // FuturesUnordered returns in completion order\n\n    assert_eq!(v1, vec![5, 5, 4]);\n    assert_eq!(v2, vec![4, 5, 5]);\n}\n```\n\n**Key takeaway**: `FuturesUnordered` avoids the `'static` requirement by running all futures on the current task (no thread migration). The trade-off: all futures share one task — if one blocks, the others stall. Use `spawn` for CPU-heavy work that should run on separate threads.\n\n</details>\n</details>\n\n> **Key Takeaways — When Tokio Isn't the Right Fit**\n> - `FuturesUnordered` runs futures concurrently on the current task — no `'static` requirement\n> - `LocalSet` enables `!Send` futures on a single-threaded executor\n> - `JoinSet` (tokio 1.21+) provides managed task groups with automatic cleanup\n> - For libraries: depend only on `std::future::Future` + `futures` crate, not tokio directly\n\n> **See also:** [Ch 8 — Tokio Deep Dive](ch08-tokio-deep-dive.md) for when spawn is the right tool, [Ch 11 — Streams](ch11-streams-and-asynciterator.md) for `buffer_unordered()` as another concurrency limiter\n\n***\n\n\n",
+  "contentPlain": "9. When Tokio Isn't the Right Fit 🟡 What you'll learn: - The 'static problem: when tokio::spawn forces you into Arc everywhere - LocalSet for !Send futures - FuturesUnordered for borrow-friendly concurrency (no spawn needed) - JoinSet for managed task groups - Writing runtime-agnostic libraries The 'static Future Problem Tokio's spawn requires 'static futures. This means you can't borrow local data in spawned tasks: This is annoying! In Go, you can just go func() { use(item) } with a closure. In Rust, the ownership system forces you to think about who owns what and how long it lives. Scoped Tasks and Alternatives Several solutions exist for the 'static problem: Lightweight Runtimes for Libraries If you're writing a library — don't force users into tokio: Rule of thumb: Libraries should depend on futures crate, not tokio. Applications should depend on tokio (or their chosen runtime). This keeps the ecosystem composable. 🏋️ Exercise: FuturesUnordered vs Spawn (click to expand) Challenge: Write the same function two ways — once using tokio::spawn (requires 'static) and once using FuturesUnordered (borrows data). The function receives &[String] and returns the length of each string after a simulated async lookup. Compare: Which approach requires .clone()? Which can borrow the input slice? 🔑 Solution Key takeaway: FuturesUnordered avoids the 'static requirement by running all futures on the current task (no thread migration). The trade-off: all futures share one task — if one blocks, the others stall. Use spawn for CPU-heavy work that should run on separate threads. Key Takeaways — When Tokio Isn't the Right Fit - FuturesUnordered runs futures concurrently on the current task — no 'static requirement - LocalSet enables !Send futures on a single-threaded executor - JoinSet (tokio 1.21+) provides managed task groups with automatic cleanup - For libraries: depend only on std::future::Future + futures crate, not tokio directly See also: Ch 8 — Tokio Deep Dive for when spawn is the right tool, Ch 11 — Streams for bufferunordered() as another concurrency limiter",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "graph TD",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "9-when-tokio-isnt-the-right-fit-",
+      "text": "9. When Tokio Isn't the Right Fit 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "the-static-future-problem",
+      "text": "The 'static Future Problem"
+    },
+    {
+      "depth": 3,
+      "slug": "scoped-tasks-and-alternatives",
+      "text": "Scoped Tasks and Alternatives"
+    },
+    {
+      "depth": 3,
+      "slug": "lightweight-runtimes-for-libraries",
+      "text": "Lightweight Runtimes for Libraries"
+    }
+  ],
+  "localLinks": [
+    "/books/async-book/ch08-tokio-deep-dive",
+    "/books/async-book/ch11-streams-and-asynciterator"
+  ],
+  "mermaidCount": 1,
+  "order": 10,
+  "partTitle": "Part II: The Ecosystem",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 4,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-static-future-problem",
+      "text": "The 'static Future Problem"
+    },
+    {
+      "depth": 3,
+      "slug": "scoped-tasks-and-alternatives",
+      "text": "Scoped Tasks and Alternatives"
+    },
+    {
+      "depth": 3,
+      "slug": "lightweight-runtimes-for-libraries",
+      "text": "Lightweight Runtimes for Libraries"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "async-book/src/ch09-when-tokio-isnt-the-right-fit.md",
+  "summaryLabel": "9. When Tokio Isn't the Right Fit",
+  "title": "When Tokio Isn't the Right Fit",
+  "titleRaw": "9. When Tokio Isn't the Right Fit 🟡",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [
+    "The 'static problem: when tokio::spawn forces you into Arc everywhere",
+    "LocalSet for !Send futures",
+    "FuturesUnordered for borrow-friendly concurrency (no spawn needed)",
+    "JoinSet for managed task groups",
+    "Writing runtime-agnostic libraries"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 328
+}

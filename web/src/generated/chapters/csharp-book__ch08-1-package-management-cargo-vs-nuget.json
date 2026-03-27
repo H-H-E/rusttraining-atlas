@@ -1,0 +1,269 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch08-1-package-management-cargo-vs-nuget",
+  "chapterSlug": "ch08-1-package-management-cargo-vs-nuget",
+  "codeLanguages": [
+    "xml",
+    "toml",
+    "csharp",
+    "rust"
+  ],
+  "content": "## Package Management: Cargo vs NuGet\n\n> **What you'll learn:** `Cargo.toml` vs `.csproj`, version specifiers, `Cargo.lock`,\n> feature flags for conditional compilation, and common Cargo commands mapped to their NuGet/dotnet equivalents.\n>\n> **Difficulty:** 🟢 Beginner\n\n### Dependency Declaration\n\n#### C# NuGet Dependencies\n```xml\n<!-- MyApp.csproj -->\n<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <TargetFramework>net8.0</TargetFramework>\n  </PropertyGroup>\n  \n  <PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" />\n  <PackageReference Include=\"Serilog\" Version=\"3.0.1\" />\n  <PackageReference Include=\"Microsoft.AspNetCore.App\" />\n  \n  <ProjectReference Include=\"../MyLibrary/MyLibrary.csproj\" />\n</Project>\n```\n\n#### Rust Cargo Dependencies\n```toml\n# Cargo.toml\n[package]\nname = \"my_app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde_json = \"1.0\"               # From crates.io (like NuGet)\nserde = { version = \"1.0\", features = [\"derive\"] }  # With features\nlog = \"0.4\"\ntokio = { version = \"1.0\", features = [\"full\"] }\n\n# Local dependencies (like ProjectReference)\nmy_library = { path = \"../my_library\" }\n\n# Git dependencies\nmy_git_crate = { git = \"https://github.com/user/repo\" }\n\n# Development dependencies (like test packages)\n[dev-dependencies]\ncriterion = \"0.5\"               # Benchmarking\nproptest = \"1.0\"               # Property testing\n```\n\n### Version Management\n\n#### C# Package Versioning\n```xml\n<!-- Centralized package management (Directory.Packages.props) -->\n<Project>\n  <PropertyGroup>\n    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>\n  </PropertyGroup>\n  \n  <PackageVersion Include=\"Newtonsoft.Json\" Version=\"13.0.3\" />\n  <PackageVersion Include=\"Serilog\" Version=\"3.0.1\" />\n</Project>\n\n<!-- packages.lock.json for reproducible builds -->\n```\n\n#### Rust Version Management\n```toml\n# Cargo.toml - Semantic versioning\n[dependencies]\nserde = \"1.0\"        # Compatible with 1.x.x (>=1.0.0, <2.0.0)\nlog = \"0.4.17\"       # Compatible with 0.4.x (>=0.4.17, <0.5.0)\nregex = \"=1.5.4\"     # Exact version\nchrono = \"^0.4\"      # Caret requirements (default)\nuuid = \"~1.3.0\"      # Tilde requirements (>=1.3.0, <1.4.0)\n\n# Cargo.lock - Exact versions for reproducible builds (auto-generated)\n[[package]]\nname = \"serde\"\nversion = \"1.0.163\"\n# ... exact dependency tree\n```\n\n### Package Sources\n\n#### C# Package Sources\n```xml\n<!-- nuget.config -->\n<configuration>\n  <packageSources>\n    <add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" />\n    <add key=\"MyCompanyFeed\" value=\"https://pkgs.dev.azure.com/company/_packaging/feed/nuget/v3/index.json\" />\n  </packageSources>\n</configuration>\n```\n\n#### Rust Package Sources\n```toml\n# .cargo/config.toml\n[source.crates-io]\nreplace-with = \"my-awesome-registry\"\n\n[source.my-awesome-registry]\nregistry = \"https://my-intranet:8080/index\"\n\n# Alternative registries\n[registries]\nmy-registry = { index = \"https://my-intranet:8080/index\" }\n\n# In Cargo.toml\n[dependencies]\nmy_crate = { version = \"1.0\", registry = \"my-registry\" }\n```\n\n### Common Commands Comparison\n\n| Task | C# Command | Rust Command |\n|------|------------|-------------|\n| Restore packages | `dotnet restore` | `cargo fetch` |\n| Add package | `dotnet add package Newtonsoft.Json` | `cargo add serde_json` |\n| Remove package | `dotnet remove package Newtonsoft.Json` | `cargo remove serde_json` |\n| Update packages | `dotnet update` | `cargo update` |\n| List packages | `dotnet list package` | `cargo tree` |\n| Audit security | `dotnet list package --vulnerable` | `cargo audit` |\n| Clean build | `dotnet clean` | `cargo clean` |\n\n### Features: Conditional Compilation\n\n#### C# Conditional Compilation\n```csharp\n#if DEBUG\n    Console.WriteLine(\"Debug mode\");\n#elif RELEASE\n    Console.WriteLine(\"Release mode\");\n#endif\n\n// Project file features\n<PropertyGroup Condition=\"'$(Configuration)'=='Debug'\">\n    <DefineConstants>DEBUG;TRACE</DefineConstants>\n</PropertyGroup>\n```\n\n#### Rust Feature Gates\n```toml\n# Cargo.toml\n[features]\ndefault = [\"json\"]              # Default features\njson = [\"serde_json\"]          # Feature that enables serde_json\nxml = [\"serde_xml\"]            # Alternative serialization\nadvanced = [\"json\", \"xml\"]     # Composite feature\n\n[dependencies]\nserde_json = { version = \"1.0\", optional = true }\nserde_xml = { version = \"0.4\", optional = true }\n```\n\n```rust\n// Conditional compilation based on features\n#[cfg(feature = \"json\")]\nuse serde_json;\n\n#[cfg(feature = \"xml\")]\nuse serde_xml;\n\npub fn serialize_data(data: &MyStruct) -> String {\n    #[cfg(feature = \"json\")]\n    return serde_json::to_string(data).unwrap();\n    \n    #[cfg(feature = \"xml\")]\n    return serde_xml::to_string(data).unwrap();\n    \n    #[cfg(not(any(feature = \"json\", feature = \"xml\")))]\n    return \"No serialization feature enabled\".to_string();\n}\n```\n\n### Using External Crates\n\n#### Popular Crates for C# Developers\n\n| C# Library | Rust Crate | Purpose |\n|------------|------------|---------|\n| Newtonsoft.Json | `serde_json` | JSON serialization |\n| HttpClient | `reqwest` | HTTP client |\n| Entity Framework | `diesel` / `sqlx` | ORM / SQL toolkit |\n| NLog/Serilog | `log` + `env_logger` | Logging |\n| xUnit/NUnit | Built-in `#[test]` | Unit testing |\n| Moq | `mockall` | Mocking |\n| Flurl | `url` | URL manipulation |\n| Polly | `tower` | Resilience patterns |\n\n#### Example: HTTP Client Migration\n```csharp\n// C# HttpClient usage\npublic class ApiClient\n{\n    private readonly HttpClient _httpClient;\n    \n    public async Task<User> GetUserAsync(int id)\n    {\n        var response = await _httpClient.GetAsync($\"/users/{id}\");\n        var json = await response.Content.ReadAsStringAsync();\n        return JsonConvert.DeserializeObject<User>(json);\n    }\n}\n```\n\n```rust\n// Rust reqwest usage\nuse reqwest;\nuse serde::Deserialize;\n\n#[derive(Deserialize)]\nstruct User {\n    id: u32,\n    name: String,\n}\n\nstruct ApiClient {\n    client: reqwest::Client,\n}\n\nimpl ApiClient {\n    async fn get_user(&self, id: u32) -> Result<User, reqwest::Error> {\n        let user = self.client\n            .get(&format!(\"https://api.example.com/users/{}\", id))\n            .send()\n            .await?\n            .json::<User>()\n            .await?;\n        \n        Ok(user)\n    }\n}\n```\n\n***\n\n\n",
+  "contentPlain": "Package Management: Cargo vs NuGet What you'll learn: Cargo.toml vs .csproj, version specifiers, Cargo.lock, feature flags for conditional compilation, and common Cargo commands mapped to their NuGet/dotnet equivalents. Difficulty: 🟢 Beginner Dependency Declaration C# NuGet Dependencies Rust Cargo Dependencies Version Management C# Package Versioning Rust Version Management Package Sources C# Package Sources Rust Package Sources Common Commands Comparison | Task | C# Command | Rust Command | |------|------------|-------------| | Restore packages | dotnet restore | cargo fetch | | Add package | dotnet add package Newtonsoft.Json | cargo add serdejson | | Remove package | dotnet remove package Newtonsoft.Json | cargo remove serdejson | | Update packages | dotnet update | cargo update | | List packages | dotnet list package | cargo tree | | Audit security | dotnet list package --vulnerable | cargo audit | | Clean build | dotnet clean | cargo clean | Features: Conditional Compilation C# Conditional Compilation Rust Feature Gates Using External Crates Popular Crates for C# Developers | C# Library | Rust Crate | Purpose | |------------|------------|---------| | Newtonsoft.Json | serdejson | JSON serialization | | HttpClient | reqwest | HTTP client | | Entity Framework | diesel / sqlx | ORM / SQL toolkit | | NLog/Serilog | log + envlogger | Logging | | xUnit/NUnit | Built-in #[test] | Unit testing | | Moq | mockall | Mocking | | Flurl | url | URL manipulation | | Polly | tower | Resilience patterns | Example: HTTP Client Migration",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "package-management-cargo-vs-nuget",
+      "text": "Package Management: Cargo vs NuGet"
+    },
+    {
+      "depth": 3,
+      "slug": "dependency-declaration",
+      "text": "Dependency Declaration"
+    },
+    {
+      "depth": 4,
+      "slug": "c-nuget-dependencies",
+      "text": "C# NuGet Dependencies"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-cargo-dependencies",
+      "text": "Rust Cargo Dependencies"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "local-dependencies-like-projectreference",
+      "text": "Local dependencies (like ProjectReference)"
+    },
+    {
+      "depth": 1,
+      "slug": "git-dependencies",
+      "text": "Git dependencies"
+    },
+    {
+      "depth": 1,
+      "slug": "development-dependencies-like-test-packages",
+      "text": "Development dependencies (like test packages)"
+    },
+    {
+      "depth": 3,
+      "slug": "version-management",
+      "text": "Version Management"
+    },
+    {
+      "depth": 4,
+      "slug": "c-package-versioning",
+      "text": "C# Package Versioning"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-version-management",
+      "text": "Rust Version Management"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml---semantic-versioning",
+      "text": "Cargo.toml - Semantic versioning"
+    },
+    {
+      "depth": 1,
+      "slug": "cargolock---exact-versions-for-reproducible-builds-auto-generated",
+      "text": "Cargo.lock - Exact versions for reproducible builds (auto-generated)"
+    },
+    {
+      "depth": 1,
+      "slug": "-exact-dependency-tree",
+      "text": "... exact dependency tree"
+    },
+    {
+      "depth": 3,
+      "slug": "package-sources",
+      "text": "Package Sources"
+    },
+    {
+      "depth": 4,
+      "slug": "c-package-sources",
+      "text": "C# Package Sources"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-package-sources",
+      "text": "Rust Package Sources"
+    },
+    {
+      "depth": 1,
+      "slug": "cargoconfigtoml",
+      "text": ".cargo/config.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "alternative-registries",
+      "text": "Alternative registries"
+    },
+    {
+      "depth": 1,
+      "slug": "in-cargotoml",
+      "text": "In Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "common-commands-comparison",
+      "text": "Common Commands Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "features-conditional-compilation",
+      "text": "Features: Conditional Compilation"
+    },
+    {
+      "depth": 4,
+      "slug": "c-conditional-compilation",
+      "text": "C# Conditional Compilation"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-feature-gates",
+      "text": "Rust Feature Gates"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml-1",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "using-external-crates",
+      "text": "Using External Crates"
+    },
+    {
+      "depth": 4,
+      "slug": "popular-crates-for-c-developers",
+      "text": "Popular Crates for C# Developers"
+    },
+    {
+      "depth": 4,
+      "slug": "example-http-client-migration",
+      "text": "Example: HTTP Client Migration"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 18,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 2,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "package-management-cargo-vs-nuget",
+      "text": "Package Management: Cargo vs NuGet"
+    },
+    {
+      "depth": 3,
+      "slug": "dependency-declaration",
+      "text": "Dependency Declaration"
+    },
+    {
+      "depth": 4,
+      "slug": "c-nuget-dependencies",
+      "text": "C# NuGet Dependencies"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-cargo-dependencies",
+      "text": "Rust Cargo Dependencies"
+    },
+    {
+      "depth": 3,
+      "slug": "version-management",
+      "text": "Version Management"
+    },
+    {
+      "depth": 4,
+      "slug": "c-package-versioning",
+      "text": "C# Package Versioning"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-version-management",
+      "text": "Rust Version Management"
+    },
+    {
+      "depth": 3,
+      "slug": "package-sources",
+      "text": "Package Sources"
+    },
+    {
+      "depth": 4,
+      "slug": "c-package-sources",
+      "text": "C# Package Sources"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-package-sources",
+      "text": "Rust Package Sources"
+    },
+    {
+      "depth": 3,
+      "slug": "common-commands-comparison",
+      "text": "Common Commands Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "features-conditional-compilation",
+      "text": "Features: Conditional Compilation"
+    },
+    {
+      "depth": 4,
+      "slug": "c-conditional-compilation",
+      "text": "C# Conditional Compilation"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-feature-gates",
+      "text": "Rust Feature Gates"
+    },
+    {
+      "depth": 3,
+      "slug": "using-external-crates",
+      "text": "Using External Crates"
+    },
+    {
+      "depth": 4,
+      "slug": "popular-crates-for-c-developers",
+      "text": "Popular Crates for C# Developers"
+    },
+    {
+      "depth": 4,
+      "slug": "example-http-client-migration",
+      "text": "Example: HTTP Client Migration"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "csharp-book/src/ch08-1-package-management-cargo-vs-nuget.md",
+  "summaryLabel": "Package Management — Cargo vs NuGet",
+  "title": "Package Management: Cargo vs NuGet",
+  "titleRaw": "Package Management: Cargo vs NuGet",
+  "totalCodeBlockCount": 22,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 248
+}

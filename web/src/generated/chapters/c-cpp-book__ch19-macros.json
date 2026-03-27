@@ -1,0 +1,315 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch19-macros",
+  "chapterSlug": "ch19-macros",
+  "codeLanguages": [
+    "rust",
+    "c",
+    "text"
+  ],
+  "content": "## Rust Macros: From Preprocessor to Metaprogramming\n\n> **What you'll learn:** How Rust macros work, when to use them instead of functions or generics, and how they replace the C/C++ preprocessor. By the end of this chapter you can write your own `macro_rules!` macros and understand what `#[derive(Debug)]` does under the hood.\n\nMacros are one of the first things you encounter in Rust (`println!(\"hello\")` on line one) but one of the last things most courses explain. This chapter fixes that.\n\n### Why Macros Exist\n\nFunctions and generics handle most code reuse in Rust. Macros fill the gaps where the type system can't reach:\n\n| Need | Function/Generic? | Macro? | Why |\n|------|-------------------|--------|-----|\n| Compute a value | ✅ `fn max<T: Ord>(a: T, b: T) -> T` | — | Type system handles it |\n| Accept variable number of arguments | ❌ Rust has no variadic functions | ✅ `println!(\"{} {}\", a, b)` | Macros accept any number of tokens |\n| Generate repetitive `impl` blocks | ❌ No way with generics alone | ✅ `macro_rules!` | Macros generate code at compile time |\n| Run code at compile time | ❌ `const fn` is limited | ✅ Procedural macros | Full Rust code runs at compile time |\n| Conditionally include code | ❌ | ✅ `#[cfg(...)]` | Attribute macros control compilation |\n\nIf you're coming from C/C++, think of macros as the *only correct replacement for the preprocessor* — except they operate on the syntax tree instead of raw text, so they're hygienic (no accidental name collisions) and type-aware.\n\n> **For C developers:** Rust macros replace `#define` entirely. There is no textual preprocessor. See [ch18](ch18-cpp-rust-semantic-deep-dives.md) for the full preprocessor → Rust mapping.\n\n---\n\n## Declarative Macros with `macro_rules!`\n\nDeclarative macros (also called \"macros by example\") are Rust's most common macro form. They use pattern matching on syntax, similar to `match` on values.\n\n### Basic syntax\n\n```rust\nmacro_rules! say_hello {\n    () => {\n        println!(\"Hello!\");\n    };\n}\n\nfn main() {\n    say_hello!();  // Expands to: println!(\"Hello!\");\n}\n```\n\nThe `!` after the name is what tells you (and the compiler) this is a macro invocation.\n\n### Pattern matching with arguments\n\nMacros match on *token trees* using fragment specifiers:\n\n```rust\nmacro_rules! greet {\n    // Pattern 1: no arguments\n    () => {\n        println!(\"Hello, world!\");\n    };\n    // Pattern 2: one expression argument\n    ($name:expr) => {\n        println!(\"Hello, {}!\", $name);\n    };\n}\n\nfn main() {\n    greet!();           // \"Hello, world!\"\n    greet!(\"Rust\");     // \"Hello, Rust!\"\n}\n```\n\n#### Fragment specifiers reference\n\n| Specifier | Matches | Example |\n|-----------|---------|---------|\n| `$x:expr` | Any expression | `42`, `a + b`, `foo()` |\n| `$x:ty` | A type | `i32`, `Vec<String>`, `&str` |\n| `$x:ident` | An identifier | `foo`, `my_var` |\n| `$x:pat` | A pattern | `Some(x)`, `_`, `(a, b)` |\n| `$x:stmt` | A statement | `let x = 5;` |\n| `$x:block` | A block | `{ println!(\"hi\"); 42 }` |\n| `$x:literal` | A literal | `42`, `\"hello\"`, `true` |\n| `$x:tt` | A single token tree | Anything — the wildcard |\n| `$x:item` | An item (fn, struct, impl, etc.) | `fn foo() {}` |\n\n### Repetition — the killer feature\n\nC/C++ macros can't loop. Rust macros can repeat patterns:\n\n```rust\nmacro_rules! make_vec {\n    // Match zero or more comma-separated expressions\n    ( $( $element:expr ),* ) => {\n        {\n            let mut v = Vec::new();\n            $( v.push($element); )*  // Repeat for each matched element\n            v\n        }\n    };\n}\n\nfn main() {\n    let v = make_vec![1, 2, 3, 4, 5];\n    println!(\"{v:?}\");  // [1, 2, 3, 4, 5]\n}\n```\n\nThe `$( ... ),*` syntax means \"match zero or more of this pattern, separated by commas.\" The `$( ... )*` in the expansion repeats the body once for each match.\n\n> **This is exactly how `vec![]` is implemented in the standard library.** The actual source is:\n> ```rust\n> macro_rules! vec {\n>     () => { Vec::new() };\n>     ($elem:expr; $n:expr) => { vec::from_elem($elem, $n) };\n>     ($($x:expr),+ $(,)?) => { <[_]>::into_vec(Box::new([$($x),+])) };\n> }\n> ```\n> The `$(,)?` at the end allows an optional trailing comma.\n\n#### Repetition operators\n\n| Operator | Meaning | Example |\n|----------|---------|---------|\n| `$( ... )*` | Zero or more | `vec![]`, `vec![1]`, `vec![1, 2, 3]` |\n| `$( ... )+` | One or more | At least one element required |\n| `$( ... )?` | Zero or one | Optional element |\n\n### Practical example: a `hashmap!` constructor\n\nThe standard library has `vec![]` but no `hashmap!{}`. Let's build one:\n\n```rust\nmacro_rules! hashmap {\n    ( $( $key:expr => $value:expr ),* $(,)? ) => {\n        {\n            let mut map = std::collections::HashMap::new();\n            $( map.insert($key, $value); )*\n            map\n        }\n    };\n}\n\nfn main() {\n    let scores = hashmap! {\n        \"Alice\" => 95,\n        \"Bob\" => 87,\n        \"Carol\" => 92,  // trailing comma OK thanks to $(,)?\n    };\n    println!(\"{scores:?}\");\n}\n```\n\n### Practical example: diagnostic check macro\n\nA pattern common in embedded/diagnostic code — check a condition and return an error:\n\n```rust\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\nenum DiagError {\n    #[error(\"Check failed: {0}\")]\n    CheckFailed(String),\n}\n\nmacro_rules! diag_check {\n    ($cond:expr, $msg:expr) => {\n        if !($cond) {\n            return Err(DiagError::CheckFailed($msg.to_string()));\n        }\n    };\n}\n\nfn run_diagnostics(temp: f64, voltage: f64) -> Result<(), DiagError> {\n    diag_check!(temp < 85.0, \"GPU too hot\");\n    diag_check!(voltage > 0.8, \"Rail voltage too low\");\n    diag_check!(voltage < 1.5, \"Rail voltage too high\");\n    println!(\"All checks passed\");\n    Ok(())\n}\n```\n\n> **C/C++ comparison:**\n> ```c\n> // C preprocessor — textual substitution, no type safety, no hygiene\n> #define DIAG_CHECK(cond, msg) \\\n>     do { if (!(cond)) { log_error(msg); return -1; } } while(0)\n> ```\n> The Rust version returns a proper `Result` type, has no double-evaluation risk, and the compiler checks that `$cond` is actually a `bool` expression.\n\n### Hygiene: why Rust macros are safe\n\nC/C++ macro bugs often come from name collisions:\n\n```c\n// C: dangerous — `x` could shadow the caller's `x`\n#define SQUARE(x) ((x) * (x))\nint x = 5;\nint result = SQUARE(x++);  // UB: x incremented twice!\n```\n\nRust macros are **hygienic** — variables created inside a macro don't leak out:\n\n```rust\nmacro_rules! make_x {\n    () => {\n        let x = 42;  // This `x` is scoped to the macro expansion\n    };\n}\n\nfn main() {\n    let x = 10;\n    make_x!();\n    println!(\"{x}\");  // Prints 10, not 42 — hygiene prevents collision\n}\n```\n\nThe macro's `x` and the caller's `x` are treated as different variables by the compiler, even though they have the same name. **This is impossible with the C preprocessor.**\n\n---\n\n## Common Standard Library Macros\n\nYou've been using these since chapter 1 — here's what they actually do:\n\n| Macro | What it does | Expands to (simplified) |\n|-------|-------------|------------------------|\n| `println!(\"{}\", x)` | Format and print to stdout + newline | `std::io::_print(format_args!(...))` |\n| `eprintln!(\"{}\", x)` | Print to stderr + newline | Same but to stderr |\n| `format!(\"{}\", x)` | Format into a `String` | Allocates and returns a `String` |\n| `vec![1, 2, 3]` | Create a `Vec` with elements | `Vec::from([1, 2, 3])` (approximately) |\n| `todo!()` | Mark unfinished code | `panic!(\"not yet implemented\")` |\n| `unimplemented!()` | Mark deliberately unimplemented code | `panic!(\"not implemented\")` |\n| `unreachable!()` | Mark code the compiler can't prove unreachable | `panic!(\"unreachable\")` |\n| `assert!(cond)` | Panic if condition is false | `if !cond { panic!(...) }` |\n| `assert_eq!(a, b)` | Panic if values aren't equal | Shows both values on failure |\n| `dbg!(expr)` | Print expression + value to stderr, return value | `eprintln!(\"[file:line] expr = {:#?}\", &expr); expr` |\n| `include_str!(\"file.txt\")` | Embed file contents as `&str` at compile time | Reads file during compilation |\n| `include_bytes!(\"data.bin\")` | Embed file contents as `&[u8]` at compile time | Reads file during compilation |\n| `cfg!(condition)` | Compile-time condition as a `bool` | `true` or `false` based on target |\n| `env!(\"VAR\")` | Read environment variable at compile time | Fails compilation if not set |\n| `concat!(\"a\", \"b\")` | Concatenate literals at compile time | `\"ab\"` |\n\n### `dbg!` — the debugging macro you'll use daily\n\n```rust\nfn factorial(n: u32) -> u32 {\n    if dbg!(n <= 1) {     // Prints: [src/main.rs:2] n <= 1 = false\n        dbg!(1)           // Prints: [src/main.rs:3] 1 = 1\n    } else {\n        dbg!(n * factorial(n - 1))  // Prints intermediate values\n    }\n}\n\nfn main() {\n    dbg!(factorial(4));   // Prints all recursive calls with file:line\n}\n```\n\n`dbg!` returns the value it wraps, so you can insert it anywhere without changing program behavior. It prints to stderr (not stdout), so it doesn't interfere with program output. **Remove all `dbg!` calls before committing code.**\n\n### Format string syntax\n\nSince `println!`, `format!`, `eprintln!`, and `write!` all use the same format machinery, here's the quick reference:\n\n```rust\nlet name = \"sensor\";\nlet value = 3.14159;\nlet count = 42;\n\nprintln!(\"{name}\");                    // Variable by name (Rust 1.58+)\nprintln!(\"{}\", name);                  // Positional\nprintln!(\"{value:.2}\");                // 2 decimal places: \"3.14\"\nprintln!(\"{count:>10}\");               // Right-aligned, width 10: \"        42\"\nprintln!(\"{count:0>10}\");              // Zero-padded: \"0000000042\"\nprintln!(\"{count:#06x}\");              // Hex with prefix: \"0x002a\"\nprintln!(\"{count:#010b}\");             // Binary with prefix: \"0b00101010\"\nprintln!(\"{value:?}\");                 // Debug format\nprintln!(\"{value:#?}\");                // Pretty-printed Debug format\n```\n\n> **For C developers:** Think of this as a type-safe `printf` — the compiler checks that `{:.2}` is applied to a float, not a string. No `%s`/`%d` format mismatch bugs.\n>\n> **For C++ developers:** This replaces `std::cout << std::fixed << std::setprecision(2) << value` with a single readable format string.\n\n---\n\n## Derive Macros\n\nYou've seen `#[derive(...)]` on nearly every struct in this book:\n\n```rust\n#[derive(Debug, Clone, PartialEq)]\nstruct Point {\n    x: f64,\n    y: f64,\n}\n```\n\n`#[derive(Debug)]` is a **derive macro** — a special kind of procedural macro that generates trait implementations automatically. Here's what it produces (simplified):\n\n```rust\n// What #[derive(Debug)] generates for Point:\nimpl std::fmt::Debug for Point {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        f.debug_struct(\"Point\")\n            .field(\"x\", &self.x)\n            .field(\"y\", &self.y)\n            .finish()\n    }\n}\n```\n\nWithout `#[derive(Debug)]`, you'd have to write that `impl` block by hand for every struct.\n\n### Commonly derived traits\n\n| Derive | What it generates | When to use |\n|--------|-------------------|-------------|\n| `Debug` | `{:?}` formatting | Almost always — enables printing for debugging |\n| `Clone` | `.clone()` method | When you need to duplicate values |\n| `Copy` | Implicit copy on assignment | Small, stack-only types (integers, `[f64; 3]`) |\n| `PartialEq` / `Eq` | `==` and `!=` operators | When you need equality comparison |\n| `PartialOrd` / `Ord` | `<`, `>`, `<=`, `>=` operators | When you need ordering |\n| `Hash` | Hashing for `HashMap`/`HashSet` keys | Types used as map keys |\n| `Default` | `Type::default()` constructor | Types with sensible zero/empty values |\n| `serde::Serialize` / `Deserialize` | JSON/TOML/etc. serialization | Data types that cross API boundaries |\n\n### The derive decision tree\n\n```text\nShould I derive it?\n  │\n  ├── Does my type contain only types that implement the trait?\n  │     ├── Yes → #[derive] will work\n  │     └── No  → Write a manual impl (or skip it)\n  │\n  └── Will users of my type reasonably expect this behavior?\n        ├── Yes → Derive it (Debug, Clone, PartialEq are almost always reasonable)\n        └── No  → Don't derive (e.g., don't derive Copy for a type with a file handle)\n```\n\n> **C++ comparison:** `#[derive(Clone)]` is like auto-generating a correct copy constructor. `#[derive(PartialEq)]` is like auto-generating `operator==` that compares each field — something C++20's `= default` spaceship operator finally provides.\n\n---\n\n## Attribute Macros\n\nAttribute macros transform the item they're attached to. You've already used several:\n\n```rust\n#[test]                    // Marks a function as a test\nfn test_addition() {\n    assert_eq!(2 + 2, 4);\n}\n\n#[cfg(target_os = \"linux\")] // Conditionally includes this function\nfn linux_only() { /* ... */ }\n\n#[derive(Debug)]            // Generates Debug implementation\nstruct MyType { /* ... */ }\n\n#[allow(dead_code)]         // Suppresses a compiler warning\nfn unused_helper() { /* ... */ }\n\n#[must_use]                 // Warn if return value is discarded\nfn compute_checksum(data: &[u8]) -> u32 { /* ... */ }\n```\n\nCommon built-in attributes:\n\n| Attribute | Purpose |\n|-----------|---------|\n| `#[test]` | Mark as test function |\n| `#[cfg(...)]` | Conditional compilation |\n| `#[derive(...)]` | Auto-generate trait impls |\n| `#[allow(...)]` / `#[deny(...)]` / `#[warn(...)]` | Control lint levels |\n| `#[must_use]` | Warn on unused return values |\n| `#[inline]` / `#[inline(always)]` | Hint to inline the function |\n| `#[repr(C)]` | Use C-compatible memory layout (for FFI) |\n| `#[no_mangle]` | Don't mangle the symbol name (for FFI) |\n| `#[deprecated]` | Mark as deprecated with optional message |\n\n> **For C/C++ developers:** Attributes replace a mix of preprocessor directives (`#pragma`, `__attribute__((...))`), and compiler-specific extensions. They're part of the language grammar, not bolted-on extensions.\n\n---\n\n## Procedural Macros (Conceptual Overview)\n\nProcedural macros (\"proc macros\") are macros written as *separate Rust programs* that run at compile time and generate code. They're more powerful than `macro_rules!` but also more complex.\n\nThere are three kinds:\n\n| Kind | Syntax | Example | What it does |\n|------|--------|---------|-------------|\n| **Function-like** | `my_macro!(...)` | `sql!(SELECT * FROM users)` | Parses custom syntax, generates Rust code |\n| **Derive** | `#[derive(MyTrait)]` | `#[derive(Serialize)]` | Generates trait impl from struct definition |\n| **Attribute** | `#[my_attr]` | `#[tokio::main]`, `#[instrument]` | Transforms the annotated item |\n\n### You've already used proc macros\n\n- `#[derive(Error)]` from `thiserror` — generates `Display` and `From` impls for error enums\n- `#[derive(Serialize, Deserialize)]` from `serde` — generates serialization code\n- `#[tokio::main]` — transforms `async fn main()` into a runtime setup + block_on\n- `#[test]` — registered by the test harness (built-in proc macro)\n\n### When to write your own proc macro\n\nYou likely won't need to write proc macros during this course. They're useful when:\n- You need to inspect struct fields/enum variants at compile time (derive macros)\n- You're building a domain-specific language (function-like macros)\n- You need to transform function signatures (attribute macros)\n\nFor most code, `macro_rules!` or plain functions are sufficient.\n\n> **C++ comparison:** Procedural macros fill the role that code generators, template metaprogramming, and external tools like `protoc` fill in C++. The difference is that proc macros are part of the cargo build pipeline — no external build steps, no CMake custom commands.\n\n---\n\n## When to Use What: Macros vs Functions vs Generics\n\n```text\nNeed to generate code?\n  │\n  ├── No → Use a function or generic function\n  │         (simpler, better error messages, IDE support)\n  │\n  └── Yes ─┬── Variable number of arguments?\n            │     └── Yes → macro_rules! (e.g., println!, vec!)\n            │\n            ├── Repetitive impl blocks for many types?\n            │     └── Yes → macro_rules! with repetition\n            │\n            ├── Need to inspect struct fields?\n            │     └── Yes → Derive macro (proc macro)\n            │\n            ├── Need custom syntax (DSL)?\n            │     └── Yes → Function-like proc macro\n            │\n            └── Need to transform a function/struct?\n                  └── Yes → Attribute proc macro\n```\n\n**General guideline:** If a function or generic can do it, don't use a macro. Macros have worse error messages, no IDE auto-complete inside the macro body, and are harder to debug.\n\n---\n\n## Exercises\n\n### 🟢 Exercise 1: `min!` macro\n\nWrite a `min!` macro that:\n- `min!(a, b)` returns the smaller of two values\n- `min!(a, b, c)` returns the smallest of three values\n- Works with any type that implements `PartialOrd`\n\n**Hint:** You'll need two match arms in your `macro_rules!`.\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nmacro_rules! min {\n    ($a:expr, $b:expr) => {\n        if $a < $b { $a } else { $b }\n    };\n    ($a:expr, $b:expr, $c:expr) => {\n        min!(min!($a, $b), $c)\n    };\n}\n\nfn main() {\n    println!(\"{}\", min!(3, 7));        // 3\n    println!(\"{}\", min!(9, 2, 5));     // 2\n    println!(\"{}\", min!(1.5, 0.3));    // 0.3\n}\n```\n\n**Note:** For production code, prefer `std::cmp::min` or `a.min(b)`. This exercise demonstrates the mechanics of multi-arm macros.\n\n</details>\n\n### 🟡 Exercise 2: `hashmap!` from scratch\n\nWithout looking at the example above, write a `hashmap!` macro that:\n- Creates a `HashMap` from `key => value` pairs\n- Supports trailing commas\n- Works with any hashable key type\n\nTest with:\n```rust\nlet m = hashmap! {\n    \"name\" => \"Alice\",\n    \"role\" => \"Engineer\",\n};\nassert_eq!(m[\"name\"], \"Alice\");\nassert_eq!(m.len(), 2);\n```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nuse std::collections::HashMap;\n\nmacro_rules! hashmap {\n    ( $( $key:expr => $val:expr ),* $(,)? ) => {{\n        let mut map = HashMap::new();\n        $( map.insert($key, $val); )*\n        map\n    }};\n}\n\nfn main() {\n    let m = hashmap! {\n        \"name\" => \"Alice\",\n        \"role\" => \"Engineer\",\n    };\n    assert_eq!(m[\"name\"], \"Alice\");\n    assert_eq!(m.len(), 2);\n    println!(\"Tests passed!\");\n}\n```\n\n</details>\n\n### 🟡 Exercise 3: `assert_approx_eq!` for floating-point comparison\n\nWrite a macro `assert_approx_eq!(a, b, epsilon)` that panics if `|a - b| > epsilon`. This is useful for testing floating-point calculations where exact equality fails.\n\nTest with:\n```rust\nassert_approx_eq!(0.1 + 0.2, 0.3, 1e-10);        // Should pass\nassert_approx_eq!(3.14159, std::f64::consts::PI, 1e-4); // Should pass\n// assert_approx_eq!(1.0, 2.0, 0.5);              // Should panic\n```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nmacro_rules! assert_approx_eq {\n    ($a:expr, $b:expr, $eps:expr) => {\n        let (a, b, eps) = ($a as f64, $b as f64, $eps as f64);\n        let diff = (a - b).abs();\n        if diff > eps {\n            panic!(\n                \"assertion failed: |{} - {}| = {} > {} (epsilon)\",\n                a, b, diff, eps\n            );\n        }\n    };\n}\n\nfn main() {\n    assert_approx_eq!(0.1 + 0.2, 0.3, 1e-10);\n    assert_approx_eq!(3.14159, std::f64::consts::PI, 1e-4);\n    println!(\"All float comparisons passed!\");\n}\n```\n\n</details>\n\n### 🔴 Exercise 4: `impl_display_for_enum!`\n\nWrite a macro that generates a `Display` implementation for simple C-like enums. Given:\n\n```rust\nimpl_display_for_enum! {\n    enum Color {\n        Red => \"red\",\n        Green => \"green\",\n        Blue => \"blue\",\n    }\n}\n```\n\nIt should generate both the `enum Color { Red, Green, Blue }` definition AND the `impl Display for Color` that maps each variant to its string.\n\n**Hint:** You'll need both `$( ... ),*` repetition and multiple fragment specifiers.\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nuse std::fmt;\n\nmacro_rules! impl_display_for_enum {\n    (enum $name:ident { $( $variant:ident => $display:expr ),* $(,)? }) => {\n        #[derive(Debug, Clone, Copy, PartialEq)]\n        enum $name {\n            $( $variant ),*\n        }\n\n        impl fmt::Display for $name {\n            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n                match self {\n                    $( $name::$variant => write!(f, \"{}\", $display), )*\n                }\n            }\n        }\n    };\n}\n\nimpl_display_for_enum! {\n    enum Color {\n        Red => \"red\",\n        Green => \"green\",\n        Blue => \"blue\",\n    }\n}\n\nfn main() {\n    let c = Color::Green;\n    println!(\"Color: {c}\");          // \"Color: green\"\n    println!(\"Debug: {c:?}\");        // \"Debug: Green\"\n    assert_eq!(format!(\"{}\", Color::Red), \"red\");\n    println!(\"All tests passed!\");\n}\n```\n\n</details>\n",
+  "contentPlain": "Rust Macros: From Preprocessor to Metaprogramming What you'll learn: How Rust macros work, when to use them instead of functions or generics, and how they replace the C/C++ preprocessor. By the end of this chapter you can write your own macrorules! macros and understand what #[derive(Debug)] does under the hood. Macros are one of the first things you encounter in Rust (println!(\"hello\") on line one) but one of the last things most courses explain. This chapter fixes that. Why Macros Exist Functions and generics handle most code reuse in Rust. Macros fill the gaps where the type system can't reach: | Need | Function/Generic? | Macro? | Why | |------|-------------------|--------|-----| | Compute a value | ✅ fn max (a: T, b: T) -> T | — | Type system handles it | | Accept variable number of arguments | ❌ Rust has no variadic functions | ✅ println!(\"{} {}\", a, b) | Macros accept any number of tokens | | Generate repetitive impl blocks | ❌ No way with generics alone | ✅ macrorules! | Macros generate code at compile time | | Run code at compile time | ❌ const fn is limited | ✅ Procedural macros | Full Rust code runs at compile time | | Conditionally include code | ❌ | ✅ #[cfg(...)] | Attribute macros control compilation | If you're coming from C/C++, think of macros as the only correct replacement for the preprocessor — except they operate on the syntax tree instead of raw text, so they're hygienic (no accidental name collisions) and type-aware. For C developers: Rust macros replace #define entirely. There is no textual preprocessor. See ch18 for the full preprocessor → Rust mapping. --- Declarative Macros with macrorules! Declarative macros (also called \"macros by example\") are Rust's most common macro form. They use pattern matching on syntax, similar to match on values. Basic syntax The ! after the name is what tells you (and the compiler) this is a macro invocation. Pattern matching with arguments Macros match on token trees using fragment specifiers: Fragment specifiers reference | Specifier | Matches | Example | |-----------|---------|---------| | $x:expr | Any expression | 42, a + b, foo() | | $x:ty | A type | i32, Vec , &str | | $x:ident | An identifier | foo, myvar | | $x:pat | A pattern | Some(x), , (a, b) | | $x:stmt | A statement | let x = 5; | | $x:block | A block | { println!(\"hi\"); 42 } | | $x:literal | A literal | 42, \"hello\", true | | $x:tt | A single token tree | Anything — the wildcard | | $x:item | An item (fn, struct, impl, etc.) | fn foo() {} | Repetition — the killer feature C/C++ macros can't loop. Rust macros can repeat patterns: The $( ... ), syntax means \"match zero or more of this pattern, separated by commas.\" The $( ... ) in the expansion repeats the body once for each match. This is exactly how vec![] is implemented in the standard library. The actual source is: The $(,)? at the end allows an optional trailing comma. Repetition operators | Operator | Meaning | Example | |----------|---------|---------| | $( ... ) | Zero or more | vec![], vec![1], vec![1, 2, 3] | | $( ... )+ | One or more | At least one element required | | $( ... )? | Zero or one | Optional element | Practical example: a hashmap! constructor The standard library has vec![] but no hashmap!{}. Let's build one: Practical example: diagnostic check macro A pattern common in embedded/diagnostic code — check a condition and return an error: C/C++ comparison: The Rust version returns a proper Result type, has no double-evaluation risk, and the compiler checks that $cond is actually a bool expression. Hygiene: why Rust macros are safe C/C++ macro bugs often come from name collisions: Rust macros are hygienic — variables created inside a macro don't leak out: The macro's x and the caller's x are treated as different variables by the compiler, even though they have the same name. This is impossible with the C preprocessor. --- Common Standard Library Macros You've been using these since chapter 1 — here's what they actually do: | Macro | What it does | Expands to (simplified) | |-------|-------------|------------------------| | println!(\"{}\", x) | Format and print to stdout + newline | std::io::print(formatargs!(...)) | | eprintln!(\"{}\", x) | Print to stderr + newline | Same but to stderr | | format!(\"{}\", x) | Format into a String | Allocates and returns a String | | vec![1, 2, 3] | Create a Vec with elements | Vec::from([1, 2, 3]) (approximately) | | todo!() | Mark unfinished code | panic!(\"not yet implemented\") | | unimplemented!() | Mark deliberately unimplemented code | panic!(\"not implemented\") | | unreachable!() | Mark code the compiler can't prove unreachable | panic!(\"unreachable\") | | assert!(cond) | Panic if condition is false | if !cond { panic!(...) } | | asserteq!(a, b) | Panic if values aren't equal | Shows both values on failure | | dbg!(expr) | Print expression + value to stderr, return value | eprintln!(\"[file:line] expr = {:#?}\", &expr); expr | | includestr!(\"file.txt\") | Embed file contents as &str at compile time | Reads file during compilation | | includebytes!(\"data.bin\") | Embed file contents as &[u8] at compile time | Reads file during compilation | | cfg!(condition) | Compile-time condition as a bool | true or false based on target | | env!(\"VAR\") | Read environment variable at compile time | Fails compilation if not set | | concat!(\"a\", \"b\") | Concatenate literals at compile time | \"ab\" | dbg! — the debugging macro you'll use daily dbg! returns the value it wraps, so you can insert it anywhere without changing program behavior. It prints to stderr (not stdout), so it doesn't interfere with program output. Remove all dbg! calls before committing code. Format string syntax Since println!, format!, eprintln!, and write! all use the same format machinery, here's the quick reference: For C developers: Think of this as a type-safe printf — the compiler checks that {:.2} is applied to a float, not a string. No %s/%d format mismatch bugs. For C++ developers: This replaces std::cout , = operators | When you need ordering | | Hash | Hashing for HashMap/HashSet keys | Types used as map keys | | Default | Type::default() constructor | Types with sensible zero/empty values | | serde::Serialize / Deserialize | JSON/TOML/etc. serialization | Data types that cross API boundaries | The derive decision tree C++ comparison: #[derive(Clone)] is like auto-generating a correct copy constructor. #[derive(PartialEq)] is like auto-generating operator== that compares each field — something C++20's = default spaceship operator finally provides. --- Attribute Macros Attribute macros transform the item they're attached to. You've already used several: Common built-in attributes: | Attribute | Purpose | |-----------|---------| | #[test] | Mark as test function | | #[cfg(...)] | Conditional compilation | | #[derive(...)] | Auto-generate trait impls | | #[allow(...)] / #[deny(...)] / #[warn(...)] | Control lint levels | | #[mustuse] | Warn on unused return values | | #[inline] / #[inline(always)] | Hint to inline the function | | #[repr(C)] | Use C-compatible memory layout (for FFI) | | #[nomangle] | Don't mangle the symbol name (for FFI) | | #[deprecated] | Mark as deprecated with optional message | For C/C++ developers: Attributes replace a mix of preprocessor directives (#pragma, attribute((...))), and compiler-specific extensions. They're part of the language grammar, not bolted-on extensions. --- Procedural Macros (Conceptual Overview) Procedural macros (\"proc macros\") are macros written as separate Rust programs that run at compile time and generate code. They're more powerful than macrorules! but also more complex. There are three kinds: | Kind | Syntax | Example | What it does | |------|--------|---------|-------------| | Function-like | mymacro!(...) | sql!(SELECT FROM users) | Parses custom syntax, generates Rust code | | Derive | #[derive(MyTrait)] | #[derive(Serialize)] | Generates trait impl from struct definition | | Attribute | #[myattr] | #[tokio::main], #[instrument] | Transforms the annotated item | You've already used proc macros - #[derive(Error)] from thiserror — generates Display and From impls for error enums - #[derive(Serialize, Deserialize)] from serde — generates serialization code - #[tokio::main] — transforms async fn main() into a runtime setup + blockon - #[test] — registered by the test harness (built-in proc macro) When to write your own proc macro You likely won't need to write proc macros during this course. They're useful when: - You need to inspect struct fields/enum variants at compile time (derive macros) - You're building a domain-specific language (function-like macros) - You need to transform function signatures (attribute macros) For most code, macrorules! or plain functions are sufficient. C++ comparison: Procedural macros fill the role that code generators, template metaprogramming, and external tools like protoc fill in C++. The difference is that proc macros are part of the cargo build pipeline — no external build steps, no CMake custom commands. --- When to Use What: Macros vs Functions vs Generics General guideline: If a function or generic can do it, don't use a macro. Macros have worse error messages, no IDE auto-complete inside the macro body, and are harder to debug. --- Exercises 🟢 Exercise 1: min! macro Write a min! macro that: - min!(a, b) returns the smaller of two values - min!(a, b, c) returns the smallest of three values - Works with any type that implements PartialOrd Hint: You'll need two match arms in your macrorules!. Solution (click to expand) Note: For production code, prefer std::cmp::min or a.min(b). This exercise demonstrates the mechanics of multi-arm macros. 🟡 Exercise 2: hashmap! from scratch Without looking at the example above, write a hashmap! macro that: - Creates a HashMap from key => value pairs - Supports trailing commas - Works with any hashable key type Test with: Solution (click to expand) 🟡 Exercise 3: assertapproxeq! for floating-point comparison Write a macro assertapproxeq!(a, b, epsilon) that panics if |a - b| > epsilon. This is useful for testing floating-point calculations where exact equality fails. Test with: Solution (click to expand) 🔴 Exercise 4: impldisplayforenum! Write a macro that generates a Display implementation for simple C-like enums. Given: It should generate both the enum Color { Red, Green, Blue } definition AND the impl Display for Color that maps each variant to its string. Hint: You'll need both $( ... ), repetition and multiple fragment specifiers. Solution (click to expand)",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "Macros are one of the first things you encounter in Rust (println!(\"hello\") on line one) but one of the last things most courses explain. This chapter fixes that.",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "rust-macros-from-preprocessor-to-metaprogramming",
+      "text": "Rust Macros: From Preprocessor to Metaprogramming"
+    },
+    {
+      "depth": 3,
+      "slug": "why-macros-exist",
+      "text": "Why Macros Exist"
+    },
+    {
+      "depth": 2,
+      "slug": "declarative-macros-with-macro_rules",
+      "text": "Declarative Macros with macro_rules!"
+    },
+    {
+      "depth": 3,
+      "slug": "basic-syntax",
+      "text": "Basic syntax"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-matching-with-arguments",
+      "text": "Pattern matching with arguments"
+    },
+    {
+      "depth": 4,
+      "slug": "fragment-specifiers-reference",
+      "text": "Fragment specifiers reference"
+    },
+    {
+      "depth": 3,
+      "slug": "repetition--the-killer-feature",
+      "text": "Repetition — the killer feature"
+    },
+    {
+      "depth": 4,
+      "slug": "repetition-operators",
+      "text": "Repetition operators"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-example-a-hashmap-constructor",
+      "text": "Practical example: a hashmap! constructor"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-example-diagnostic-check-macro",
+      "text": "Practical example: diagnostic check macro"
+    },
+    {
+      "depth": 3,
+      "slug": "hygiene-why-rust-macros-are-safe",
+      "text": "Hygiene: why Rust macros are safe"
+    },
+    {
+      "depth": 2,
+      "slug": "common-standard-library-macros",
+      "text": "Common Standard Library Macros"
+    },
+    {
+      "depth": 3,
+      "slug": "dbg--the-debugging-macro-youll-use-daily",
+      "text": "dbg! — the debugging macro you'll use daily"
+    },
+    {
+      "depth": 3,
+      "slug": "format-string-syntax",
+      "text": "Format string syntax"
+    },
+    {
+      "depth": 2,
+      "slug": "derive-macros",
+      "text": "Derive Macros"
+    },
+    {
+      "depth": 3,
+      "slug": "commonly-derived-traits",
+      "text": "Commonly derived traits"
+    },
+    {
+      "depth": 3,
+      "slug": "the-derive-decision-tree",
+      "text": "The derive decision tree"
+    },
+    {
+      "depth": 2,
+      "slug": "attribute-macros",
+      "text": "Attribute Macros"
+    },
+    {
+      "depth": 2,
+      "slug": "procedural-macros-conceptual-overview",
+      "text": "Procedural Macros (Conceptual Overview)"
+    },
+    {
+      "depth": 3,
+      "slug": "youve-already-used-proc-macros",
+      "text": "You've already used proc macros"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-write-your-own-proc-macro",
+      "text": "When to write your own proc macro"
+    },
+    {
+      "depth": 2,
+      "slug": "when-to-use-what-macros-vs-functions-vs-generics",
+      "text": "When to Use What: Macros vs Functions vs Generics"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    },
+    {
+      "depth": 3,
+      "slug": "-exercise-1-min-macro",
+      "text": "🟢 Exercise 1: min! macro"
+    },
+    {
+      "depth": 3,
+      "slug": "-exercise-2-hashmap-from-scratch",
+      "text": "🟡 Exercise 2: hashmap! from scratch"
+    },
+    {
+      "depth": 3,
+      "slug": "-exercise-3-assert_approx_eq-for-floating-point-comparison",
+      "text": "🟡 Exercise 3: assert_approx_eq! for floating-point comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "-exercise-4-impl_display_for_enum",
+      "text": "🔴 Exercise 4: impl_display_for_enum!"
+    }
+  ],
+  "localLinks": [
+    "/books/c-cpp-book/ch18-cpp-rust-semantic-deep-dives"
+  ],
+  "mermaidCount": 0,
+  "order": 33,
+  "partTitle": "Part III — Best Practices & Reference",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 8,
+  "rustBlockCount": 18,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "rust-macros-from-preprocessor-to-metaprogramming",
+      "text": "Rust Macros: From Preprocessor to Metaprogramming"
+    },
+    {
+      "depth": 3,
+      "slug": "why-macros-exist",
+      "text": "Why Macros Exist"
+    },
+    {
+      "depth": 2,
+      "slug": "declarative-macros-with-macro_rules",
+      "text": "Declarative Macros with macro_rules!"
+    },
+    {
+      "depth": 3,
+      "slug": "basic-syntax",
+      "text": "Basic syntax"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-matching-with-arguments",
+      "text": "Pattern matching with arguments"
+    },
+    {
+      "depth": 4,
+      "slug": "fragment-specifiers-reference",
+      "text": "Fragment specifiers reference"
+    },
+    {
+      "depth": 3,
+      "slug": "repetition--the-killer-feature",
+      "text": "Repetition — the killer feature"
+    },
+    {
+      "depth": 4,
+      "slug": "repetition-operators",
+      "text": "Repetition operators"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-example-a-hashmap-constructor",
+      "text": "Practical example: a hashmap! constructor"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-example-diagnostic-check-macro",
+      "text": "Practical example: diagnostic check macro"
+    },
+    {
+      "depth": 3,
+      "slug": "hygiene-why-rust-macros-are-safe",
+      "text": "Hygiene: why Rust macros are safe"
+    },
+    {
+      "depth": 2,
+      "slug": "common-standard-library-macros",
+      "text": "Common Standard Library Macros"
+    },
+    {
+      "depth": 3,
+      "slug": "dbg--the-debugging-macro-youll-use-daily",
+      "text": "dbg! — the debugging macro you'll use daily"
+    },
+    {
+      "depth": 3,
+      "slug": "format-string-syntax",
+      "text": "Format string syntax"
+    },
+    {
+      "depth": 2,
+      "slug": "derive-macros",
+      "text": "Derive Macros"
+    },
+    {
+      "depth": 3,
+      "slug": "commonly-derived-traits",
+      "text": "Commonly derived traits"
+    },
+    {
+      "depth": 3,
+      "slug": "the-derive-decision-tree",
+      "text": "The derive decision tree"
+    },
+    {
+      "depth": 2,
+      "slug": "attribute-macros",
+      "text": "Attribute Macros"
+    },
+    {
+      "depth": 2,
+      "slug": "procedural-macros-conceptual-overview",
+      "text": "Procedural Macros (Conceptual Overview)"
+    },
+    {
+      "depth": 3,
+      "slug": "youve-already-used-proc-macros",
+      "text": "You've already used proc macros"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-write-your-own-proc-macro",
+      "text": "When to write your own proc macro"
+    },
+    {
+      "depth": 2,
+      "slug": "when-to-use-what-macros-vs-functions-vs-generics",
+      "text": "When to Use What: Macros vs Functions vs Generics"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    },
+    {
+      "depth": 3,
+      "slug": "-exercise-1-min-macro",
+      "text": "🟢 Exercise 1: min! macro"
+    },
+    {
+      "depth": 3,
+      "slug": "-exercise-2-hashmap-from-scratch",
+      "text": "🟡 Exercise 2: hashmap! from scratch"
+    },
+    {
+      "depth": 3,
+      "slug": "-exercise-3-assert_approx_eq-for-floating-point-comparison",
+      "text": "🟡 Exercise 3: assert_approx_eq! for floating-point comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "-exercise-4-impl_display_for_enum",
+      "text": "🔴 Exercise 4: impl_display_for_enum!"
+    }
+  ],
+  "solutionCount": 4,
+  "sourcePath": "c-cpp-book/src/ch19-macros.md",
+  "summaryLabel": "19. Rust Macros: From Preprocessor to Metaprogramming",
+  "title": "Rust Macros: From Preprocessor to Metaprogramming",
+  "titleRaw": "Rust Macros: From Preprocessor to Metaprogramming",
+  "totalCodeBlockCount": 42,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 1749
+}

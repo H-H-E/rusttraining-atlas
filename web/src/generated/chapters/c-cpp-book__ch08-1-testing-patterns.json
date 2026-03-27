@@ -1,0 +1,132 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch08-1-testing-patterns",
+  "chapterSlug": "ch08-1-testing-patterns",
+  "codeLanguages": [
+    "rust",
+    "bash"
+  ],
+  "content": "## Testing Patterns for C++ Programmers\n\n> **What you'll learn:** Rust's built-in test framework — `#[test]`, `#[should_panic]`, `Result`-returning tests, builder patterns for test data, trait-based mocking, property testing with `proptest`, snapshot testing with `insta`, and integration test organization. Zero-config testing that replaces Google Test + CMake.\n\nC++ testing typically relies on external frameworks (Google Test, Catch2, Boost.Test)\nwith complex build integration. Rust's test framework is **built into the language\nand toolchain** — no dependencies, no CMake integration, no test runner configuration.\n\n### Test attributes beyond `#[test]`\n\n```rust\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn basic_pass() {\n        assert_eq!(2 + 2, 4);\n    }\n\n    // Expect a panic — equivalent to GTest's EXPECT_DEATH\n    #[test]\n    #[should_panic]\n    fn out_of_bounds_panics() {\n        let v = vec![1, 2, 3];\n        let _ = v[10]; // Panics — test passes\n    }\n\n    // Expect a panic with a specific message substring\n    #[test]\n    #[should_panic(expected = \"index out of bounds\")]\n    fn specific_panic_message() {\n        let v = vec![1, 2, 3];\n        let _ = v[10];\n    }\n\n    // Tests that return Result<(), E> — use ? instead of unwrap()\n    #[test]\n    fn test_with_result() -> Result<(), String> {\n        let value: u32 = \"42\".parse().map_err(|e| format!(\"{e}\"))?;\n        assert_eq!(value, 42);\n        Ok(())\n    }\n\n    // Ignore slow tests by default — run with `cargo test -- --ignored`\n    #[test]\n    #[ignore]\n    fn slow_integration_test() {\n        std::thread::sleep(std::time::Duration::from_secs(10));\n    }\n}\n```\n\n```bash\ncargo test                          # Run all non-ignored tests\ncargo test -- --ignored             # Run only ignored tests\ncargo test -- --include-ignored     # Run ALL tests including ignored\ncargo test test_name                # Run tests matching a name pattern\ncargo test -- --nocapture           # Show println! output during tests\ncargo test -- --test-threads=1      # Run tests serially (for shared state)\n```\n\n### Test helpers: builder pattern for test data\n\nIn C++ you'd use Google Test fixtures (`class MyTest : public ::testing::Test`).\nIn Rust, use builder functions or the `Default` trait:\n\n```rust\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    // Builder function — creates test data with sensible defaults\n    fn make_gpu_event(severity: Severity, fault_code: u32) -> DiagEvent {\n        DiagEvent {\n            source: \"accel_diag\".to_string(),\n            severity,\n            message: format!(\"Test event FC:{fault_code}\"),\n            fault_code,\n        }\n    }\n\n    // Reusable test fixture — a set of pre-built events\n    fn sample_events() -> Vec<DiagEvent> {\n        vec![\n            make_gpu_event(Severity::Critical, 67956),\n            make_gpu_event(Severity::Warning, 32709),\n            make_gpu_event(Severity::Info, 10001),\n        ]\n    }\n\n    #[test]\n    fn filter_critical_events() {\n        let events = sample_events();\n        let critical: Vec<_> = events.iter()\n            .filter(|e| e.severity == Severity::Critical)\n            .collect();\n        assert_eq!(critical.len(), 1);\n        assert_eq!(critical[0].fault_code, 67956);\n    }\n}\n```\n\n### Mocking with traits\n\nIn C++, mocking requires frameworks like Google Mock or manual virtual overrides.\nIn Rust, define a trait for the dependency and swap implementations in tests:\n\n```rust\n// Production trait\ntrait SensorReader {\n    fn read_temperature(&self, sensor_id: u32) -> Result<f64, String>;\n}\n\n// Production implementation\nstruct HwSensorReader;\nimpl SensorReader for HwSensorReader {\n    fn read_temperature(&self, sensor_id: u32) -> Result<f64, String> {\n        // Real hardware call...\n        Ok(72.5)\n    }\n}\n\n// Test mock — returns predictable values\n#[cfg(test)]\nstruct MockSensorReader {\n    temperatures: std::collections::HashMap<u32, f64>,\n}\n\n#[cfg(test)]\nimpl SensorReader for MockSensorReader {\n    fn read_temperature(&self, sensor_id: u32) -> Result<f64, String> {\n        self.temperatures.get(&sensor_id)\n            .copied()\n            .ok_or_else(|| format!(\"Unknown sensor {sensor_id}\"))\n    }\n}\n\n// Function under test — generic over the reader\nfn check_overtemp(reader: &impl SensorReader, ids: &[u32], threshold: f64) -> Vec<u32> {\n    ids.iter()\n        .filter(|&&id| reader.read_temperature(id).unwrap_or(0.0) > threshold)\n        .copied()\n        .collect()\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn detect_overtemp_sensors() {\n        let mut mock = MockSensorReader { temperatures: Default::default() };\n        mock.temperatures.insert(0, 72.5);\n        mock.temperatures.insert(1, 91.0);  // Over threshold\n        mock.temperatures.insert(2, 65.0);\n\n        let hot = check_overtemp(&mock, &[0, 1, 2], 80.0);\n        assert_eq!(hot, vec![1]);\n    }\n}\n```\n\n### Temporary files and directories in tests\n\nC++ tests often use platform-specific temp directories. Rust has `tempfile`:\n\n```rust\n// Cargo.toml: [dev-dependencies]\n// tempfile = \"3\"\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use tempfile::NamedTempFile;\n    use std::io::Write;\n\n    #[test]\n    fn parse_config_from_file() -> Result<(), Box<dyn std::error::Error>> {\n        // Create a temp file that's auto-deleted when dropped\n        let mut file = NamedTempFile::new()?;\n        writeln!(file, r#\"{{\"sku\": \"ServerNode\", \"level\": \"Quick\"}}\"#)?;\n\n        let config = load_config(file.path().to_str().unwrap())?;\n        assert_eq!(config.sku, \"ServerNode\");\n        Ok(())\n        // file is deleted here — no cleanup code needed\n    }\n}\n```\n\n### Property-based testing with `proptest`\n\nInstead of writing specific test cases, describe **properties** that should hold\nfor all inputs. `proptest` generates random inputs and finds minimal failing cases:\n\n```rust\n// Cargo.toml: [dev-dependencies]\n// proptest = \"1\"\n\n#[cfg(test)]\nmod tests {\n    use proptest::prelude::*;\n\n    fn parse_and_format(n: u32) -> String {\n        format!(\"{n}\")\n    }\n\n    proptest! {\n        #[test]\n        fn roundtrip_u32(n: u32) {\n            let formatted = parse_and_format(n);\n            let parsed: u32 = formatted.parse().unwrap();\n            prop_assert_eq!(n, parsed);\n        }\n\n        #[test]\n        fn string_contains_no_null(s in \"[a-zA-Z0-9 ]{0,100}\") {\n            prop_assert!(!s.contains('\\0'));\n        }\n    }\n}\n```\n\n### Snapshot testing with `insta`\n\nFor tests that produce complex output (JSON, formatted strings), `insta` auto-generates\nand manages reference snapshots:\n\n```rust\n// Cargo.toml: [dev-dependencies]\n// insta = { version = \"1\", features = [\"json\"] }\n\n#[cfg(test)]\nmod tests {\n    use insta::assert_json_snapshot;\n\n    #[test]\n    fn der_entry_format() {\n        let entry = DerEntry {\n            fault_code: 67956,\n            component: \"GPU\".to_string(),\n            message: \"ECC error detected\".to_string(),\n        };\n        // First run: creates a snapshot file in tests/snapshots/\n        // Subsequent runs: compares against the saved snapshot\n        assert_json_snapshot!(entry);\n    }\n}\n```\n\n```bash\ncargo insta test              # Run tests and review new/changed snapshots\ncargo insta review            # Interactive review of snapshot changes\n```\n\n### C++ vs Rust testing comparison\n\n| **C++ (Google Test)** | **Rust** | **Notes** |\n|----------------------|---------|----------|\n| `TEST(Suite, Name) { }` | `#[test] fn name() { }` | No suite/class hierarchy needed |\n| `ASSERT_EQ(a, b)` | `assert_eq!(a, b)` | Built-in macro, no framework needed |\n| `ASSERT_NEAR(a, b, eps)` | `assert!((a - b).abs() < eps)` | Or use `approx` crate |\n| `EXPECT_THROW(expr, type)` | `#[should_panic(expected = \"...\")]` | Or `catch_unwind` for fine control |\n| `EXPECT_DEATH(expr, \"msg\")` | `#[should_panic(expected = \"msg\")]` | |\n| `class Fixture : public ::testing::Test` | Builder functions + `Default` | No inheritance needed |\n| Google Mock `MOCK_METHOD` | Trait + test impl | More explicit, no macro magic |\n| `INSTANTIATE_TEST_SUITE_P` (parameterized) | `proptest!` or macro-generated tests | |\n| `SetUp()` / `TearDown()` | RAII via `Drop` — cleanup is automatic | Variables dropped at end of test |\n| Separate test binary + CMake | `cargo test` — zero config | |\n| `ctest --output-on-failure` | `cargo test -- --nocapture` | |\n\n----\n\n### Integration tests: the `tests/` directory\n\nUnit tests live inside `#[cfg(test)]` modules alongside your code. **Integration tests** live in a separate `tests/` directory at the crate root and test your library's public API as an external consumer would:\n\n```\nmy_crate/\n├── src/\n│   └── lib.rs          # Your library code\n├── tests/\n│   ├── smoke.rs        # Each .rs file is a separate test binary\n│   ├── regression.rs\n│   └── common/\n│       └── mod.rs      # Shared test helpers (NOT a test itself)\n└── Cargo.toml\n```\n\n```rust\n// tests/smoke.rs — tests your crate as an external user would\nuse my_crate::DiagEngine;  // Only public API is accessible\n\n#[test]\nfn engine_starts_successfully() {\n    let engine = DiagEngine::new(\"test_config.json\");\n    assert!(engine.is_ok());\n}\n\n#[test]\nfn engine_rejects_invalid_config() {\n    let engine = DiagEngine::new(\"nonexistent.json\");\n    assert!(engine.is_err());\n}\n```\n\n```rust\n// tests/common/mod.rs — shared helpers, NOT compiled as a test binary\npub fn setup_test_environment() -> tempfile::TempDir {\n    let dir = tempfile::tempdir().unwrap();\n    std::fs::write(dir.path().join(\"config.json\"), r#\"{\"log_level\": \"debug\"}\"#).unwrap();\n    dir\n}\n```\n\n```rust\n// tests/regression.rs — can use shared helpers\nmod common;\n\n#[test]\nfn regression_issue_42() {\n    let env = common::setup_test_environment();\n    let engine = my_crate::DiagEngine::new(\n        env.path().join(\"config.json\").to_str().unwrap()\n    );\n    assert!(engine.is_ok());\n}\n```\n\n**Running integration tests:**\n```bash\ncargo test                          # Runs unit AND integration tests\ncargo test --test smoke             # Run only tests/smoke.rs\ncargo test --test regression        # Run only tests/regression.rs\ncargo test --lib                    # Run ONLY unit tests (skip integration)\n```\n\n> **Key difference from unit tests**: Integration tests cannot access private functions or `pub(crate)` items. This forces you to verify that your public API is sufficient — a valuable design signal. In C++ terms, it's like testing against only the public header with no `friend` access.\n\n----\n\n\n",
+  "contentPlain": "Testing Patterns for C++ Programmers What you'll learn: Rust's built-in test framework — #[test], #[shouldpanic], Result-returning tests, builder patterns for test data, trait-based mocking, property testing with proptest, snapshot testing with insta, and integration test organization. Zero-config testing that replaces Google Test + CMake. C++ testing typically relies on external frameworks (Google Test, Catch2, Boost.Test) with complex build integration. Rust's test framework is built into the language and toolchain — no dependencies, no CMake integration, no test runner configuration. Test attributes beyond #[test] Test helpers: builder pattern for test data In C++ you'd use Google Test fixtures (class MyTest : public ::testing::Test). In Rust, use builder functions or the Default trait: Mocking with traits In C++, mocking requires frameworks like Google Mock or manual virtual overrides. In Rust, define a trait for the dependency and swap implementations in tests: Temporary files and directories in tests C++ tests often use platform-specific temp directories. Rust has tempfile: Property-based testing with proptest Instead of writing specific test cases, describe properties that should hold for all inputs. proptest generates random inputs and finds minimal failing cases: Snapshot testing with insta For tests that produce complex output (JSON, formatted strings), insta auto-generates and manages reference snapshots: C++ vs Rust testing comparison | C++ (Google Test) | Rust | Notes | |----------------------|---------|----------| | TEST(Suite, Name) { } | #[test] fn name() { } | No suite/class hierarchy needed | | ASSERTEQ(a, b) | asserteq!(a, b) | Built-in macro, no framework needed | | ASSERTNEAR(a, b, eps) | assert!((a - b).abs() Key difference from unit tests: Integration tests cannot access private functions or pub(crate) items. This forces you to verify that your public API is sufficient — a valuable design signal. In C++ terms, it's like testing against only the public header with no friend access. ----",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "C++ testing typically relies on external frameworks (Google Test, Catch2, Boost.Test)",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "testing-patterns-for-c-programmers",
+      "text": "Testing Patterns for C++ Programmers"
+    },
+    {
+      "depth": 3,
+      "slug": "test-attributes-beyond-test",
+      "text": "Test attributes beyond #[test]"
+    },
+    {
+      "depth": 3,
+      "slug": "test-helpers-builder-pattern-for-test-data",
+      "text": "Test helpers: builder pattern for test data"
+    },
+    {
+      "depth": 3,
+      "slug": "mocking-with-traits",
+      "text": "Mocking with traits"
+    },
+    {
+      "depth": 3,
+      "slug": "temporary-files-and-directories-in-tests",
+      "text": "Temporary files and directories in tests"
+    },
+    {
+      "depth": 3,
+      "slug": "property-based-testing-with-proptest",
+      "text": "Property-based testing with proptest"
+    },
+    {
+      "depth": 3,
+      "slug": "snapshot-testing-with-insta",
+      "text": "Snapshot testing with insta"
+    },
+    {
+      "depth": 3,
+      "slug": "c-vs-rust-testing-comparison",
+      "text": "C++ vs Rust testing comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "integration-tests-the-tests-directory",
+      "text": "Integration tests: the tests/ directory"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 13,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 9,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "testing-patterns-for-c-programmers",
+      "text": "Testing Patterns for C++ Programmers"
+    },
+    {
+      "depth": 3,
+      "slug": "test-attributes-beyond-test",
+      "text": "Test attributes beyond #[test]"
+    },
+    {
+      "depth": 3,
+      "slug": "test-helpers-builder-pattern-for-test-data",
+      "text": "Test helpers: builder pattern for test data"
+    },
+    {
+      "depth": 3,
+      "slug": "mocking-with-traits",
+      "text": "Mocking with traits"
+    },
+    {
+      "depth": 3,
+      "slug": "temporary-files-and-directories-in-tests",
+      "text": "Temporary files and directories in tests"
+    },
+    {
+      "depth": 3,
+      "slug": "property-based-testing-with-proptest",
+      "text": "Property-based testing with proptest"
+    },
+    {
+      "depth": 3,
+      "slug": "snapshot-testing-with-insta",
+      "text": "Snapshot testing with insta"
+    },
+    {
+      "depth": 3,
+      "slug": "c-vs-rust-testing-comparison",
+      "text": "C++ vs Rust testing comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "integration-tests-the-tests-directory",
+      "text": "Integration tests: the tests/ directory"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "c-cpp-book/src/ch08-1-testing-patterns.md",
+  "summaryLabel": "Testing Patterns",
+  "title": "Testing Patterns for C++ Programmers",
+  "titleRaw": "Testing Patterns for C++ Programmers",
+  "totalCodeBlockCount": 26,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 300
+}

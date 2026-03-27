@@ -1,0 +1,114 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch09-1-error-handling-best-practices",
+  "chapterSlug": "ch09-1-error-handling-best-practices",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "# Rust Option and Result key takeaways\n\n> **What you'll learn:** Idiomatic error handling patterns — safe alternatives to `unwrap()`, the `?` operator for propagation, custom error types, and when to use `anyhow` vs `thiserror` in production code.\n\n- ```Option``` and ```Result``` are an integral part of idiomatic Rust\n- **Safe alternatives to `unwrap()`**:\n```rust\n// Option<T> safe alternatives\nlet value = opt.unwrap_or(default);              // Provide fallback value\nlet value = opt.unwrap_or_else(|| compute());    // Lazy computation for fallback\nlet value = opt.unwrap_or_default();             // Use Default trait implementation\nlet value = opt.expect(\"descriptive message\");   // Only when panic is acceptable\n\n// Result<T, E> safe alternatives  \nlet value = result.unwrap_or(fallback);          // Ignore error, use fallback\nlet value = result.unwrap_or_else(|e| handle(e)); // Handle error, return fallback\nlet value = result.unwrap_or_default();          // Use Default trait\n```\n- **Pattern matching for explicit control**:\n```rust\nmatch some_option {\n    Some(value) => println!(\"Got: {}\", value),\n    None => println!(\"No value found\"),\n}\n\nmatch some_result {\n    Ok(value) => process(value),\n    Err(error) => log_error(error),\n}\n```\n- **Use `?` operator for error propagation**: Short-circuit and bubble up errors\n```rust\nfn process_file(path: &str) -> Result<String, std::io::Error> {\n    let content = std::fs::read_to_string(path)?; // Automatically returns error\n    Ok(content.to_uppercase())\n}\n```\n- **Transformation methods**:\n    - `map()`: Transform the success value `Ok(T)` -> `Ok(U)` or `Some(T)` -> `Some(U)`\n    - `map_err()`: Transform the error type `Err(E)` -> `Err(F)`\n    - `and_then()`: Chain operations that can fail\n- **Use in your own APIs**: Prefer `Result<T, E>` over exceptions or error codes\n- **References**: [Option docs](https://doc.rust-lang.org/std/option/enum.Option.html) | [Result docs](https://doc.rust-lang.org/std/result/enum.Result.html)\n\n# Rust Common Pitfalls and Debugging Tips\n- **Borrowing issues**: Most common beginner mistake\n    - \"cannot borrow as mutable\" -> Only one mutable reference allowed at a time\n    - \"borrowed value does not live long enough\" -> Reference outlives the data it points to\n    - **Fix**: Use scopes `{}` to limit reference lifetimes, or clone data when needed\n- **Missing trait implementations**: \"method not found\" errors\n    - **Fix**: Add `#[derive(Debug, Clone, PartialEq)]` for common traits\n    - Use `cargo check` to get better error messages than `cargo run`\n- **Integer overflow in debug mode**: Rust panics on overflow\n    - **Fix**: Use `wrapping_add()`, `saturating_add()`, or `checked_add()` for explicit behavior\n- **String vs &str confusion**: Different types for different use cases\n    - Use `&str` for string slices (borrowed), `String` for owned strings\n    - **Fix**: Use `.to_string()` or `String::from()` to convert `&str` to `String`\n- **Fighting the borrow checker**: Don't try to outsmart it\n    - **Fix**: Restructure code to work with ownership rules rather than against them\n    - Consider using `Rc<RefCell<T>>` for complex sharing scenarios (sparingly)\n\n## Error Handling Examples: Good vs Bad\n```rust\n// [ERROR] BAD: Can panic unexpectedly\nfn bad_config_reader() -> String {\n    let config = std::env::var(\"CONFIG_FILE\").unwrap(); // Panic if not set!\n    std::fs::read_to_string(config).unwrap()           // Panic if file missing!\n}\n\n// [OK] GOOD: Handles errors gracefully\nfn good_config_reader() -> Result<String, ConfigError> {\n    let config_path = std::env::var(\"CONFIG_FILE\")\n        .unwrap_or_else(|_| \"default.conf\".to_string()); // Fallback to default\n    \n    let content = std::fs::read_to_string(config_path)\n        .map_err(ConfigError::FileRead)?;                // Convert and propagate error\n    \n    Ok(content)\n}\n\n// [OK] EVEN BETTER: With proper error types\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\nenum ConfigError {\n    #[error(\"Failed to read config file: {0}\")]\n    FileRead(#[from] std::io::Error),\n    \n    #[error(\"Invalid configuration: {message}\")]\n    Invalid { message: String },\n}\n```\n\nLet's break down what's happening here. `ConfigError` has just **two variants** — one for I/O errors and one for validation errors. This is the right starting point for most modules:\n\n| `ConfigError` variant | Holds | Created by |\n|----------------------|-------|-----------|\n| `FileRead(io::Error)` | The original I/O error | `#[from]` auto-converts via `?` |\n| `Invalid { message }` | A human-readable explanation | Your validation code |\n\nNow you can Write functions that return `Result<T, ConfigError>`:\n\n```rust\nfn read_config(path: &str) -> Result<String, ConfigError> {\n    let content = std::fs::read_to_string(path)?;  // io::Error → ConfigError::FileRead\n    if content.is_empty() {\n        return Err(ConfigError::Invalid {\n            message: \"config file is empty\".to_string(),\n        });\n    }\n    Ok(content)\n}\n```\n\n> **🟢 Self-study checkpoint:** Before continuing, make sure you can answer:\n> 1. Why does `?` on the `read_to_string` call work? (Because `#[from]` generates `impl From<io::Error> for ConfigError`)\n> 2. What happens if you add a third variant `MissingKey(String)` — what code changes? (Just add the variant; existing code still compiles)\n\n## Crate-Level Error Types and Result Aliases\n\nAs your project grows beyond a single file, you'll combine multiple module-level errors into a **crate-level error type**. This is the standard pattern in production Rust. Let's build up from the `ConfigError` above.\n\nIn real-world Rust projects, every crate (or significant module) defines its own `Error`\nenum and a `Result` type alias.  This is the idiomatic pattern — analogous to how in C++\nyou'd define a per-library exception hierarchy and `using Result = std::expected<T, Error>`.\n\n### The pattern\n\n```rust\n// src/error.rs  (or at the top of lib.rs)\nuse thiserror::Error;\n\n/// Every error this crate can produce.\n#[derive(Error, Debug)]\npub enum Error {\n    #[error(\"I/O error: {0}\")]\n    Io(#[from] std::io::Error),          // auto-converts via From\n\n    #[error(\"JSON parse error: {0}\")]\n    Json(#[from] serde_json::Error),     // auto-converts via From\n\n    #[error(\"Invalid sensor id: {0}\")]\n    InvalidSensor(u32),                  // domain-specific variant\n\n    #[error(\"Timeout after {ms} ms\")]\n    Timeout { ms: u64 },\n}\n\n/// Crate-wide Result alias — saves typing throughout the crate.\npub type Result<T> = core::result::Result<T, Error>;\n```\n\n### How it simplifies every function\n\nWithout the alias you'd write:\n\n```rust\n// Verbose — error type repeated everywhere\nfn read_sensor(id: u32) -> Result<f64, crate::Error> { ... }\nfn parse_config(path: &str) -> Result<Config, crate::Error> { ... }\n```\n\nWith the alias:\n\n```rust\n// Clean — just `Result<T>`\nuse crate::{Error, Result};\n\nfn read_sensor(id: u32) -> Result<f64> {\n    if id > 128 {\n        return Err(Error::InvalidSensor(id));\n    }\n    let raw = std::fs::read_to_string(format!(\"/dev/sensor/{id}\"))?; // io::Error → Error::Io\n    let value: f64 = raw.trim().parse()\n        .map_err(|_| Error::InvalidSensor(id))?;\n    Ok(value)\n}\n```\n\nThe `#[from]` attribute on `Io` generates this `impl` for free:\n\n```rust\n// Auto-generated by thiserror's #[from]\nimpl From<std::io::Error> for Error {\n    fn from(source: std::io::Error) -> Self {\n        Error::Io(source)\n    }\n}\n```\n\nThat's what makes `?` work: when a function returns `std::io::Error` and your function\nreturns `Result<T>` (your alias), the compiler calls `From::from()` to convert it\nautomatically.\n\n### Composing module-level errors\n\nLarger crates split errors by module, then compose them at the crate root:\n\n```rust\n// src/config/error.rs\n#[derive(thiserror::Error, Debug)]\npub enum ConfigError {\n    #[error(\"Missing key: {0}\")]\n    MissingKey(String),\n    #[error(\"Invalid value for '{key}': {reason}\")]\n    InvalidValue { key: String, reason: String },\n}\n\n// src/error.rs  (crate-level)\n#[derive(thiserror::Error, Debug)]\npub enum Error {\n    #[error(transparent)]               // delegates Display to inner error\n    Config(#[from] crate::config::ConfigError),\n\n    #[error(\"I/O error: {0}\")]\n    Io(#[from] std::io::Error),\n}\npub type Result<T> = core::result::Result<T, Error>;\n```\n\nCallers can still match on specific config errors:\n\n```rust\nmatch result {\n    Err(Error::Config(ConfigError::MissingKey(k))) => eprintln!(\"Add '{k}' to config\"),\n    Err(e) => eprintln!(\"Other error: {e}\"),\n    Ok(v) => use_value(v),\n}\n```\n\n### C++ comparison\n\n| Concept | C++ | Rust |\n|---------|-----|------|\n| Error hierarchy | `class AppError : public std::runtime_error` | `#[derive(thiserror::Error)] enum Error { ... }` |\n| Return error | `std::expected<T, Error>` or `throw` | `fn foo() -> Result<T>` |\n| Convert error | Manual `try/catch` + rethrow | `#[from]` + `?` — zero boilerplate |\n| Result alias | `template<class T> using Result = std::expected<T, Error>;` | `pub type Result<T> = core::result::Result<T, Error>;` |\n| Error message | Override `what()` | `#[error(\"...\")]` — compiled into `Display` impl |\n\n\n",
+  "contentPlain": "Rust Option and Result key takeaways What you'll learn: Idiomatic error handling patterns — safe alternatives to unwrap(), the ? operator for propagation, custom error types, and when to use anyhow vs thiserror in production code. - and are an integral part of idiomatic Rust - Safe alternatives to unwrap(): - Pattern matching for explicit control: - Use ? operator for error propagation: Short-circuit and bubble up errors - Transformation methods: - map(): Transform the success value Ok(T) -> Ok(U) or Some(T) -> Some(U) - maperr(): Transform the error type Err(E) -> Err(F) - andthen(): Chain operations that can fail - Use in your own APIs: Prefer Result over exceptions or error codes - References: Option docs | Result docs Rust Common Pitfalls and Debugging Tips - Borrowing issues: Most common beginner mistake - \"cannot borrow as mutable\" -> Only one mutable reference allowed at a time - \"borrowed value does not live long enough\" -> Reference outlives the data it points to - Fix: Use scopes {} to limit reference lifetimes, or clone data when needed - Missing trait implementations: \"method not found\" errors - Fix: Add #[derive(Debug, Clone, PartialEq)] for common traits - Use cargo check to get better error messages than cargo run - Integer overflow in debug mode: Rust panics on overflow - Fix: Use wrappingadd(), saturatingadd(), or checkedadd() for explicit behavior - String vs &str confusion: Different types for different use cases - Use &str for string slices (borrowed), String for owned strings - Fix: Use .tostring() or String::from() to convert &str to String - Fighting the borrow checker: Don't try to outsmart it - Fix: Restructure code to work with ownership rules rather than against them - Consider using Rc > for complex sharing scenarios (sparingly) Error Handling Examples: Good vs Bad Let's break down what's happening here. ConfigError has just two variants — one for I/O errors and one for validation errors. This is the right starting point for most modules: | ConfigError variant | Holds | Created by | |----------------------|-------|-----------| | FileRead(io::Error) | The original I/O error | #[from] auto-converts via ? | | Invalid { message } | A human-readable explanation | Your validation code | Now you can Write functions that return Result : 🟢 Self-study checkpoint: Before continuing, make sure you can answer: 1. Why does ? on the readtostring call work? (Because #[from] generates impl From for ConfigError) 2. What happens if you add a third variant MissingKey(String) — what code changes? (Just add the variant; existing code still compiles) Crate-Level Error Types and Result Aliases As your project grows beyond a single file, you'll combine multiple module-level errors into a crate-level error type. This is the standard pattern in production Rust. Let's build up from the ConfigError above. In real-world Rust projects, every crate (or significant module) defines its own Error enum and a Result type alias. This is the idiomatic pattern — analogous to how in C++ you'd define a per-library exception hierarchy and using Result = std::expected . The pattern How it simplifies every function Without the alias you'd write: With the alias: The #[from] attribute on Io generates this impl for free: That's what makes ? work: when a function returns std::io::Error and your function returns Result (your alias), the compiler calls From::from() to convert it automatically. Composing module-level errors Larger crates split errors by module, then compose them at the crate root: Callers can still match on specific config errors: C++ comparison | Concept | C++ | Rust | |---------|-----|------| | Error hierarchy | class AppError : public std::runtimeerror | #[derive(thiserror::Error)] enum Error { ... } | | Return error | std::expected or throw | fn foo() -> Result | | Convert error | Manual try/catch + rethrow | #[from] + ? — zero boilerplate | | Result alias | template using Result = std::expected ; | pub type Result = core::result::Result ; | | Error message | Override what() | #[error(\"...\")] — compiled into Display impl |",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "// Option<T> safe alternatives",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://doc.rust-lang.org/std/option/enum.Option.html",
+    "https://doc.rust-lang.org/std/result/enum.Result.html"
+  ],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-option-and-result-key-takeaways",
+      "text": "Rust Option and Result key takeaways"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-common-pitfalls-and-debugging-tips",
+      "text": "Rust Common Pitfalls and Debugging Tips"
+    },
+    {
+      "depth": 2,
+      "slug": "error-handling-examples-good-vs-bad",
+      "text": "Error Handling Examples: Good vs Bad"
+    },
+    {
+      "depth": 2,
+      "slug": "crate-level-error-types-and-result-aliases",
+      "text": "Crate-Level Error Types and Result Aliases"
+    },
+    {
+      "depth": 3,
+      "slug": "the-pattern",
+      "text": "The pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "how-it-simplifies-every-function",
+      "text": "How it simplifies every function"
+    },
+    {
+      "depth": 3,
+      "slug": "composing-module-level-errors",
+      "text": "Composing module-level errors"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison",
+      "text": "C++ comparison"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 15,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 11,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "error-handling-examples-good-vs-bad",
+      "text": "Error Handling Examples: Good vs Bad"
+    },
+    {
+      "depth": 2,
+      "slug": "crate-level-error-types-and-result-aliases",
+      "text": "Crate-Level Error Types and Result Aliases"
+    },
+    {
+      "depth": 3,
+      "slug": "the-pattern",
+      "text": "The pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "how-it-simplifies-every-function",
+      "text": "How it simplifies every function"
+    },
+    {
+      "depth": 3,
+      "slug": "composing-module-level-errors",
+      "text": "Composing module-level errors"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison",
+      "text": "C++ comparison"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "c-cpp-book/src/ch09-1-error-handling-best-practices.md",
+  "summaryLabel": "Error Handling Best Practices",
+  "title": "Rust Option and Result key takeaways",
+  "titleRaw": "Rust Option and Result key takeaways",
+  "totalCodeBlockCount": 22,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 665
+}

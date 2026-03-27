@@ -1,0 +1,152 @@
+{
+  "bookSlug": "type-driven-correctness-book",
+  "bookTitle": "Type-Driven Correctness in Rust",
+  "chapterId": "type-driven-correctness-book:ch14-testing-type-level-guarantees",
+  "chapterSlug": "ch14-testing-type-level-guarantees",
+  "codeLanguages": [
+    "toml",
+    "text",
+    "yaml",
+    "bash",
+    "asm"
+  ],
+  "content": "# Testing Type-Level Guarantees 🟡\n\n> **What you'll learn:** How to test that invalid code *fails to compile* (trybuild), fuzz validated boundaries (proptest), verify RAII invariants, and prove zero-cost abstraction via `cargo-show-asm`.\n>\n> **Cross-references:** [ch03](ch03-single-use-types-cryptographic-guarantee.md) (compile-fail for nonces), [ch07](ch07-validated-boundaries-parse-dont-validate.md) (proptest for boundaries), [ch05](ch05-protocol-state-machines-type-state-for-r.md) (RAII for sessions)\n\n## Testing Type-Level Guarantees\n\nCorrect-by-construction patterns shift bugs from runtime to compile time. But\nhow do you **test** that invalid code actually fails to compile? And how do you\nensure validated boundaries hold under fuzzing? This chapter covers the testing\ntools that complement type-level correctness.\n\n### Compile-Fail Tests with `trybuild`\n\nThe [`trybuild`](https://crates.io/crates/trybuild) crate lets you assert that\ncertain code **should not compile**. This is essential for maintaining type-level\ninvariants across refactors — if someone accidentally adds `Clone` to your\nsingle-use `Nonce`, the compile-fail test catches it.\n\n**Setup:**\n\n```toml\n# Cargo.toml\n[dev-dependencies]\ntrybuild = \"1\"\n```\n\n**Test file (`tests/compile_fail.rs`):**\n\n```rust,ignore\n#[test]\nfn type_safety_tests() {\n    let t = trybuild::TestCases::new();\n    t.compile_fail(\"tests/ui/*.rs\");\n}\n```\n\n**Test case: Nonce reuse must not compile (`tests/ui/nonce_reuse.rs`):**\n\n```rust,ignore\n// tests/ui/nonce_reuse.rs\nuse my_crate::Nonce;\n\nfn main() {\n    let nonce = Nonce::new();\n    encrypt(nonce);\n    encrypt(nonce); // should fail: use of moved value\n}\n\nfn encrypt(_n: Nonce) {}\n```\n\n**Expected error (`tests/ui/nonce_reuse.stderr`):**\n\n```text\nerror[E0382]: use of moved value: `nonce`\n --> tests/ui/nonce_reuse.rs:6:13\n  |\n4 |     let nonce = Nonce::new();\n  |         ----- move occurs because `nonce` has type `Nonce`, which does not implement the `Copy` trait\n5 |     encrypt(nonce);\n  |             ----- value moved here\n6 |     encrypt(nonce); // should fail: use of moved value\n  |             ^^^^^ value used here after move\n```\n\n**More compile-fail test cases per chapter:**\n\n| Pattern (Chapter) | Test assertion | File |\n|-------------------|---------------|------|\n| Single-Use Nonce (ch03) | Can't use nonce twice | `nonce_reuse.rs` |\n| Capability Token (ch04) | Can't call `admin_op()` without token | `missing_token.rs` |\n| Type-State (ch05) | Can't `send_command()` on `Session<Idle>` | `wrong_state.rs` |\n| Dimensional (ch06) | Can't add `Celsius + Rpm` | `unit_mismatch.rs` |\n| Sealed Trait (Trick 2) | External crate can't impl sealed trait | `unseal_attempt.rs` |\n| Non-Exhaustive (Trick 3) | External match without wildcard fails | `missing_wildcard.rs` |\n\n**CI integration:**\n\n```yaml\n# .github/workflows/ci.yml\n- name: Run compile-fail tests\n  run: cargo test --test compile_fail\n```\n\n### Property-Based Testing of Validated Boundaries\n\nValidated boundaries (ch07) parse data once and reject invalid input. But\nhow do you know your validation catches **all** invalid inputs? Property-based\ntesting with [`proptest`](https://crates.io/crates/proptest) generates\nthousands of random inputs to stress the boundary:\n\n```toml\n# Cargo.toml\n[dev-dependencies]\nproptest = \"1\"\n```\n\n```rust,ignore\nuse proptest::prelude::*;\n\n/// From ch07: ValidFru wraps a spec-compliant FRU payload.\n/// These tests use the full ch07 ValidFru with board_area(),\n/// product_area(), and format_version() methods.\n/// Note: ch07 defines TryFrom<RawFruData>, so we wrap raw bytes first.\n\nproptest! {\n    /// Any byte sequence that passes validation must be usable without panic.\n    #[test]\n    fn valid_fru_never_panics(data in proptest::collection::vec(any::<u8>(), 0..1024)) {\n        if let Ok(fru) = ValidFru::try_from(RawFruData(data)) {\n            // These must never panic on a validated FRU\n            // (methods from ch07's ValidFru impl):\n            let _ = fru.format_version();\n            let _ = fru.board_area();\n            let _ = fru.product_area();\n        }\n    }\n\n    /// Round-trip: format_version is preserved through reparsing.\n    #[test]\n    fn fru_round_trip(data in valid_fru_strategy()) {\n        let raw = RawFruData(data.clone());\n        let fru = ValidFru::try_from(raw).unwrap();\n        let version = fru.format_version();\n        // Re-parse the same bytes — version must be identical\n        let reparsed = ValidFru::try_from(RawFruData(data)).unwrap();\n        prop_assert_eq!(version, reparsed.format_version());\n    }\n}\n\n/// Custom strategy: generates byte vectors that satisfy the FRU spec header.\n/// The header format matches ch07's `TryFrom<RawFruData>` validation:\n///   - Byte 0: version = 0x01\n///   - Bytes 1-6: area offsets (×8 = actual byte offset)\n///   - Byte 7: checksum (sum of bytes 0-7 = 0 mod 256)\n/// The body is random but large enough for the offsets to be in-bounds.\nfn valid_fru_strategy() -> impl Strategy<Value = Vec<u8>> {\n    let header = vec![0x01, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00];\n    proptest::collection::vec(any::<u8>(), 64..256)\n        .prop_map(move |body| {\n            let mut fru = header.clone();\n            let sum: u8 = fru.iter().fold(0u8, |a, &b| a.wrapping_add(b));\n            fru.push(0u8.wrapping_sub(sum));\n            fru.extend_from_slice(&body);\n            fru\n        })\n}\n```\n\n**The testing pyramid for correct-by-construction code:**\n\n```text\n┌───────────────────────────────────┐\n│    Compile-Fail Tests (trybuild)  │ ← \"Invalid code must not compile\"\n├───────────────────────────────────┤\n│  Property Tests (proptest/quickcheck) │ ← \"Valid inputs never panic\"\n├───────────────────────────────────┤\n│    Unit Tests (#[test])           │ ← \"Specific inputs produce expected outputs\"\n├───────────────────────────────────┤\n│    Type System (patterns ch02–13) │ ← \"Entire classes of bugs can't exist\"\n└───────────────────────────────────┘\n```\n\n### RAII Verification\n\nRAII (Trick 12) guarantees cleanup. To test this, verify that the `Drop` impl\nactually fires:\n\n```rust,ignore\nuse std::sync::atomic::{AtomicBool, Ordering};\n\n// NOTE: These tests use a global AtomicBool, so they must not run in\n// parallel with each other. Use `#[serial_test::serial]` or run with\n// `cargo test -- --test-threads=1`. Alternatively, use a per-test\n// `Arc<AtomicBool>` passed via closure to avoid the global entirely.\nstatic DROPPED: AtomicBool = AtomicBool::new(false);\n\nstruct TestSession;\nimpl Drop for TestSession {\n    fn drop(&mut self) {\n        DROPPED.store(true, Ordering::SeqCst);\n    }\n}\n\n#[test]\nfn session_drops_on_early_return() {\n    DROPPED.store(false, Ordering::SeqCst);\n    let result: Result<(), &str> = (|| {\n        let _session = TestSession;\n        Err(\"simulated failure\")?;\n        Ok(())\n    })();\n    assert!(result.is_err());\n    assert!(DROPPED.load(Ordering::SeqCst), \"Drop must fire on early return\");\n}\n\n#[test]\nfn session_drops_on_panic() {\n    DROPPED.store(false, Ordering::SeqCst);\n    let result = std::panic::catch_unwind(|| {\n        let _session = TestSession;\n        panic!(\"simulated panic\");\n    });\n    assert!(result.is_err());\n    assert!(DROPPED.load(Ordering::SeqCst), \"Drop must fire on panic\");\n}\n```\n\n### Applying to Your Codebase\n\nHere's a prioritized plan for adding type-level tests to the\nworkspace:\n\n| Crate | Test type | What to test |\n|-------|-----------|-------------|\n| `protocol_lib` | Compile-fail | `Session<Idle>` can't `send_command()` |\n| `protocol_lib` | Property | Any byte seq → `TryFrom` either succeeds or returns Err (no panic) |\n| `thermal_diag` | Compile-fail | Can't construct `FanReading` without `HasSpi` mixin |\n| `accel_diag` | Property | GPU sensor parsing: random bytes → validated-or-rejected |\n| `config_loader` | Property | Random strings → `FromStr` for `DiagLevel` never panics |\n| `pci_topology` | Compile-fail | `Register<Width16>` can't be passed where `Width32` expected |\n| `event_handler` | Compile-fail | Audit token can't be cloned |\n| `diag_framework` | Compile-fail | `DerBuilder<Missing, _>` can't call `finish()` |\n\n### Zero-Cost Abstraction: Proof by Assembly\n\nA common concern: \"Do newtypes and phantom types add runtime overhead?\"\nThe answer is **no** — they compile to identical assembly as raw primitives.\nHere's how to verify:\n\n**Setup:**\n\n```bash\ncargo install cargo-show-asm\n```\n\n**Example: Newtype vs raw u32:**\n\n```rust,ignore\n// src/lib.rs\n#[derive(Clone, Copy)]\npub struct Rpm(pub u32);\n\n#[derive(Clone, Copy)]\npub struct Celsius(pub f64);\n\n// Newtype arithmetic\n#[inline(never)]\npub fn add_rpm(a: Rpm, b: Rpm) -> Rpm {\n    Rpm(a.0 + b.0)\n}\n\n// Raw arithmetic (for comparison)\n#[inline(never)]\npub fn add_raw(a: u32, b: u32) -> u32 {\n    a + b\n}\n```\n\n**Run:**\n\n```bash\ncargo asm my_crate::add_rpm\ncargo asm my_crate::add_raw\n```\n\n**Result — identical assembly:**\n\n```asm\n; add_rpm (newtype)           ; add_raw (raw u32)\nmy_crate::add_rpm:            my_crate::add_raw:\n  lea eax, [rdi + rsi]         lea eax, [rdi + rsi]\n  ret                          ret\n```\n\nThe `Rpm` wrapper is completely erased at compile time. The same holds for\n`PhantomData<S>` (zero bytes), `ZST` tokens (zero bytes), and all other\ntype-level markers used throughout this guide.\n\n**Verify for your own types:**\n\n```bash\n# Show assembly for a specific function\ncargo asm --lib ipmi_lib::session::execute\n\n# Show that PhantomData adds zero bytes\ncargo asm --lib --rust ipmi_lib::session::IpmiSession\n```\n\n> **Key takeaway:** Every pattern in this guide has **zero runtime cost**.\n> The type system does all the work and is erased completely during compilation.\n> You get the safety of Haskell with the performance of C.\n\n## Key Takeaways\n\n1. **trybuild tests that invalid code won't compile** — essential for maintaining type-level invariants across refactors.\n2. **proptest fuzzes validation boundaries** — generates thousands of random inputs to stress `TryFrom` implementations.\n3. **RAII verification tests that Drop runs** — Arc counters or mock flags prove cleanup happened.\n4. **cargo-show-asm proves zero-cost** — phantom types, ZSTs, and newtypes produce the same assembly as raw C.\n5. **Add compile-fail tests for every \"impossible\" state** — if someone accidentally derives `Clone` on a single-use type, the test catches it.\n\n---\n\n*End of Type-Driven Correctness in Rust*\n\n",
+  "contentPlain": "Testing Type-Level Guarantees 🟡 What you'll learn: How to test that invalid code fails to compile (trybuild), fuzz validated boundaries (proptest), verify RAII invariants, and prove zero-cost abstraction via cargo-show-asm. Cross-references: ch03 (compile-fail for nonces), ch07 (proptest for boundaries), ch05 (RAII for sessions) Testing Type-Level Guarantees Correct-by-construction patterns shift bugs from runtime to compile time. But how do you test that invalid code actually fails to compile? And how do you ensure validated boundaries hold under fuzzing? This chapter covers the testing tools that complement type-level correctness. Compile-Fail Tests with trybuild The trybuild crate lets you assert that certain code should not compile. This is essential for maintaining type-level invariants across refactors — if someone accidentally adds Clone to your single-use Nonce, the compile-fail test catches it. Setup: Test file (tests/compilefail.rs): Test case: Nonce reuse must not compile (tests/ui/noncereuse.rs): Expected error (tests/ui/noncereuse.stderr): More compile-fail test cases per chapter: | Pattern (Chapter) | Test assertion | File | |-------------------|---------------|------| | Single-Use Nonce (ch03) | Can't use nonce twice | noncereuse.rs | | Capability Token (ch04) | Can't call adminop() without token | missingtoken.rs | | Type-State (ch05) | Can't sendcommand() on Session | wrongstate.rs | | Dimensional (ch06) | Can't add Celsius + Rpm | unitmismatch.rs | | Sealed Trait (Trick 2) | External crate can't impl sealed trait | unsealattempt.rs | | Non-Exhaustive (Trick 3) | External match without wildcard fails | missingwildcard.rs | CI integration: Property-Based Testing of Validated Boundaries Validated boundaries (ch07) parse data once and reject invalid input. But how do you know your validation catches all invalid inputs? Property-based testing with proptest generates thousands of random inputs to stress the boundary: The testing pyramid for correct-by-construction code: RAII Verification RAII (Trick 12) guarantees cleanup. To test this, verify that the Drop impl actually fires: Applying to Your Codebase Here's a prioritized plan for adding type-level tests to the workspace: | Crate | Test type | What to test | |-------|-----------|-------------| | protocollib | Compile-fail | Session can't sendcommand() | | protocollib | Property | Any byte seq → TryFrom either succeeds or returns Err (no panic) | | thermaldiag | Compile-fail | Can't construct FanReading without HasSpi mixin | | acceldiag | Property | GPU sensor parsing: random bytes → validated-or-rejected | | configloader | Property | Random strings → FromStr for DiagLevel never panics | | pcitopology | Compile-fail | Register can't be passed where Width32 expected | | eventhandler | Compile-fail | Audit token can't be cloned | | diagframework | Compile-fail | DerBuilder can't call finish() | Zero-Cost Abstraction: Proof by Assembly A common concern: \"Do newtypes and phantom types add runtime overhead?\" The answer is no — they compile to identical assembly as raw primitives. Here's how to verify: Setup: Example: Newtype vs raw u32: Run: Result — identical assembly: The Rpm wrapper is completely erased at compile time. The same holds for PhantomData (zero bytes), ZST tokens (zero bytes), and all other type-level markers used throughout this guide. Verify for your own types: Key takeaway: Every pattern in this guide has zero runtime cost. The type system does all the work and is erased completely during compilation. You get the safety of Haskell with the performance of C. Key Takeaways 1. trybuild tests that invalid code won't compile — essential for maintaining type-level invariants across refactors. 2. proptest fuzzes validation boundaries — generates thousands of random inputs to stress TryFrom implementations. 3. RAII verification tests that Drop runs — Arc counters or mock flags prove cleanup happened. 4. cargo-show-asm proves zero-cost — phantom types, ZSTs, and newtypes produce the same assembly as raw C. 5. Add compile-fail tests for every \"impossible\" state — if someone accidentally derives Clone on a single-use type, the test catches it. --- End of Type-Driven Correctness in Rust",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://crates.io/crates/trybuild",
+    "https://crates.io/crates/proptest"
+  ],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "testing-type-level-guarantees-",
+      "text": "Testing Type-Level Guarantees 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "testing-type-level-guarantees",
+      "text": "Testing Type-Level Guarantees"
+    },
+    {
+      "depth": 3,
+      "slug": "compile-fail-tests-with-trybuild",
+      "text": "Compile-Fail Tests with trybuild"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "githubworkflowsciyml",
+      "text": ".github/workflows/ci.yml"
+    },
+    {
+      "depth": 3,
+      "slug": "property-based-testing-of-validated-boundaries",
+      "text": "Property-Based Testing of Validated Boundaries"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml-1",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "raii-verification",
+      "text": "RAII Verification"
+    },
+    {
+      "depth": 3,
+      "slug": "applying-to-your-codebase",
+      "text": "Applying to Your Codebase"
+    },
+    {
+      "depth": 3,
+      "slug": "zero-cost-abstraction-proof-by-assembly",
+      "text": "Zero-Cost Abstraction: Proof by Assembly"
+    },
+    {
+      "depth": 1,
+      "slug": "show-assembly-for-a-specific-function",
+      "text": "Show assembly for a specific function"
+    },
+    {
+      "depth": 1,
+      "slug": "show-that-phantomdata-adds-zero-bytes",
+      "text": "Show that PhantomData adds zero bytes"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/type-driven-correctness-book/ch03-single-use-types-cryptographic-guarantee",
+    "/books/type-driven-correctness-book/ch07-validated-boundaries-parse-dont-validate",
+    "/books/type-driven-correctness-book/ch05-protocol-state-machines-type-state-for-r"
+  ],
+  "mermaidCount": 0,
+  "order": 19,
+  "partTitle": "Part IV — Reference",
+  "pathSlug": "correctness",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "testing-type-level-guarantees",
+      "text": "Testing Type-Level Guarantees"
+    },
+    {
+      "depth": 3,
+      "slug": "compile-fail-tests-with-trybuild",
+      "text": "Compile-Fail Tests with trybuild"
+    },
+    {
+      "depth": 3,
+      "slug": "property-based-testing-of-validated-boundaries",
+      "text": "Property-Based Testing of Validated Boundaries"
+    },
+    {
+      "depth": 3,
+      "slug": "raii-verification",
+      "text": "RAII Verification"
+    },
+    {
+      "depth": 3,
+      "slug": "applying-to-your-codebase",
+      "text": "Applying to Your Codebase"
+    },
+    {
+      "depth": 3,
+      "slug": "zero-cost-abstraction-proof-by-assembly",
+      "text": "Zero-Cost Abstraction: Proof by Assembly"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "type-driven-correctness-book/src/ch14-testing-type-level-guarantees.md",
+  "summaryLabel": "18. Testing Type-Level Guarantees",
+  "title": "Testing Type-Level Guarantees",
+  "titleRaw": "Testing Type-Level Guarantees 🟡",
+  "totalCodeBlockCount": 23,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 632
+}

@@ -1,0 +1,107 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch17-3-collapsing-assignment-pyramids",
+  "chapterSlug": "ch17-3-collapsing-assignment-pyramids",
+  "codeLanguages": [
+    "cpp",
+    "rust"
+  ],
+  "content": "## Collapsing assignment pyramids with closures\n\n> **What you'll learn:** How Rust's expression-based syntax and closures flatten deeply-nested C++ `if/else` validation chains into clean, linear code.\n\n- C++ often requires multi-block `if/else` chains to assign variables, especially when validation or fallback logic is involved. Rust's expression-based syntax and closures collapse these into flat, linear code.\n\n### Pattern 1: Tuple assignment with `if` expression\n```cpp\n// C++ — three variables set across a multi-block if/else chain\nuint32_t fault_code;\nconst char* der_marker;\nconst char* action;\nif (is_c44ad) {\n    fault_code = 32709; der_marker = \"CSI_WARN\"; action = \"No action\";\n} else if (error.is_hardware_error()) {\n    fault_code = 67956; der_marker = \"CSI_ERR\"; action = \"Replace GPU\";\n} else {\n    fault_code = 32709; der_marker = \"CSI_WARN\"; action = \"No action\";\n}\n```\n\n```rust\n// Rust equivalent:accel_fieldiag.rs\n// Single expression assigns all three at once:\nlet (fault_code, der_marker, recommended_action) = if is_c44ad {\n    (32709u32, \"CSI_WARN\", \"No action\")\n} else if error.is_hardware_error() {\n    (67956u32, \"CSI_ERR\", \"Replace GPU\")\n} else {\n    (32709u32, \"CSI_WARN\", \"No action\")\n};\n```\n\n### Pattern 2: IIFE (Immediately Invoked Function Expression) for fallible chains\n```cpp\n// C++ — pyramid of doom for JSON navigation\nstd::string get_part_number(const nlohmann::json& root) {\n    if (root.contains(\"SystemInfo\")) {\n        auto& sys = root[\"SystemInfo\"];\n        if (sys.contains(\"BaseboardFru\")) {\n            auto& bb = sys[\"BaseboardFru\"];\n            if (bb.contains(\"ProductPartNumber\")) {\n                return bb[\"ProductPartNumber\"].get<std::string>();\n            }\n        }\n    }\n    return \"UNKNOWN\";\n}\n```\n\n```rust\n// Rust equivalent:framework.rs\n// Closure + ? operator collapses the pyramid into linear code:\nlet part_number = (|| -> Option<String> {\n    let path = self.args.sysinfo.as_ref()?;\n    let content = std::fs::read_to_string(path).ok()?;\n    let json: serde_json::Value = serde_json::from_str(&content).ok()?;\n    let ppn = json\n        .get(\"SystemInfo\")?\n        .get(\"BaseboardFru\")?\n        .get(\"ProductPartNumber\")?\n        .as_str()?;\n    Some(ppn.to_string())\n})()\n.unwrap_or_else(|| \"UNKNOWN\".to_string());\n```\nThe closure creates an `Option<String>` scope where `?` bails early at any step. The `.unwrap_or_else()` provides the fallback once, at the end.\n\n### Pattern 3: Iterator chain replacing manual loop + push_back\n```cpp\n// C++ — manual loop with intermediate variables\nstd::vector<std::tuple<std::vector<std::string>, std::string, std::string>> gpu_info;\nfor (const auto& [key, info] : gpu_pcie_map) {\n    std::vector<std::string> bdfs;\n    // ... parse bdf_path into bdfs\n    std::string serial = info.serial_number.value_or(\"UNKNOWN\");\n    std::string model = info.model_number.value_or(model_name);\n    gpu_info.push_back({bdfs, serial, model});\n}\n```\n\n```rust\n// Rust equivalent:peripherals.rs\n// Single chain: values() → map → collect\nlet gpu_info: Vec<(Vec<String>, String, String, String)> = self\n    .gpu_pcie_map\n    .values()\n    .map(|info| {\n        let bdfs: Vec<String> = info.bdf_path\n            .split(')')\n            .filter(|s| !s.is_empty())\n            .map(|s| s.trim_start_matches('(').to_string())\n            .collect();\n        let serial = info.serial_number.clone()\n            .unwrap_or_else(|| \"UNKNOWN\".to_string());\n        let model = info.model_number.clone()\n            .unwrap_or_else(|| model_name.to_string());\n        let gpu_bdf = format!(\"{}:{}:{}.{}\",\n            info.bdf.segment, info.bdf.bus, info.bdf.device, info.bdf.function);\n        (bdfs, serial, model, gpu_bdf)\n    })\n    .collect();\n```\n\n### Pattern 4: `.filter().collect()` replacing loop + `if (condition) continue`\n```cpp\n// C++\nstd::vector<TestResult*> failures;\nfor (auto& t : test_results) {\n    if (!t.is_pass()) {\n        failures.push_back(&t);\n    }\n}\n```\n\n```rust\n// Rust — from accel_diag/src/healthcheck.rs\npub fn failed_tests(&self) -> Vec<&TestResult> {\n    self.test_results.iter().filter(|t| !t.is_pass()).collect()\n}\n```\n\n### Summary: When to use each pattern\n| **C++ Pattern** | **Rust Replacement** | **Key Benefit** |\n|----------------|---------------------|-----------------|\n| Multi-block variable assignment | `let (a, b) = if ... { } else { };` | All variables bound atomically |\n| Nested `if (contains)` pyramid | IIFE closure with `?` operator | Linear, flat, early-exit |\n| `for` loop + `push_back` | `.iter().map(\\|\\|).collect()` | No intermediate mut Vec |\n| `for` + `if (cond) continue` | `.iter().filter(\\|\\|).collect()` | Declarative intent |\n| `for` + `if + break` (find first) | `.iter().find_map(\\|\\|)` | Search + transform in one pass |\n\n----\n\n# Capstone Exercise: Diagnostic Event Pipeline\n\n🔴 **Challenge** — integrative exercise combining enums, traits, iterators, error handling, and generics\n\nThis integrative exercise brings together enums, traits, iterators, error handling, and generics. You'll build a simplified diagnostic event processing pipeline similar to patterns used in production Rust code.\n\n**Requirements:**\n1. Define an `enum Severity { Info, Warning, Critical }` with `Display`, and a `struct DiagEvent` containing `source: String`, `severity: Severity`, `message: String`, and `fault_code: u32`\n2. Define a `trait EventFilter` with a method `fn should_include(&self, event: &DiagEvent) -> bool`\n3. Implement two filters: `SeverityFilter` (only events >= a given severity) and `SourceFilter` (only events from a specific source string)\n4. Write a function `fn process_events(events: &[DiagEvent], filters: &[&dyn EventFilter]) -> Vec<String>` that returns formatted report lines for events that pass **all** filters\n5. Write a `fn parse_event(line: &str) -> Result<DiagEvent, String>` that parses lines of the form `\"source:severity:fault_code:message\"` (return `Err` for bad input)\n\n**Starter code:**\n```rust\nuse std::fmt;\n\n#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\nenum Severity {\n    Info,\n    Warning,\n    Critical,\n}\n\nimpl fmt::Display for Severity {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        todo!()\n    }\n}\n\n#[derive(Debug, Clone)]\nstruct DiagEvent {\n    source: String,\n    severity: Severity,\n    message: String,\n    fault_code: u32,\n}\n\ntrait EventFilter {\n    fn should_include(&self, event: &DiagEvent) -> bool;\n}\n\nstruct SeverityFilter {\n    min_severity: Severity,\n}\n// TODO: impl EventFilter for SeverityFilter\n\nstruct SourceFilter {\n    source: String,\n}\n// TODO: impl EventFilter for SourceFilter\n\nfn process_events(events: &[DiagEvent], filters: &[&dyn EventFilter]) -> Vec<String> {\n    // TODO: Filter events that pass ALL filters, format as\n    // \"[SEVERITY] source (FC:fault_code): message\"\n    todo!()\n}\n\nfn parse_event(line: &str) -> Result<DiagEvent, String> {\n    // Parse \"source:severity:fault_code:message\"\n    // Return Err for invalid input\n    todo!()\n}\n\nfn main() {\n    let raw_lines = vec![\n        \"accel_diag:Critical:67956:ECC uncorrectable error detected\",\n        \"nic_diag:Warning:32709:Link speed degraded\",\n        \"accel_diag:Info:10001:Self-test passed\",\n        \"cpu_diag:Critical:55012:Thermal throttling active\",\n        \"accel_diag:Warning:32710:PCIe link width reduced\",\n    ];\n\n    // Parse all lines, collect successes and report errors\n    let events: Vec<DiagEvent> = raw_lines.iter()\n        .filter_map(|line| match parse_event(line) {\n            Ok(e) => Some(e),\n            Err(e) => { eprintln!(\"Parse error: {e}\"); None }\n        })\n        .collect();\n\n    // Apply filters: only Critical+Warning events from accel_diag\n    let sev_filter = SeverityFilter { min_severity: Severity::Warning };\n    let src_filter = SourceFilter { source: \"accel_diag\".to_string() };\n    let filters: Vec<&dyn EventFilter> = vec![&sev_filter, &src_filter];\n\n    let report = process_events(&events, &filters);\n    for line in &report {\n        println!(\"{line}\");\n    }\n    println!(\"--- {} event(s) matched ---\", report.len());\n}\n```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nuse std::fmt;\n\n#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]\nenum Severity {\n    Info,\n    Warning,\n    Critical,\n}\n\nimpl fmt::Display for Severity {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        match self {\n            Severity::Info => write!(f, \"INFO\"),\n            Severity::Warning => write!(f, \"WARNING\"),\n            Severity::Critical => write!(f, \"CRITICAL\"),\n        }\n    }\n}\n\nimpl Severity {\n    fn from_str(s: &str) -> Result<Self, String> {\n        match s {\n            \"Info\" => Ok(Severity::Info),\n            \"Warning\" => Ok(Severity::Warning),\n            \"Critical\" => Ok(Severity::Critical),\n            other => Err(format!(\"Unknown severity: {other}\")),\n        }\n    }\n}\n\n#[derive(Debug, Clone)]\nstruct DiagEvent {\n    source: String,\n    severity: Severity,\n    message: String,\n    fault_code: u32,\n}\n\ntrait EventFilter {\n    fn should_include(&self, event: &DiagEvent) -> bool;\n}\n\nstruct SeverityFilter {\n    min_severity: Severity,\n}\n\nimpl EventFilter for SeverityFilter {\n    fn should_include(&self, event: &DiagEvent) -> bool {\n        event.severity >= self.min_severity\n    }\n}\n\nstruct SourceFilter {\n    source: String,\n}\n\nimpl EventFilter for SourceFilter {\n    fn should_include(&self, event: &DiagEvent) -> bool {\n        event.source == self.source\n    }\n}\n\nfn process_events(events: &[DiagEvent], filters: &[&dyn EventFilter]) -> Vec<String> {\n    events.iter()\n        .filter(|e| filters.iter().all(|f| f.should_include(e)))\n        .map(|e| format!(\"[{}] {} (FC:{}): {}\", e.severity, e.source, e.fault_code, e.message))\n        .collect()\n}\n\nfn parse_event(line: &str) -> Result<DiagEvent, String> {\n    let parts: Vec<&str> = line.splitn(4, ':').collect();\n    if parts.len() != 4 {\n        return Err(format!(\"Expected 4 colon-separated fields, got {}\", parts.len()));\n    }\n    let fault_code = parts[2].parse::<u32>()\n        .map_err(|e| format!(\"Invalid fault code '{}': {e}\", parts[2]))?;\n    Ok(DiagEvent {\n        source: parts[0].to_string(),\n        severity: Severity::from_str(parts[1])?,\n        fault_code,\n        message: parts[3].to_string(),\n    })\n}\n\nfn main() {\n    let raw_lines = vec![\n        \"accel_diag:Critical:67956:ECC uncorrectable error detected\",\n        \"nic_diag:Warning:32709:Link speed degraded\",\n        \"accel_diag:Info:10001:Self-test passed\",\n        \"cpu_diag:Critical:55012:Thermal throttling active\",\n        \"accel_diag:Warning:32710:PCIe link width reduced\",\n    ];\n\n    let events: Vec<DiagEvent> = raw_lines.iter()\n        .filter_map(|line| match parse_event(line) {\n            Ok(e) => Some(e),\n            Err(e) => { eprintln!(\"Parse error: {e}\"); None }\n        })\n        .collect();\n\n    let sev_filter = SeverityFilter { min_severity: Severity::Warning };\n    let src_filter = SourceFilter { source: \"accel_diag\".to_string() };\n    let filters: Vec<&dyn EventFilter> = vec![&sev_filter, &src_filter];\n\n    let report = process_events(&events, &filters);\n    for line in &report {\n        println!(\"{line}\");\n    }\n    println!(\"--- {} event(s) matched ---\", report.len());\n}\n// Output:\n// [CRITICAL] accel_diag (FC:67956): ECC uncorrectable error detected\n// [WARNING] accel_diag (FC:32710): PCIe link width reduced\n// --- 2 event(s) matched ---\n```\n\n</details>\n\n----\n\n",
+  "contentPlain": "Collapsing assignment pyramids with closures What you'll learn: How Rust's expression-based syntax and closures flatten deeply-nested C++ if/else validation chains into clean, linear code. - C++ often requires multi-block if/else chains to assign variables, especially when validation or fallback logic is involved. Rust's expression-based syntax and closures collapse these into flat, linear code. Pattern 1: Tuple assignment with if expression Pattern 2: IIFE (Immediately Invoked Function Expression) for fallible chains The closure creates an Option scope where ? bails early at any step. The .unwraporelse() provides the fallback once, at the end. Pattern 3: Iterator chain replacing manual loop + pushback Pattern 4: .filter().collect() replacing loop + if (condition) continue Summary: When to use each pattern | C++ Pattern | Rust Replacement | Key Benefit | |----------------|---------------------|-----------------| | Multi-block variable assignment | let (a, b) = if ... { } else { }; | All variables bound atomically | | Nested if (contains) pyramid | IIFE closure with ? operator | Linear, flat, early-exit | | for loop + pushback | .iter().map(\\|\\|).collect() | No intermediate mut Vec | | for + if (cond) continue | .iter().filter(\\|\\|).collect() | Declarative intent | | for + if + break (find first) | .iter().findmap(\\|\\|) | Search + transform in one pass | ---- Capstone Exercise: Diagnostic Event Pipeline 🔴 Challenge — integrative exercise combining enums, traits, iterators, error handling, and generics This integrative exercise brings together enums, traits, iterators, error handling, and generics. You'll build a simplified diagnostic event processing pipeline similar to patterns used in production Rust code. Requirements: 1. Define an enum Severity { Info, Warning, Critical } with Display, and a struct DiagEvent containing source: String, severity: Severity, message: String, and faultcode: u32 2. Define a trait EventFilter with a method fn shouldinclude(&self, event: &DiagEvent) -> bool 3. Implement two filters: SeverityFilter (only events >= a given severity) and SourceFilter (only events from a specific source string) 4. Write a function fn processevents(events: &[DiagEvent], filters: &[&dyn EventFilter]) -> Vec that returns formatted report lines for events that pass all filters 5. Write a fn parseevent(line: &str) -> Result that parses lines of the form \"source:severity:faultcode:message\" (return Err for bad input) Starter code: Solution (click to expand) ----",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "// C++ — three variables set across a multi-block if/else chain",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "collapsing-assignment-pyramids-with-closures",
+      "text": "Collapsing assignment pyramids with closures"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-1-tuple-assignment-with-if-expression",
+      "text": "Pattern 1: Tuple assignment with if expression"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-2-iife-immediately-invoked-function-expression-for-fallible-chains",
+      "text": "Pattern 2: IIFE (Immediately Invoked Function Expression) for fallible chains"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-3-iterator-chain-replacing-manual-loop--push_back",
+      "text": "Pattern 3: Iterator chain replacing manual loop + push_back"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-4-filtercollect-replacing-loop--if-condition-continue",
+      "text": "Pattern 4: .filter().collect() replacing loop + if (condition) continue"
+    },
+    {
+      "depth": 3,
+      "slug": "summary-when-to-use-each-pattern",
+      "text": "Summary: When to use each pattern"
+    },
+    {
+      "depth": 1,
+      "slug": "capstone-exercise-diagnostic-event-pipeline",
+      "text": "Capstone Exercise: Diagnostic Event Pipeline"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 30,
+  "partTitle": "Part III — Best Practices & Reference",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 6,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "collapsing-assignment-pyramids-with-closures",
+      "text": "Collapsing assignment pyramids with closures"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-1-tuple-assignment-with-if-expression",
+      "text": "Pattern 1: Tuple assignment with if expression"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-2-iife-immediately-invoked-function-expression-for-fallible-chains",
+      "text": "Pattern 2: IIFE (Immediately Invoked Function Expression) for fallible chains"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-3-iterator-chain-replacing-manual-loop--push_back",
+      "text": "Pattern 3: Iterator chain replacing manual loop + push_back"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-4-filtercollect-replacing-loop--if-condition-continue",
+      "text": "Pattern 4: .filter().collect() replacing loop + if (condition) continue"
+    },
+    {
+      "depth": 3,
+      "slug": "summary-when-to-use-each-pattern",
+      "text": "Summary: When to use each pattern"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "c-cpp-book/src/ch17-3-collapsing-assignment-pyramids.md",
+  "summaryLabel": "Collapsing Assignment Pyramids",
+  "title": "Collapsing assignment pyramids with closures",
+  "titleRaw": "Collapsing assignment pyramids with closures",
+  "totalCodeBlockCount": 20,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 366
+}

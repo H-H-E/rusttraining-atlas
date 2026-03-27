@@ -1,0 +1,133 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch12-1-macros-primer",
+  "chapterSlug": "ch12-1-macros-primer",
+  "codeLanguages": [
+    "mermaid",
+    "csharp",
+    "rust"
+  ],
+  "content": "## Macros: Code That Writes Code\n\n> **What you'll learn:** Why Rust needs macros (no overloading, no variadic args), `macro_rules!` basics,\n> the `!` suffix convention, common derive macros, and `dbg!()` for quick debugging.\n>\n> **Difficulty:** 🟡 Intermediate\n\nC# has no direct equivalent to Rust macros. Understanding why they exist and how they work removes a major source of confusion for C# developers.\n\n### Why Macros Exist in Rust\n\n```mermaid\ngraph LR\n    SRC[\"vec![1, 2, 3]\"] -->|\"compile time\"| EXP[\"{\n  let mut v = Vec::new();\n  v.push(1);\n  v.push(2);\n  v.push(3);\n  v\n}\"]\n    EXP -->|\"compiles to\"| BIN[\"machine code\"]\n\n    style SRC fill:#fff9c4,color:#000\n    style EXP fill:#c8e6c9,color:#000\n```\n\n```csharp\n// C# has features that make macros unnecessary:\nConsole.WriteLine(\"Hello\");           // Method overloading (1-16 params)\nConsole.WriteLine(\"{0}, {1}\", a, b);  // Variadic via params array\nvar list = new List<int> { 1, 2, 3 }; // Collection initializer syntax\n```\n\n```rust\n// Rust has NO function overloading, NO variadic arguments, NO special syntax.\n// Macros fill these gaps:\nprintln!(\"Hello\");                    // Macro — handles 0+ args at compile time\nprintln!(\"{}, {}\", a, b);             // Macro — type-checked at compile time\nlet list = vec![1, 2, 3];            // Macro — expands to Vec::new() + push()\n```\n\n### Recognizing Macros: The `!` Suffix\n\nEvery macro invocation ends with `!`. If you see `!`, it's a macro, not a function:\n\n```rust\nprintln!(\"hello\");     // macro — generates format string code at compile time\nformat!(\"{x}\");        // macro — returns String, compile-time format checking\nvec![1, 2, 3];         // macro — creates and populates a Vec\ntodo!();               // macro — panics with \"not yet implemented\"\ndbg!(expression);      // macro — prints file:line + expression + value, returns value\nassert_eq!(a, b);      // macro — panics with diff if a ≠ b\ncfg!(target_os = \"linux\"); // macro — compile-time platform detection\n```\n\n### Writing a Simple Macro with `macro_rules!`\n```rust\n// Define a macro that creates a HashMap from key-value pairs\nmacro_rules! hashmap {\n    // Pattern: key => value pairs separated by commas\n    ( $( $key:expr => $value:expr ),* $(,)? ) => {{\n        let mut map = std::collections::HashMap::new();\n        $( map.insert($key, $value); )*\n        map\n    }};\n}\n\nfn main() {\n    let scores = hashmap! {\n        \"Alice\" => 100,\n        \"Bob\"   => 85,\n        \"Carol\" => 92,\n    };\n    println!(\"{scores:?}\");\n}\n```\n\n### Derive Macros: Auto-Implementing Traits\n```rust\n// #[derive] is a procedural macro that generates trait implementations\n#[derive(Debug, Clone, PartialEq, Eq, Hash)]\nstruct User {\n    name: String,\n    age: u32,\n}\n// The compiler generates Debug::fmt, Clone::clone, PartialEq::eq, etc.\n// automatically by examining the struct fields.\n```\n\n```csharp\n// C# equivalent: none — you'd manually implement IEquatable, ICloneable, etc.\n// Or use records: public record User(string Name, int Age);\n// Records auto-generate Equals, GetHashCode, ToString — similar idea!\n```\n\n### Common Derive Macros\n\n| Derive | Purpose | C# Equivalent |\n|--------|---------|---------------|\n| `Debug` | `{:?}` format string output | `ToString()` override |\n| `Clone` | Deep copy via `.clone()` | `ICloneable` |\n| `Copy` | Implicit bitwise copy (no `.clone()` needed) | Value type (`struct`) semantics |\n| `PartialEq`, `Eq` | `==` comparison | `IEquatable<T>` |\n| `PartialOrd`, `Ord` | `<`, `>` comparison + sorting | `IComparable<T>` |\n| `Hash` | Hashing for `HashMap` keys | `GetHashCode()` |\n| `Default` | Default values via `Default::default()` | Parameterless constructor |\n| `Serialize`, `Deserialize` | JSON/TOML/etc. (serde) | `[JsonProperty]` attributes |\n\n> **Rule of thumb:** Start with `#[derive(Debug)]` on every type. Add `Clone`, `PartialEq` when needed. Add `Serialize, Deserialize` for any type that crosses a boundary (API, file, database).\n\n### Procedural & Attribute Macros (Awareness Level)\n\nDerive macros are one kind of **procedural macro** — code that runs at compile time to generate code. You'll encounter two other forms:\n\n**Attribute macros** — attached to items with `#[...]`:\n```rust\n#[tokio::main]          // turns main() into an async runtime entry point\nasync fn main() { }\n\n#[test]                 // marks a function as a unit test\nfn it_works() { assert_eq!(2 + 2, 4); }\n\n#[cfg(test)]            // conditionally compile this module only during testing\nmod tests { /* ... */ }\n```\n\n**Function-like macros** — look like function calls:\n```rust\n// sqlx::query! verifies your SQL against the database at compile time\nlet users = sqlx::query!(\"SELECT id, name FROM users WHERE active = $1\", true)\n    .fetch_all(&pool)\n    .await?;\n```\n\n> **Key insight for C# developers:** You rarely *write* procedural macros — they're an advanced library-author tool. But you *use* them constantly (`#[derive(...)]`, `#[tokio::main]`, `#[test]`). Think of them like C# source generators: you benefit from them without implementing them.\n\n### Conditional Compilation with `#[cfg]`\n\nRust's `#[cfg]` attributes are like C#'s `#if DEBUG` preprocessor directives, but type-checked:\n\n```rust\n// Compile this function only on Linux\n#[cfg(target_os = \"linux\")]\nfn platform_specific() {\n    println!(\"Running on Linux\");\n}\n\n// Debug-only assertions (like C# Debug.Assert)\n#[cfg(debug_assertions)]\nfn expensive_check(data: &[u8]) {\n    assert!(data.len() < 1_000_000, \"data unexpectedly large\");\n}\n\n// Feature flags (like C# #if FEATURE_X, but declared in Cargo.toml)\n#[cfg(feature = \"json\")]\npub fn to_json<T: Serialize>(val: &T) -> String {\n    serde_json::to_string(val).unwrap()\n}\n```\n\n```csharp\n// C# equivalent\n#if DEBUG\n    Debug.Assert(data.Length < 1_000_000);\n#endif\n```\n\n### `dbg!()` — Your Best Friend for Debugging\n```rust\nfn calculate(x: i32) -> i32 {\n    let intermediate = dbg!(x * 2);     // prints: [src/main.rs:3] x * 2 = 10\n    let result = dbg!(intermediate + 1); // prints: [src/main.rs:4] intermediate + 1 = 11\n    result\n}\n// dbg! prints to stderr, includes file:line, and returns the value\n// Far more useful than Console.WriteLine for debugging!\n```\n\n<details>\n<summary><strong>🏋️ Exercise: Write a min! Macro</strong> (click to expand)</summary>\n\n**Challenge**: Write a `min!` macro that accepts 2 or more arguments and returns the smallest.\n\n```rust\n// Should work like:\nlet smallest = min!(5, 3, 8, 1, 4); // → 1\nlet pair = min!(10, 20);             // → 10\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nmacro_rules! min {\n    // Base case: single value\n    ($x:expr) => ($x);\n    // Recursive: compare first with min of rest\n    ($x:expr, $($rest:expr),+) => {{\n        let first = $x;\n        let rest = min!($($rest),+);\n        if first < rest { first } else { rest }\n    }};\n}\n\nfn main() {\n    assert_eq!(min!(5, 3, 8, 1, 4), 1);\n    assert_eq!(min!(10, 20), 10);\n    assert_eq!(min!(42), 42);\n    println!(\"All assertions passed!\");\n}\n```\n\n**Key takeaway**: `macro_rules!` uses pattern matching on token trees — it's like `match` but for code structure instead of values.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Macros: Code That Writes Code What you'll learn: Why Rust needs macros (no overloading, no variadic args), macrorules! basics, the ! suffix convention, common derive macros, and dbg!() for quick debugging. Difficulty: 🟡 Intermediate C# has no direct equivalent to Rust macros. Understanding why they exist and how they work removes a major source of confusion for C# developers. Why Macros Exist in Rust Recognizing Macros: The ! Suffix Every macro invocation ends with !. If you see !, it's a macro, not a function: Writing a Simple Macro with macrorules! Derive Macros: Auto-Implementing Traits Common Derive Macros | Derive | Purpose | C# Equivalent | |--------|---------|---------------| | Debug | {:?} format string output | ToString() override | | Clone | Deep copy via .clone() | ICloneable | | Copy | Implicit bitwise copy (no .clone() needed) | Value type (struct) semantics | | PartialEq, Eq | == comparison | IEquatable | | PartialOrd, Ord | comparison + sorting | IComparable | | Hash | Hashing for HashMap keys | GetHashCode() | | Default | Default values via Default::default() | Parameterless constructor | | Serialize, Deserialize | JSON/TOML/etc. (serde) | [JsonProperty] attributes | Rule of thumb: Start with #[derive(Debug)] on every type. Add Clone, PartialEq when needed. Add Serialize, Deserialize for any type that crosses a boundary (API, file, database). Procedural & Attribute Macros (Awareness Level) Derive macros are one kind of procedural macro — code that runs at compile time to generate code. You'll encounter two other forms: Attribute macros — attached to items with #[...]: Function-like macros — look like function calls: Key insight for C# developers: You rarely write procedural macros — they're an advanced library-author tool. But you use them constantly (#[derive(...)], #[tokio::main], #[test]). Think of them like C# source generators: you benefit from them without implementing them. Conditional Compilation with #[cfg] Rust's #[cfg] attributes are like C#'s #if DEBUG preprocessor directives, but type-checked: dbg!() — Your Best Friend for Debugging 🏋️ Exercise: Write a min! Macro (click to expand) Challenge: Write a min! macro that accepts 2 or more arguments and returns the smallest. 🔑 Solution Key takeaway: macrorules! uses pattern matching on token trees — it's like match but for code structure instead of values.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "macros-code-that-writes-code",
+      "text": "Macros: Code That Writes Code"
+    },
+    {
+      "depth": 3,
+      "slug": "why-macros-exist-in-rust",
+      "text": "Why Macros Exist in Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "recognizing-macros-the--suffix",
+      "text": "Recognizing Macros: The ! Suffix"
+    },
+    {
+      "depth": 3,
+      "slug": "writing-a-simple-macro-with-macro_rules",
+      "text": "Writing a Simple Macro with macro_rules!"
+    },
+    {
+      "depth": 3,
+      "slug": "derive-macros-auto-implementing-traits",
+      "text": "Derive Macros: Auto-Implementing Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "common-derive-macros",
+      "text": "Common Derive Macros"
+    },
+    {
+      "depth": 3,
+      "slug": "procedural--attribute-macros-awareness-level",
+      "text": "Procedural & Attribute Macros (Awareness Level)"
+    },
+    {
+      "depth": 3,
+      "slug": "conditional-compilation-with-cfg",
+      "text": "Conditional Compilation with #[cfg]"
+    },
+    {
+      "depth": 3,
+      "slug": "dbg--your-best-friend-for-debugging",
+      "text": "dbg!() — Your Best Friend for Debugging"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 26,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 10,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "macros-code-that-writes-code",
+      "text": "Macros: Code That Writes Code"
+    },
+    {
+      "depth": 3,
+      "slug": "why-macros-exist-in-rust",
+      "text": "Why Macros Exist in Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "recognizing-macros-the--suffix",
+      "text": "Recognizing Macros: The ! Suffix"
+    },
+    {
+      "depth": 3,
+      "slug": "writing-a-simple-macro-with-macro_rules",
+      "text": "Writing a Simple Macro with macro_rules!"
+    },
+    {
+      "depth": 3,
+      "slug": "derive-macros-auto-implementing-traits",
+      "text": "Derive Macros: Auto-Implementing Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "common-derive-macros",
+      "text": "Common Derive Macros"
+    },
+    {
+      "depth": 3,
+      "slug": "procedural--attribute-macros-awareness-level",
+      "text": "Procedural & Attribute Macros (Awareness Level)"
+    },
+    {
+      "depth": 3,
+      "slug": "conditional-compilation-with-cfg",
+      "text": "Conditional Compilation with #[cfg]"
+    },
+    {
+      "depth": 3,
+      "slug": "dbg--your-best-friend-for-debugging",
+      "text": "dbg!() — Your Best Friend for Debugging"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch12-1-macros-primer.md",
+  "summaryLabel": "Macros Primer",
+  "title": "Macros: Code That Writes Code",
+  "titleRaw": "Macros: Code That Writes Code",
+  "totalCodeBlockCount": 28,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 371
+}

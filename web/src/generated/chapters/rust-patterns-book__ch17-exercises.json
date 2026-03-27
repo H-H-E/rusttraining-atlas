@@ -1,0 +1,161 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch17-exercises",
+  "chapterSlug": "ch17-exercises",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "## Exercises\n\n### Exercise 1: Type-Safe State Machine ★★ (~30 min)\n\nBuild a traffic light state machine using the type-state pattern. The light must transition `Red → Green → Yellow → Red` and no other order should be possible.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::marker::PhantomData;\n\nstruct Red;\nstruct Green;\nstruct Yellow;\n\nstruct TrafficLight<State> {\n    _state: PhantomData<State>,\n}\n\nimpl TrafficLight<Red> {\n    fn new() -> Self {\n        println!(\"🔴 Red — STOP\");\n        TrafficLight { _state: PhantomData }\n    }\n\n    fn go(self) -> TrafficLight<Green> {\n        println!(\"🟢 Green — GO\");\n        TrafficLight { _state: PhantomData }\n    }\n}\n\nimpl TrafficLight<Green> {\n    fn caution(self) -> TrafficLight<Yellow> {\n        println!(\"🟡 Yellow — CAUTION\");\n        TrafficLight { _state: PhantomData }\n    }\n}\n\nimpl TrafficLight<Yellow> {\n    fn stop(self) -> TrafficLight<Red> {\n        println!(\"🔴 Red — STOP\");\n        TrafficLight { _state: PhantomData }\n    }\n}\n\nfn main() {\n    let light = TrafficLight::new(); // Red\n    let light = light.go();          // Green\n    let light = light.caution();     // Yellow\n    let light = light.stop();        // Red\n\n    // light.caution(); // ❌ Compile error: no method `caution` on Red\n    // TrafficLight::new().stop(); // ❌ Compile error: no method `stop` on Red\n}\n```\n\n**Key takeaway**: Invalid transitions are compile errors, not runtime panics.\n\n</details>\n\n---\n\n### Exercise 2: Unit-of-Measure with PhantomData ★★ (~30 min)\n\nExtend the unit-of-measure pattern from Ch4 to support:\n- `Meters`, `Seconds`, `Kilograms`\n- Addition of same units\n- Multiplication: `Meters * Meters = SquareMeters`\n- Division: `Meters / Seconds = MetersPerSecond`\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::marker::PhantomData;\nuse std::ops::{Add, Mul, Div};\n\n#[derive(Clone, Copy)]\nstruct Meters;\n#[derive(Clone, Copy)]\nstruct Seconds;\n#[derive(Clone, Copy)]\nstruct Kilograms;\n#[derive(Clone, Copy)]\nstruct SquareMeters;\n#[derive(Clone, Copy)]\nstruct MetersPerSecond;\n\n#[derive(Debug, Clone, Copy)]\nstruct Qty<U> {\n    value: f64,\n    _unit: PhantomData<U>,\n}\n\nimpl<U> Qty<U> {\n    fn new(v: f64) -> Self { Qty { value: v, _unit: PhantomData } }\n}\n\nimpl<U> Add for Qty<U> {\n    type Output = Qty<U>;\n    fn add(self, rhs: Self) -> Self::Output { Qty::new(self.value + rhs.value) }\n}\n\nimpl Mul<Qty<Meters>> for Qty<Meters> {\n    type Output = Qty<SquareMeters>;\n    fn mul(self, rhs: Qty<Meters>) -> Qty<SquareMeters> {\n        Qty::new(self.value * rhs.value)\n    }\n}\n\nimpl Div<Qty<Seconds>> for Qty<Meters> {\n    type Output = Qty<MetersPerSecond>;\n    fn div(self, rhs: Qty<Seconds>) -> Qty<MetersPerSecond> {\n        Qty::new(self.value / rhs.value)\n    }\n}\n\nfn main() {\n    let width = Qty::<Meters>::new(5.0);\n    let height = Qty::<Meters>::new(3.0);\n    let area = width * height; // Qty<SquareMeters>\n    println!(\"Area: {:.1} m²\", area.value);\n\n    let dist = Qty::<Meters>::new(100.0);\n    let time = Qty::<Seconds>::new(9.58);\n    let speed = dist / time;\n    println!(\"Speed: {:.2} m/s\", speed.value);\n\n    let sum = width + height; // Same unit ✅\n    println!(\"Sum: {:.1} m\", sum.value);\n\n    // let bad = width + time; // ❌ Compile error: can't add Meters + Seconds\n}\n```\n\n</details>\n\n---\n\n### Exercise 3: Channel-Based Worker Pool ★★★ (~45 min)\n\nBuild a worker pool using channels where:\n- A dispatcher sends `Job` structs through a channel\n- N workers consume jobs and send results back\n- Use `crossbeam-channel` (or `std::sync::mpsc` if crossbeam is unavailable)\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::sync::mpsc;\nuse std::thread;\n\nstruct Job {\n    id: u64,\n    data: String,\n}\n\nstruct JobResult {\n    job_id: u64,\n    output: String,\n    worker_id: usize,\n}\n\nfn worker_pool(jobs: Vec<Job>, num_workers: usize) -> Vec<JobResult> {\n    let (job_tx, job_rx) = mpsc::channel::<Job>();\n    let (result_tx, result_rx) = mpsc::channel::<JobResult>();\n\n    // Wrap receiver in Arc<Mutex> for sharing among workers\n    let job_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));\n\n    // Spawn workers\n    let mut handles = Vec::new();\n    for worker_id in 0..num_workers {\n        let job_rx = job_rx.clone();\n        let result_tx = result_tx.clone();\n        handles.push(thread::spawn(move || {\n            loop {\n                // Lock, receive, unlock — short critical section\n                let job = {\n                    let rx = job_rx.lock().unwrap();\n                    rx.recv() // Blocks until a job or channel closes\n                };\n                match job {\n                    Ok(job) => {\n                        let output = format!(\"processed '{}' by worker {worker_id}\", job.data);\n                        result_tx.send(JobResult {\n                            job_id: job.id,\n                            output,\n                            worker_id,\n                        }).unwrap();\n                    }\n                    Err(_) => break, // Channel closed — exit\n                }\n            }\n        }));\n    }\n    drop(result_tx); // Drop our copy so result channel closes when workers finish\n\n    // Dispatch jobs\n    let num_jobs = jobs.len();\n    for job in jobs {\n        job_tx.send(job).unwrap();\n    }\n    drop(job_tx); // Close the job channel — workers will exit after draining\n\n    // Collect results\n    let mut results = Vec::new();\n    for result in result_rx {\n        results.push(result);\n    }\n    assert_eq!(results.len(), num_jobs);\n\n    for h in handles { h.join().unwrap(); }\n    results\n}\n\nfn main() {\n    let jobs: Vec<Job> = (0..20).map(|i| Job {\n        id: i,\n        data: format!(\"task-{i}\"),\n    }).collect();\n\n    let results = worker_pool(jobs, 4);\n    for r in &results {\n        println!(\"[worker {}] job {}: {}\", r.worker_id, r.job_id, r.output);\n    }\n}\n```\n\n</details>\n\n---\n\n### Exercise 4: Higher-Order Combinator Pipeline ★★ (~25 min)\n\nCreate a `Pipeline` struct that chains transformations. It should support `.pipe(f)` to add a transformation and `.execute(input)` to run the full chain.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nstruct Pipeline<T> {\n    transforms: Vec<Box<dyn Fn(T) -> T>>,\n}\n\nimpl<T: 'static> Pipeline<T> {\n    fn new() -> Self {\n        Pipeline { transforms: Vec::new() }\n    }\n\n    fn pipe(mut self, f: impl Fn(T) -> T + 'static) -> Self {\n        self.transforms.push(Box::new(f));\n        self\n    }\n\n    fn execute(self, input: T) -> T {\n        self.transforms.into_iter().fold(input, |val, f| f(val))\n    }\n}\n\nfn main() {\n    let result = Pipeline::new()\n        .pipe(|s: String| s.trim().to_string())\n        .pipe(|s| s.to_uppercase())\n        .pipe(|s| format!(\">>> {s} <<<\"))\n        .execute(\"  hello world  \".to_string());\n\n    println!(\"{result}\"); // >>> HELLO WORLD <<<\n\n    // Numeric pipeline:\n    let result = Pipeline::new()\n        .pipe(|x: i32| x * 2)\n        .pipe(|x| x + 10)\n        .pipe(|x| x * x)\n        .execute(5);\n\n    println!(\"{result}\"); // (5*2 + 10)^2 = 400\n}\n```\n\n**Bonus**: Generic pipeline that changes type between stages would use a different design — each `.pipe()` returns a `Pipeline` with a different output type (this requires more advanced generic plumbing).\n\n</details>\n\n---\n\n### Exercise 5: Error Hierarchy with thiserror ★★ (~30 min)\n\nDesign an error type hierarchy for a file-processing application that can fail during I/O, parsing (JSON and CSV), and validation. Use `thiserror` and demonstrate `?` propagation.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust,ignore\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\npub enum AppError {\n    #[error(\"I/O error: {0}\")]\n    Io(#[from] std::io::Error),\n\n    #[error(\"JSON parse error: {0}\")]\n    Json(#[from] serde_json::Error),\n\n    #[error(\"CSV error at line {line}: {message}\")]\n    Csv { line: usize, message: String },\n\n    #[error(\"validation error: {field} — {reason}\")]\n    Validation { field: String, reason: String },\n}\n\nfn read_file(path: &str) -> Result<String, AppError> {\n    Ok(std::fs::read_to_string(path)?) // io::Error → AppError::Io via #[from]\n}\n\nfn parse_json(content: &str) -> Result<serde_json::Value, AppError> {\n    Ok(serde_json::from_str(content)?) // serde_json::Error → AppError::Json\n}\n\nfn validate_name(value: &serde_json::Value) -> Result<String, AppError> {\n    let name = value.get(\"name\")\n        .and_then(|v| v.as_str())\n        .ok_or_else(|| AppError::Validation {\n            field: \"name\".into(),\n            reason: \"must be a non-null string\".into(),\n        })?;\n\n    if name.is_empty() {\n        return Err(AppError::Validation {\n            field: \"name\".into(),\n            reason: \"must not be empty\".into(),\n        });\n    }\n\n    Ok(name.to_string())\n}\n\nfn process_file(path: &str) -> Result<String, AppError> {\n    let content = read_file(path)?;\n    let json = parse_json(&content)?;\n    let name = validate_name(&json)?;\n    Ok(name)\n}\n\nfn main() {\n    match process_file(\"config.json\") {\n        Ok(name) => println!(\"Name: {name}\"),\n        Err(e) => eprintln!(\"Error: {e}\"),\n    }\n}\n```\n\n</details>\n\n---\n\n### Exercise 6: Generic Trait with Associated Types ★★★ (~40 min)\n\nDesign a `Repository<T>` trait with associated `Error` and `Id` types. Implement it for an in-memory store and demonstrate compile-time type safety.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::collections::HashMap;\n\ntrait Repository {\n    type Item;\n    type Id;\n    type Error;\n\n    fn get(&self, id: &Self::Id) -> Result<Option<&Self::Item>, Self::Error>;\n    fn insert(&mut self, item: Self::Item) -> Result<Self::Id, Self::Error>;\n    fn delete(&mut self, id: &Self::Id) -> Result<bool, Self::Error>;\n}\n\n#[derive(Debug, Clone)]\nstruct User {\n    name: String,\n    email: String,\n}\n\nstruct InMemoryUserRepo {\n    data: HashMap<u64, User>,\n    next_id: u64,\n}\n\nimpl InMemoryUserRepo {\n    fn new() -> Self {\n        InMemoryUserRepo { data: HashMap::new(), next_id: 1 }\n    }\n}\n\n// Error type is Infallible — in-memory ops never fail\nimpl Repository for InMemoryUserRepo {\n    type Item = User;\n    type Id = u64;\n    type Error = std::convert::Infallible;\n\n    fn get(&self, id: &u64) -> Result<Option<&User>, Self::Error> {\n        Ok(self.data.get(id))\n    }\n\n    fn insert(&mut self, item: User) -> Result<u64, Self::Error> {\n        let id = self.next_id;\n        self.next_id += 1;\n        self.data.insert(id, item);\n        Ok(id)\n    }\n\n    fn delete(&mut self, id: &u64) -> Result<bool, Self::Error> {\n        Ok(self.data.remove(id).is_some())\n    }\n}\n\n// Generic function works with ANY repository:\nfn create_and_fetch<R: Repository>(repo: &mut R, item: R::Item) -> Result<(), R::Error>\nwhere\n    R::Item: std::fmt::Debug,\n    R::Id: std::fmt::Debug,\n{\n    let id = repo.insert(item)?;\n    println!(\"Inserted with id: {id:?}\");\n    let retrieved = repo.get(&id)?;\n    println!(\"Retrieved: {retrieved:?}\");\n    Ok(())\n}\n\nfn main() {\n    let mut repo = InMemoryUserRepo::new();\n    create_and_fetch(&mut repo, User {\n        name: \"Alice\".into(),\n        email: \"alice@example.com\".into(),\n    }).unwrap();\n}\n```\n\n</details>\n\n---\n\n### Exercise 7: Safe Wrapper around Unsafe (Ch11) ★★★ (~45 min)\n\nWrite a `FixedVec<T, const N: usize>` — a fixed-capacity, stack-allocated vector.\nRequirements:\n- `push(&mut self, value: T) -> Result<(), T>` returns `Err(value)` when full\n- `pop(&mut self) -> Option<T>` returns and removes the last element\n- `as_slice(&self) -> &[T]` borrows initialized elements\n- All public methods must be safe; all unsafe must be encapsulated with `SAFETY:` comments\n- `Drop` must clean up initialized elements\n\n**Hint**: Use `MaybeUninit<T>` and `[const { MaybeUninit::uninit() }; N]`.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::mem::MaybeUninit;\n\npub struct FixedVec<T, const N: usize> {\n    data: [MaybeUninit<T>; N],\n    len: usize,\n}\n\nimpl<T, const N: usize> FixedVec<T, N> {\n    pub fn new() -> Self {\n        FixedVec {\n            data: [const { MaybeUninit::uninit() }; N],\n            len: 0,\n        }\n    }\n\n    pub fn push(&mut self, value: T) -> Result<(), T> {\n        if self.len >= N { return Err(value); }\n        // SAFETY: len < N, so data[len] is within bounds.\n        self.data[self.len] = MaybeUninit::new(value);\n        self.len += 1;\n        Ok(())\n    }\n\n    pub fn pop(&mut self) -> Option<T> {\n        if self.len == 0 { return None; }\n        self.len -= 1;\n        // SAFETY: data[len] was initialized (len was > 0 before decrement).\n        Some(unsafe { self.data[self.len].assume_init_read() })\n    }\n\n    pub fn as_slice(&self) -> &[T] {\n        // SAFETY: data[0..len] are all initialized, and MaybeUninit<T>\n        // has the same layout as T.\n        unsafe { std::slice::from_raw_parts(self.data.as_ptr() as *const T, self.len) }\n    }\n\n    pub fn len(&self) -> usize { self.len }\n    pub fn is_empty(&self) -> bool { self.len == 0 }\n}\n\nimpl<T, const N: usize> Drop for FixedVec<T, N> {\n    fn drop(&mut self) {\n        // SAFETY: data[0..len] are initialized — drop each one.\n        for i in 0..self.len {\n            unsafe { self.data[i].assume_init_drop(); }\n        }\n    }\n}\n\nfn main() {\n    let mut v = FixedVec::<String, 4>::new();\n    v.push(\"hello\".into()).unwrap();\n    v.push(\"world\".into()).unwrap();\n    assert_eq!(v.as_slice(), &[\"hello\", \"world\"]);\n    assert_eq!(v.pop(), Some(\"world\".into()));\n    assert_eq!(v.len(), 1);\n    // Drop cleans up remaining \"hello\"\n}\n```\n\n</details>\n\n---\n\n### Exercise 8: Declarative Macro — `map!` (Ch12) ★ (~15 min)\n\nWrite a `map!` macro that creates a `HashMap` from key-value pairs, similar to `vec![]`:\n\n```rust\nlet m = map! {\n    \"host\" => \"localhost\",\n    \"port\" => \"8080\",\n};\nassert_eq!(m.get(\"host\"), Some(&\"localhost\"));\nassert_eq!(m.len(), 2);\n```\n\nRequirements:\n- Support trailing comma\n- Support empty invocation `map!{}`\n- Work with any types that implement `Into<K>` and `Into<V>` for maximum flexibility\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nmacro_rules! map {\n    // Empty case\n    () => {\n        std::collections::HashMap::new()\n    };\n    // One or more key => value pairs (trailing comma optional)\n    ( $( $key:expr => $val:expr ),+ $(,)? ) => {{\n        let mut m = std::collections::HashMap::new();\n        $( m.insert($key, $val); )+\n        m\n    }};\n}\n\nfn main() {\n    // Basic usage:\n    let config = map! {\n        \"host\" => \"localhost\",\n        \"port\" => \"8080\",\n        \"timeout\" => \"30\",\n    };\n    assert_eq!(config.len(), 3);\n    assert_eq!(config[\"host\"], \"localhost\");\n\n    // Empty map:\n    let empty: std::collections::HashMap<String, String> = map!();\n    assert!(empty.is_empty());\n\n    // Different types:\n    let scores = map! {\n        1 => 100,\n        2 => 200,\n    };\n    assert_eq!(scores[&1], 100);\n}\n```\n\n</details>\n\n---\n\n### Exercise 9: Custom serde Deserialization (Ch10) ★★★ (~45 min)\n\nDesign a `Duration` wrapper that deserializes from human-readable strings like `\"30s\"`, `\"5m\"`, `\"2h\"` using a custom serde deserializer. The struct should also serialize back to the same format.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust,ignore\nuse serde::{Deserialize, Deserializer, Serialize, Serializer};\nuse std::fmt;\n\n#[derive(Debug, Clone, PartialEq)]\nstruct HumanDuration(std::time::Duration);\n\nimpl HumanDuration {\n    fn from_str(s: &str) -> Result<Self, String> {\n        let s = s.trim();\n        if s.is_empty() { return Err(\"empty duration string\".into()); }\n\n        let (num_str, suffix) = s.split_at(\n            s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())\n        );\n        let value: u64 = num_str.parse()\n            .map_err(|_| format!(\"invalid number: {num_str}\"))?;\n\n        let duration = match suffix {\n            \"s\" | \"sec\"  => std::time::Duration::from_secs(value),\n            \"m\" | \"min\"  => std::time::Duration::from_secs(value * 60),\n            \"h\" | \"hr\"   => std::time::Duration::from_secs(value * 3600),\n            \"ms\"         => std::time::Duration::from_millis(value),\n            other        => return Err(format!(\"unknown suffix: {other}\")),\n        };\n        Ok(HumanDuration(duration))\n    }\n}\n\nimpl fmt::Display for HumanDuration {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        let secs = self.0.as_secs();\n        if secs == 0 {\n            write!(f, \"{}ms\", self.0.as_millis())\n        } else if secs % 3600 == 0 {\n            write!(f, \"{}h\", secs / 3600)\n        } else if secs % 60 == 0 {\n            write!(f, \"{}m\", secs / 60)\n        } else {\n            write!(f, \"{}s\", secs)\n        }\n    }\n}\n\nimpl Serialize for HumanDuration {\n    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {\n        serializer.serialize_str(&self.to_string())\n    }\n}\n\nimpl<'de> Deserialize<'de> for HumanDuration {\n    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {\n        let s = String::deserialize(deserializer)?;\n        HumanDuration::from_str(&s).map_err(serde::de::Error::custom)\n    }\n}\n\n#[derive(Debug, Deserialize, Serialize)]\nstruct Config {\n    timeout: HumanDuration,\n    retry_interval: HumanDuration,\n}\n\nfn main() {\n    let json = r#\"{ \"timeout\": \"30s\", \"retry_interval\": \"5m\" }\"#;\n    let config: Config = serde_json::from_str(json).unwrap();\n\n    assert_eq!(config.timeout.0, std::time::Duration::from_secs(30));\n    assert_eq!(config.retry_interval.0, std::time::Duration::from_secs(300));\n\n    // Round-trips correctly:\n    let serialized = serde_json::to_string(&config).unwrap();\n    assert!(serialized.contains(\"30s\"));\n    assert!(serialized.contains(\"5m\"));\n    println!(\"Config: {serialized}\");\n}\n```\n\n</details>\n\n### Exercise 10 — Concurrent Fetcher with Timeout ★★ (~25 min)\n\nWrite an async function `fetch_all` that spawns three `tokio::spawn` tasks, each\nsimulating a network call with `tokio::time::sleep`. Join all three with\n`tokio::try_join!` wrapped in `tokio::time::timeout(Duration::from_secs(5), ...)`.\nReturn `Result<Vec<String>, ...>` or an error if any task fails or the deadline\nexpires.\n\n**Learning goals**: `tokio::spawn`, `try_join!`, `timeout`, error propagation\nacross task boundaries.\n\n<details>\n<summary>Hint</summary>\n\nEach spawned task returns `Result<String, _>`. `try_join!` unwraps all three.\nWrap the whole `try_join!` in `timeout()` — the `Elapsed` error means you hit the\ndeadline.\n\n</details>\n\n<details>\n<summary>Solution</summary>\n\n```rust,ignore\nuse tokio::time::{sleep, timeout, Duration};\n\nasync fn fake_fetch(name: &'static str, delay_ms: u64) -> Result<String, String> {\n    sleep(Duration::from_millis(delay_ms)).await;\n    Ok(format!(\"{name}: OK\"))\n}\n\nasync fn fetch_all() -> Result<Vec<String>, Box<dyn std::error::Error>> {\n    let deadline = Duration::from_secs(5);\n\n    let (a, b, c) = timeout(deadline, async {\n        let h1 = tokio::spawn(fake_fetch(\"svc-a\", 100));\n        let h2 = tokio::spawn(fake_fetch(\"svc-b\", 200));\n        let h3 = tokio::spawn(fake_fetch(\"svc-c\", 150));\n        tokio::try_join!(h1, h2, h3)\n    })\n    .await??; // first ? = timeout, second ? = join\n\n    Ok(vec![a?, b?, c?]) // unwrap inner Results\n}\n\n#[tokio::main]\nasync fn main() {\n    let results = fetch_all().await.unwrap();\n    for r in &results {\n        println!(\"{r}\");\n    }\n}\n```\n\n</details>\n\n### Exercise 11 — Async Channel Pipeline ★★★ (~40 min)\n\nBuild a producer → transformer → consumer pipeline using `tokio::sync::mpsc`:\n\n1. **Producer**: sends integers 1..=20 into channel A (capacity 4).\n2. **Transformer**: reads from channel A, squares each value, sends into channel B.\n3. **Consumer**: reads from channel B, collects into a `Vec<u64>`, returns it.\n\nAll three stages run as concurrent `tokio::spawn` tasks. Use bounded channels to\ndemonstrate back-pressure. Assert the final vec equals `[1, 4, 9, ..., 400]`.\n\n**Learning goals**: `mpsc::channel`, bounded back-pressure, `tokio::spawn` with\nmove closures, graceful shutdown via channel close.\n\n<details>\n<summary>Solution</summary>\n\n```rust,ignore\nuse tokio::sync::mpsc;\n\n#[tokio::main]\nasync fn main() {\n    let (tx_a, mut rx_a) = mpsc::channel::<u64>(4); // bounded — back-pressure\n    let (tx_b, mut rx_b) = mpsc::channel::<u64>(4);\n\n    // Producer\n    let producer = tokio::spawn(async move {\n        for i in 1..=20u64 {\n            tx_a.send(i).await.unwrap();\n        }\n        // tx_a dropped here → channel A closes\n    });\n\n    // Transformer\n    let transformer = tokio::spawn(async move {\n        while let Some(val) = rx_a.recv().await {\n            tx_b.send(val * val).await.unwrap();\n        }\n        // tx_b dropped here → channel B closes\n    });\n\n    // Consumer\n    let consumer = tokio::spawn(async move {\n        let mut results = Vec::new();\n        while let Some(val) = rx_b.recv().await {\n            results.push(val);\n        }\n        results\n    });\n\n    producer.await.unwrap();\n    transformer.await.unwrap();\n    let results = consumer.await.unwrap();\n\n    let expected: Vec<u64> = (1..=20).map(|x: u64| x * x).collect();\n    assert_eq!(results, expected);\n    println!(\"Pipeline complete: {results:?}\");\n}\n```\n\n</details>\n\n***\n\n",
+  "contentPlain": "Exercises Exercise 1: Type-Safe State Machine ★★ (30 min) Build a traffic light state machine using the type-state pattern. The light must transition Red → Green → Yellow → Red and no other order should be possible. 🔑 Solution Key takeaway: Invalid transitions are compile errors, not runtime panics. --- Exercise 2: Unit-of-Measure with PhantomData ★★ (30 min) Extend the unit-of-measure pattern from Ch4 to support: - Meters, Seconds, Kilograms - Addition of same units - Multiplication: Meters Meters = SquareMeters - Division: Meters / Seconds = MetersPerSecond 🔑 Solution --- Exercise 3: Channel-Based Worker Pool ★★★ (45 min) Build a worker pool using channels where: - A dispatcher sends Job structs through a channel - N workers consume jobs and send results back - Use crossbeam-channel (or std::sync::mpsc if crossbeam is unavailable) 🔑 Solution --- Exercise 4: Higher-Order Combinator Pipeline ★★ (25 min) Create a Pipeline struct that chains transformations. It should support .pipe(f) to add a transformation and .execute(input) to run the full chain. 🔑 Solution Bonus: Generic pipeline that changes type between stages would use a different design — each .pipe() returns a Pipeline with a different output type (this requires more advanced generic plumbing). --- Exercise 5: Error Hierarchy with thiserror ★★ (30 min) Design an error type hierarchy for a file-processing application that can fail during I/O, parsing (JSON and CSV), and validation. Use thiserror and demonstrate ? propagation. 🔑 Solution --- Exercise 6: Generic Trait with Associated Types ★★★ (40 min) Design a Repository trait with associated Error and Id types. Implement it for an in-memory store and demonstrate compile-time type safety. 🔑 Solution --- Exercise 7: Safe Wrapper around Unsafe (Ch11) ★★★ (45 min) Write a FixedVec — a fixed-capacity, stack-allocated vector. Requirements: - push(&mut self, value: T) -> Result returns Err(value) when full - pop(&mut self) -> Option returns and removes the last element - asslice(&self) -> &[T] borrows initialized elements - All public methods must be safe; all unsafe must be encapsulated with SAFETY: comments - Drop must clean up initialized elements Hint: Use MaybeUninit and [const { MaybeUninit::uninit() }; N]. 🔑 Solution --- Exercise 8: Declarative Macro — map! (Ch12) ★ (15 min) Write a map! macro that creates a HashMap from key-value pairs, similar to vec![]: Requirements: - Support trailing comma - Support empty invocation map!{} - Work with any types that implement Into and Into for maximum flexibility 🔑 Solution --- Exercise 9: Custom serde Deserialization (Ch10) ★★★ (45 min) Design a Duration wrapper that deserializes from human-readable strings like \"30s\", \"5m\", \"2h\" using a custom serde deserializer. The struct should also serialize back to the same format. 🔑 Solution Exercise 10 — Concurrent Fetcher with Timeout ★★ (25 min) Write an async function fetchall that spawns three tokio::spawn tasks, each simulating a network call with tokio::time::sleep. Join all three with tokio::tryjoin! wrapped in tokio::time::timeout(Duration::fromsecs(5), ...). Return Result , ...> or an error if any task fails or the deadline expires. Learning goals: tokio::spawn, tryjoin!, timeout, error propagation across task boundaries. Hint Each spawned task returns Result . tryjoin! unwraps all three. Wrap the whole tryjoin! in timeout() — the Elapsed error means you hit the deadline. Solution Exercise 11 — Async Channel Pipeline ★★★ (40 min) Build a producer → transformer → consumer pipeline using tokio::sync::mpsc: 1. Producer: sends integers 1..=20 into channel A (capacity 4). 2. Transformer: reads from channel A, squares each value, sends into channel B. 3. Consumer: reads from channel B, collects into a Vec , returns it. All three stages run as concurrent tokio::spawn tasks. Use bounded channels to demonstrate back-pressure. Assert the final vec equals [1, 4, 9, ..., 400]. Learning goals: mpsc::channel, bounded back-pressure, tokio::spawn with move closures, graceful shutdown via channel close. Solution",
+  "contentType": "exercise",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "Build a traffic light state machine using the type-state pattern. The light must transition Red → Green → Yellow → Red and no other order should be possible.",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-1-type-safe-state-machine--30-min",
+      "text": "Exercise 1: Type-Safe State Machine ★★ (~30 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-2-unit-of-measure-with-phantomdata--30-min",
+      "text": "Exercise 2: Unit-of-Measure with PhantomData ★★ (~30 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-3-channel-based-worker-pool--45-min",
+      "text": "Exercise 3: Channel-Based Worker Pool ★★★ (~45 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-4-higher-order-combinator-pipeline--25-min",
+      "text": "Exercise 4: Higher-Order Combinator Pipeline ★★ (~25 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-5-error-hierarchy-with-thiserror--30-min",
+      "text": "Exercise 5: Error Hierarchy with thiserror ★★ (~30 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-6-generic-trait-with-associated-types--40-min",
+      "text": "Exercise 6: Generic Trait with Associated Types ★★★ (~40 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-7-safe-wrapper-around-unsafe-ch11--45-min",
+      "text": "Exercise 7: Safe Wrapper around Unsafe (Ch11) ★★★ (~45 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-8-declarative-macro--map-ch12--15-min",
+      "text": "Exercise 8: Declarative Macro — map! (Ch12) ★ (~15 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-9-custom-serde-deserialization-ch10--45-min",
+      "text": "Exercise 9: Custom serde Deserialization (Ch10) ★★★ (~45 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-10--concurrent-fetcher-with-timeout--25-min",
+      "text": "Exercise 10 — Concurrent Fetcher with Timeout ★★ (~25 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-11--async-channel-pipeline--40-min",
+      "text": "Exercise 11 — Async Channel Pipeline ★★★ (~40 min)"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 18,
+  "partTitle": "Part III: Systems & Production",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 8,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-1-type-safe-state-machine--30-min",
+      "text": "Exercise 1: Type-Safe State Machine ★★ (~30 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-2-unit-of-measure-with-phantomdata--30-min",
+      "text": "Exercise 2: Unit-of-Measure with PhantomData ★★ (~30 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-3-channel-based-worker-pool--45-min",
+      "text": "Exercise 3: Channel-Based Worker Pool ★★★ (~45 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-4-higher-order-combinator-pipeline--25-min",
+      "text": "Exercise 4: Higher-Order Combinator Pipeline ★★ (~25 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-5-error-hierarchy-with-thiserror--30-min",
+      "text": "Exercise 5: Error Hierarchy with thiserror ★★ (~30 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-6-generic-trait-with-associated-types--40-min",
+      "text": "Exercise 6: Generic Trait with Associated Types ★★★ (~40 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-7-safe-wrapper-around-unsafe-ch11--45-min",
+      "text": "Exercise 7: Safe Wrapper around Unsafe (Ch11) ★★★ (~45 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-8-declarative-macro--map-ch12--15-min",
+      "text": "Exercise 8: Declarative Macro — map! (Ch12) ★ (~15 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-9-custom-serde-deserialization-ch10--45-min",
+      "text": "Exercise 9: Custom serde Deserialization (Ch10) ★★★ (~45 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-10--concurrent-fetcher-with-timeout--25-min",
+      "text": "Exercise 10 — Concurrent Fetcher with Timeout ★★ (~25 min)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-11--async-channel-pipeline--40-min",
+      "text": "Exercise 11 — Async Channel Pipeline ★★★ (~40 min)"
+    }
+  ],
+  "solutionCount": 11,
+  "sourcePath": "rust-patterns-book/src/ch17-exercises.md",
+  "summaryLabel": "17. Exercises",
+  "title": "Exercises",
+  "titleRaw": "Exercises",
+  "totalCodeBlockCount": 20,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 624
+}

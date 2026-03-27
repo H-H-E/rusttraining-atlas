@@ -1,0 +1,256 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch07-ownership-and-borrowing",
+  "chapterSlug": "ch07-ownership-and-borrowing",
+  "codeLanguages": [
+    "python",
+    "rust",
+    "text",
+    "mermaid"
+  ],
+  "content": "## Understanding Ownership\n\n> **What you'll learn:** Why Rust has ownership (no GC!), move semantics vs Python's reference counting,\n> borrowing (`&` and `&mut`), lifetime basics, and smart pointers (`Box`, `Rc`, `Arc`).\n>\n> **Difficulty:** 🟡 Intermediate\n\nThis is the hardest concept for Python developers. In Python, you never think about\nwho \"owns\" data — the garbage collector handles it. In Rust, every value has exactly\none owner, and the compiler tracks this at compile time.\n\n### Python: Shared References Everywhere\n```python\n# Python — everything is a reference, gc cleans up\na = [1, 2, 3]\nb = a              # b and a point to the SAME list\nb.append(4)\nprint(a)            # [1, 2, 3, 4] — surprise! a changed too\n\n# Who owns the list? Both a and b reference it.\n# The garbage collector frees it when no references remain.\n# You never think about this.\n```\n\n### Rust: Single Ownership\n```rust\n// Rust — every value has exactly ONE owner\nlet a = vec![1, 2, 3];\nlet b = a;           // Ownership MOVES from a to b\n// println!(\"{:?}\", a); // ❌ Compile error: value used after move\n\n// a no longer exists. b is the sole owner.\nprintln!(\"{:?}\", b); // ✅ [1, 2, 3]\n\n// When b goes out of scope, the Vec is freed. Deterministic. No GC.\n```\n\n### The Three Ownership Rules\n```rust\n1. Each value has exactly ONE owner variable.\n2. When the owner goes out of scope, the value is dropped (freed).\n3. Ownership can be transferred (moved) but not duplicated (unless Clone).\n```\n\n### Move Semantics — The Biggest Python Shock\n```python\n# Python — assignment copies the reference, not the data\ndef process(data):\n    data.append(42)\n    # Original list is modified!\n\nmy_list = [1, 2, 3]\nprocess(my_list)\nprint(my_list)       # [1, 2, 3, 42] — modified by process!\n```\n\n```rust\n// Rust — passing to a function MOVES ownership (for non-Copy types)\nfn process(mut data: Vec<i32>) -> Vec<i32> {\n    data.push(42);\n    data  // Must return it to give ownership back!\n}\n\nlet my_vec = vec![1, 2, 3];\nlet my_vec = process(my_vec);  // Ownership moves in and back out\nprintln!(\"{:?}\", my_vec);      // [1, 2, 3, 42]\n\n// Or better — borrow instead of moving:\nfn process_borrowed(data: &mut Vec<i32>) {\n    data.push(42);\n}\n\nlet mut my_vec = vec![1, 2, 3];\nprocess_borrowed(&mut my_vec);  // Lend it temporarily\nprintln!(\"{:?}\", my_vec);       // [1, 2, 3, 42] — still ours\n```\n\n### Ownership Visualized\n\n```text\nPython:                              Rust:\n\n  a ──────┐                           a ──→ [1, 2, 3]\n           ├──→ [1, 2, 3]\n  b ──────┘                           After: let b = a;\n\n  (a and b share one object)          a  (invalid, moved)\n  (refcount = 2)                      b ──→ [1, 2, 3]\n                                      (only b owns the data)\n\n  del a → refcount = 1                drop(b) → data freed\n  del b → refcount = 0 → freed        (deterministic, no GC)\n```\n\n```mermaid\nstateDiagram-v2\n    state \"Python (Reference Counting)\" as PY {\n        [*] --> a_owns: a = [1,2,3]\n        a_owns --> shared: b = a\n        shared --> b_only: del a (refcount 2→1)\n        b_only --> freed: del b (refcount 1→0)\n        note right of shared: Both a and b point\\nto the SAME object\n    }\n    state \"Rust (Ownership Move)\" as RS {\n        [*] --> a_owns2: let a = vec![1,2,3]\n        a_owns2 --> b_owns: let b = a (MOVE)\n        b_owns --> freed2: b goes out of scope\n        note right of b_owns: a is INVALID after move\\nCompile error if used\n    }\n```\n\n***\n\n## Move Semantics vs Reference Counting\n\n### Copy vs Move\n```rust\n// Simple types (integers, floats, bools, chars) are COPIED, not moved\nlet x = 42;\nlet y = x;    // x is COPIED to y (both valid)\nprintln!(\"{x} {y}\");  // ✅ 42 42\n\n// Heap-allocated types (String, Vec, HashMap) are MOVED\nlet s1 = String::from(\"hello\");\nlet s2 = s1;  // s1 is MOVED to s2\n// println!(\"{s1}\");  // ❌ Error: value used after move\n\n// To explicitly copy heap data, use .clone()\nlet s1 = String::from(\"hello\");\nlet s2 = s1.clone();  // Deep copy\nprintln!(\"{s1} {s2}\");  // ✅ hello hello (both valid)\n```\n\n### Python Developer's Mental Model\n```text\nPython:                    Rust:\n─────────                  ─────\nint, float, bool           Copy types (i32, f64, bool, char)\n→ copied on assignment     → copied on assignment (similar behavior)\n                           (Note: Python caches small ints; Rust copies are always predictable)\n\nlist, dict, str            Move types (Vec, HashMap, String)\n→ shared reference         → ownership transfer (different behavior!)\n→ gc cleans up             → owner drops data\n→ clone with list(x)       → clone with x.clone()\n   or copy.deepcopy(x)\n```\n\n### When Python's Sharing Model Causes Bugs\n\n```python\n# Python — accidental aliasing\ndef remove_duplicates(items):\n    seen = set()\n    result = []\n    for item in items:\n        if item not in seen:\n            seen.add(item)\n            result.append(item)\n    return result\n\noriginal = [1, 2, 2, 3, 3, 3]\nalias = original          # Alias, NOT a copy\nunique = remove_duplicates(alias)\n# original is still [1, 2, 2, 3, 3, 3] — but only because we didn't mutate\n# If remove_duplicates modified the input, original would be affected too\n```\n\n```rust\nuse std::collections::HashSet;\n\n// Rust — ownership prevents accidental aliasing\nfn remove_duplicates(items: &[i32]) -> Vec<i32> {\n    let mut seen = HashSet::new();\n    items.iter()\n        .filter(|&&item| seen.insert(item))\n        .copied()\n        .collect()\n}\n\nlet original = vec![1, 2, 2, 3, 3, 3];\nlet unique = remove_duplicates(&original); // Borrows — can't modify\n// original is guaranteed unchanged — compiler prevented mutation via &\n```\n\n***\n\n## Borrowing and Lifetimes\n\n### Borrowing = Lending a Book\n```rust\nThink of ownership like a physical book:\n\nPython:  Everyone has a photocopy (shared references + GC)\nRust:    One person owns the book. Others can:\n         - &book     = look at it (immutable borrow, many allowed)\n         - &mut book = write in it (mutable borrow, exclusive)\n         - book      = give it away (move)\n```\n\n### Borrowing Rules\n\n```mermaid\nflowchart TD\n    R[\"Borrowing Rules\"] --> IMM[\"✅ Many &T\\n(shared/immutable)\"]\n    R --> MUT[\"✅ One &mut T\\n(exclusive/mutable)\"]\n    R --> CONFLICT[\"❌ &T + &mut T\\n(NEVER at same time)\"]\n    IMM --> SAFE[\"Multiple readers, safe\"]\n    MUT --> SAFE2[\"Single writer, safe\"]\n    CONFLICT --> ERR[\"Compile error!\"]\n    style IMM fill:#d4edda\n    style MUT fill:#d4edda\n    style CONFLICT fill:#f8d7da\n    style ERR fill:#f8d7da,stroke:#dc3545\n```\n\n```rust\n// Rule 1: You can have MANY immutable borrows OR ONE mutable borrow (not both)\n\nlet mut data = vec![1, 2, 3];\n\n// Multiple immutable borrows — fine\nlet a = &data;\nlet b = &data;\nprintln!(\"{:?} {:?}\", a, b);  // ✅\n\n// Mutable borrow — must be exclusive\nlet c = &mut data;\nc.push(4);\n// println!(\"{:?}\", a);  // ❌ Error: can't use immutable borrow while mutable exists\n\n// This prevents data races at compile time!\n// Python has no equivalent — it's why Python dict modified-during-iteration crashes at runtime.\n```\n\n### Lifetimes — A Brief Introduction\n```rust\n// Lifetimes answer: \"How long does this reference live?\"\n// Usually the compiler infers them. You rarely write them explicitly.\n\n// Simple case — compiler handles it:\nfn first_word(s: &str) -> &str {\n    s.split_whitespace().next().unwrap_or(\"\")\n}\n// The compiler knows: the returned &str lives as long as the input &str\n\n// When you need explicit lifetimes (rare):\nfn longest<'a>(a: &'a str, b: &'a str) -> &'a str {\n    if a.len() > b.len() { a } else { b }\n}\n// 'a says: \"the return value lives as long as both inputs\"\n```\n\n> **For Python developers**: Don't worry about lifetimes initially. The compiler will\n> tell you when you need them, and 95% of the time it infers them automatically.\n> Think of lifetime annotations as hints you give the compiler when it can't figure\n> out the relationships on its own.\n\n***\n\n## Smart Pointers\n\nFor cases where single ownership is too restrictive, Rust provides smart pointers.\nThese are closer to Python's reference model — but explicit and opt-in.\n\n```rust\n// Box<T> — heap allocation with single owner (like Python's normal allocation)\nlet boxed = Box::new(42);  // Heap-allocated i32\n\n// Rc<T> — reference counted (like Python's refcount!)\nuse std::rc::Rc;\nlet shared = Rc::new(vec![1, 2, 3]);\nlet clone1 = Rc::clone(&shared);  // Increment refcount\nlet clone2 = Rc::clone(&shared);  // Increment refcount\n// All three point to the same Vec. When all are dropped, Vec is freed.\n// Similar to Python's reference counting, but Rc does NOT handle cycles —\n// use Weak<T> to break cycles (Python's GC handles cycles automatically)\n\n// Arc<T> — atomic reference counting (Rc for multi-threaded code)\nuse std::sync::Arc;\nlet thread_safe = Arc::new(vec![1, 2, 3]);\n// Use Arc when sharing across threads (Rc is single-threaded)\n\n// RefCell<T> — runtime borrow checking (like Python's \"anything goes\" model)\nuse std::cell::RefCell;\nlet cell = RefCell::new(42);\n*cell.borrow_mut() = 99;  // Mutable borrow at runtime (panics if double-borrowed)\n```\n\n### When to Use Each\n\n| Smart Pointer | Python Analogy | Use Case |\n|---------------|----------------|----------|\n| `Box<T>` | Normal allocation | Large data, recursive types, trait objects |\n| `Rc<T>` | Python's default refcount | Shared ownership, single-threaded |\n| `Arc<T>` | Thread-safe refcount | Shared ownership, multi-threaded |\n| `RefCell<T>` | Python's \"just mutate it\" | Interior mutability (escape hatch) |\n| `Rc<RefCell<T>>` | Python's normal object model | Shared + mutable (graph structures) |\n\n> **Key insight**: `Rc<RefCell<T>>` gives you Python-like semantics (shared, mutable data)\n> but you have to opt in explicitly. Rust's default (owned, moved) is faster and avoids\n> the overhead of reference counting. For graph-like structures with cycles, use `Weak<T>`\n> to break reference loops — unlike Python, Rust's `Rc` has no cycle collector.\n\n> 📌 **See also**: [Ch. 13 — Concurrency](ch13-concurrency.md) covers `Arc<Mutex<T>>` for multi-threaded shared state.\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Spot the Borrow Checker Error</strong> (click to expand)</summary>\n\n**Challenge**: The following code has 3 borrow checker errors. Identify each one and fix them without using `.clone()`:\n\n```rust\nfn main() {\n    let mut names = vec![\"Alice\".to_string(), \"Bob\".to_string()];\n    let first = &names[0];\n    names.push(\"Charlie\".to_string());\n    println!(\"First: {first}\");\n\n    let greeting = make_greeting(names[0]);\n    println!(\"{greeting}\");\n}\n\nfn make_greeting(name: String) -> String {\n    format!(\"Hello, {name}!\")\n}\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nfn main() {\n    let mut names = vec![\"Alice\".to_string(), \"Bob\".to_string()];\n    let first = &names[0];\n    println!(\"First: {first}\"); // Use borrow BEFORE mutating\n    names.push(\"Charlie\".to_string()); // Now safe — no live immutable borrow\n\n    let greeting = make_greeting(&names[0]); // Pass reference, not owned\n    println!(\"{greeting}\");\n}\n\nfn make_greeting(name: &str) -> String { // Accept &str, not String\n    format!(\"Hello, {name}!\")\n}\n```\n\n**Errors fixed**:\n1. **Immutable borrow + mutation**: `first` borrows `names`, then `push` mutates it. Fix: use `first` before pushing.\n2. **Move out of Vec**: `names[0]` tries to move a String out of Vec (not allowed). Fix: borrow with `&names[0]`.\n3. **Function takes ownership**: `make_greeting(String)` consumes the value. Fix: take `&str` instead.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Understanding Ownership What you'll learn: Why Rust has ownership (no GC!), move semantics vs Python's reference counting, borrowing (& and &mut), lifetime basics, and smart pointers (Box, Rc, Arc). Difficulty: 🟡 Intermediate This is the hardest concept for Python developers. In Python, you never think about who \"owns\" data — the garbage collector handles it. In Rust, every value has exactly one owner, and the compiler tracks this at compile time. Python: Shared References Everywhere Rust: Single Ownership The Three Ownership Rules Move Semantics — The Biggest Python Shock Ownership Visualized Move Semantics vs Reference Counting Copy vs Move Python Developer's Mental Model When Python's Sharing Model Causes Bugs Borrowing and Lifetimes Borrowing = Lending a Book Borrowing Rules Lifetimes — A Brief Introduction For Python developers: Don't worry about lifetimes initially. The compiler will tell you when you need them, and 95% of the time it infers them automatically. Think of lifetime annotations as hints you give the compiler when it can't figure out the relationships on its own. Smart Pointers For cases where single ownership is too restrictive, Rust provides smart pointers. These are closer to Python's reference model — but explicit and opt-in. When to Use Each | Smart Pointer | Python Analogy | Use Case | |---------------|----------------|----------| | Box | Normal allocation | Large data, recursive types, trait objects | | Rc | Python's default refcount | Shared ownership, single-threaded | | Arc | Thread-safe refcount | Shared ownership, multi-threaded | | RefCell | Python's \"just mutate it\" | Interior mutability (escape hatch) | | Rc > | Python's normal object model | Shared + mutable (graph structures) | Key insight: Rc > gives you Python-like semantics (shared, mutable data) but you have to opt in explicitly. Rust's default (owned, moved) is faster and avoids the overhead of reference counting. For graph-like structures with cycles, use Weak to break reference loops — unlike Python, Rust's Rc has no cycle collector. 📌 See also: Ch. 13 — Concurrency covers Arc > for multi-threaded shared state. --- Exercises 🏋️ Exercise: Spot the Borrow Checker Error (click to expand) Challenge: The following code has 3 borrow checker errors. Identify each one and fix them without using .clone(): 🔑 Solution Errors fixed: 1. Immutable borrow + mutation: first borrows names, then push mutates it. Fix: use first before pushing. 2. Move out of Vec: names[0] tries to move a String out of Vec (not allowed). Fix: borrow with &names[0]. 3. Function takes ownership: makegreeting(String) consumes the value. Fix: take &str instead.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "understanding-ownership",
+      "text": "Understanding Ownership"
+    },
+    {
+      "depth": 3,
+      "slug": "python-shared-references-everywhere",
+      "text": "Python: Shared References Everywhere"
+    },
+    {
+      "depth": 1,
+      "slug": "python--everything-is-a-reference-gc-cleans-up",
+      "text": "Python — everything is a reference, gc cleans up"
+    },
+    {
+      "depth": 1,
+      "slug": "who-owns-the-list-both-a-and-b-reference-it",
+      "text": "Who owns the list? Both a and b reference it."
+    },
+    {
+      "depth": 1,
+      "slug": "the-garbage-collector-frees-it-when-no-references-remain",
+      "text": "The garbage collector frees it when no references remain."
+    },
+    {
+      "depth": 1,
+      "slug": "you-never-think-about-this",
+      "text": "You never think about this."
+    },
+    {
+      "depth": 3,
+      "slug": "rust-single-ownership",
+      "text": "Rust: Single Ownership"
+    },
+    {
+      "depth": 3,
+      "slug": "the-three-ownership-rules",
+      "text": "The Three Ownership Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "move-semantics--the-biggest-python-shock",
+      "text": "Move Semantics — The Biggest Python Shock"
+    },
+    {
+      "depth": 1,
+      "slug": "python--assignment-copies-the-reference-not-the-data",
+      "text": "Python — assignment copies the reference, not the data"
+    },
+    {
+      "depth": 3,
+      "slug": "ownership-visualized",
+      "text": "Ownership Visualized"
+    },
+    {
+      "depth": 2,
+      "slug": "move-semantics-vs-reference-counting",
+      "text": "Move Semantics vs Reference Counting"
+    },
+    {
+      "depth": 3,
+      "slug": "copy-vs-move",
+      "text": "Copy vs Move"
+    },
+    {
+      "depth": 3,
+      "slug": "python-developers-mental-model",
+      "text": "Python Developer's Mental Model"
+    },
+    {
+      "depth": 3,
+      "slug": "when-pythons-sharing-model-causes-bugs",
+      "text": "When Python's Sharing Model Causes Bugs"
+    },
+    {
+      "depth": 1,
+      "slug": "python--accidental-aliasing",
+      "text": "Python — accidental aliasing"
+    },
+    {
+      "depth": 1,
+      "slug": "original-is-still-1-2-2-3-3-3--but-only-because-we-didnt-mutate",
+      "text": "original is still [1, 2, 2, 3, 3, 3] — but only because we didn't mutate"
+    },
+    {
+      "depth": 1,
+      "slug": "if-remove_duplicates-modified-the-input-original-would-be-affected-too",
+      "text": "If remove_duplicates modified the input, original would be affected too"
+    },
+    {
+      "depth": 2,
+      "slug": "borrowing-and-lifetimes",
+      "text": "Borrowing and Lifetimes"
+    },
+    {
+      "depth": 3,
+      "slug": "borrowing--lending-a-book",
+      "text": "Borrowing = Lending a Book"
+    },
+    {
+      "depth": 3,
+      "slug": "borrowing-rules",
+      "text": "Borrowing Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetimes--a-brief-introduction",
+      "text": "Lifetimes — A Brief Introduction"
+    },
+    {
+      "depth": 2,
+      "slug": "smart-pointers",
+      "text": "Smart Pointers"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-each",
+      "text": "When to Use Each"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [
+    "/books/python-book/ch13-concurrency"
+  ],
+  "mermaidCount": 2,
+  "order": 8,
+  "partTitle": "Part II — Core Concepts",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 11,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "understanding-ownership",
+      "text": "Understanding Ownership"
+    },
+    {
+      "depth": 3,
+      "slug": "python-shared-references-everywhere",
+      "text": "Python: Shared References Everywhere"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-single-ownership",
+      "text": "Rust: Single Ownership"
+    },
+    {
+      "depth": 3,
+      "slug": "the-three-ownership-rules",
+      "text": "The Three Ownership Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "move-semantics--the-biggest-python-shock",
+      "text": "Move Semantics — The Biggest Python Shock"
+    },
+    {
+      "depth": 3,
+      "slug": "ownership-visualized",
+      "text": "Ownership Visualized"
+    },
+    {
+      "depth": 2,
+      "slug": "move-semantics-vs-reference-counting",
+      "text": "Move Semantics vs Reference Counting"
+    },
+    {
+      "depth": 3,
+      "slug": "copy-vs-move",
+      "text": "Copy vs Move"
+    },
+    {
+      "depth": 3,
+      "slug": "python-developers-mental-model",
+      "text": "Python Developer's Mental Model"
+    },
+    {
+      "depth": 3,
+      "slug": "when-pythons-sharing-model-causes-bugs",
+      "text": "When Python's Sharing Model Causes Bugs"
+    },
+    {
+      "depth": 2,
+      "slug": "borrowing-and-lifetimes",
+      "text": "Borrowing and Lifetimes"
+    },
+    {
+      "depth": 3,
+      "slug": "borrowing--lending-a-book",
+      "text": "Borrowing = Lending a Book"
+    },
+    {
+      "depth": 3,
+      "slug": "borrowing-rules",
+      "text": "Borrowing Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetimes--a-brief-introduction",
+      "text": "Lifetimes — A Brief Introduction"
+    },
+    {
+      "depth": 2,
+      "slug": "smart-pointers",
+      "text": "Smart Pointers"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-each",
+      "text": "When to Use Each"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch07-ownership-and-borrowing.md",
+  "summaryLabel": "7. Ownership and Borrowing",
+  "title": "Understanding Ownership",
+  "titleRaw": "Understanding Ownership",
+  "totalCodeBlockCount": 36,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 421
+}

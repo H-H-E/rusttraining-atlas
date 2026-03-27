@@ -1,0 +1,151 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch09-error-handling",
+  "chapterSlug": "ch09-error-handling",
+  "codeLanguages": [
+    "rust",
+    "cpp",
+    "mermaid"
+  ],
+  "content": "## Connecting enums to Option and Result\n\n> **What you'll learn:** How Rust replaces null pointers with `Option<T>` and exceptions with `Result<T, E>`, and how the `?` operator makes error propagation concise. This is Rust's most distinctive pattern — errors are values, not hidden control flow.\n\n- Remember the `enum` type we learned earlier? Rust's `Option` and `Result` are simply enums defined in the standard library:\n```rust\n// This is literally how Option is defined in std:\nenum Option<T> {\n    Some(T),  // Contains a value\n    None,     // No value\n}\n\n// And Result:\nenum Result<T, E> {\n    Ok(T),    // Success with value\n    Err(E),   // Error with details\n}\n```\n- This means everything you learned about pattern matching with `match` works directly with `Option` and `Result`\n- There is **no null pointer** in Rust -- `Option<T>` is the replacement, and the compiler forces you to handle the `None` case\n\n### C++ Comparison: Exceptions vs Result\n| **C++ Pattern** | **Rust Equivalent** | **Advantage** |\n|----------------|--------------------|--------------|\n| `throw std::runtime_error(msg)` | `Err(MyError::Runtime(msg))` | Error in return type — can't forget to handle |\n| `try { } catch (...) { }` | `match result { Ok(v) => ..., Err(e) => ... }` | No hidden control flow |\n| `std::optional<T>` | `Option<T>` | Exhaustive match required — can't forget None |\n| `noexcept` annotation | Default — all Rust functions are \"noexcept\" | Exceptions don't exist |\n| `errno` / return codes | `Result<T, E>` | Type-safe, can't ignore |\n\n# Rust Option type\n- The Rust ```Option``` type is an ```enum``` with only two variants: ```Some<T>``` and ```None```\n    - The idea is that this represents a ```nullable``` type, i.e., it either contains a valid value of that type (```Some<T>```), or has no valid value (```None```)\n    - The ```Option``` type is used in APIs result of an operation either succeeds and returns a valid value or it fails (but the specific error is irrelevant). For example, consider parsing a string for an integer value\n```rust\nfn main() {\n    // Returns Option<usize>\n    let a = \"1234\".find(\"1\");\n    match a {\n        Some(a) => println!(\"Found 1 at index {a}\"),\n        None => println!(\"Couldn't find 1\")\n    }\n}\n```\n\n# Rust Option type\n- Rust ```Option``` can be processed in various ways\n    - ```unwrap()``` panics if the ```Option<T>``` is ```None``` and returns ```T``` otherwise and it is the least preferred approach \n    - ```or()``` can be used to return an alternative value \n    ```if let``` lets us test for ```Some<T>```\n\n> **Production patterns**: See [Safe value extraction with unwrap_or](ch17-2-avoiding-unchecked-indexing.md#safe-value-extraction-with-unwrap_or) and [Functional transforms: map, map_err, find_map](ch17-2-avoiding-unchecked-indexing.md#functional-transforms-map-map_err-find_map) for real-world examples from production Rust code.\n```rust\nfn main() {\n  // This return an Option<usize>\n  let a = \"1234\".find(\"1\");\n  println!(\"{a:?} {}\", a.unwrap());\n  let a = \"1234\".find(\"5\").or(Some(42));\n  println!(\"{a:?}\");\n  if let Some(a) = \"1234\".find(\"1\") {\n      println!(\"{a}\");\n  } else {\n    println!(\"Not found in string\");\n  }\n  // This will panic\n  // \"1234\".find(\"5\").unwrap();\n}\n```\n\n# Rust Result type\n- Result is an ```enum``` type similar to ```Option``` with two variants: ```Ok<T>``` or ```Err<E>```\n    - ```Result``` is used extensively in Rust APIs that can fail. The idea is that on success, functions will return a ```Ok<T>```, or they will return a specific error ```Err<T>```\n```rust\n  use std::num::ParseIntError;\n  fn main() {\n  let a : Result<i32, ParseIntError>  = \"1234z\".parse();\n  match a {\n      Ok(n) => println!(\"Parsed {n}\"),\n      Err(e) => println!(\"Parsing failed {e:?}\"),\n  }\n  let a : Result<i32, ParseIntError>  = \"1234z\".parse().or(Ok(-1));\n  println!(\"{a:?}\");\n  if let Ok(a) = \"1234\".parse::<i32>() {\n    println!(\"Let OK {a}\");  \n  }\n  // This will panic\n  //\"1234z\".parse().unwrap();\n}\n```\n\n## Option and Result: Two Sides of the Same Coin\n\n`Option` and `Result` are deeply related — `Option<T>` is essentially `Result<T, ()>` (a result where the error carries no information):\n\n| `Option<T>` | `Result<T, E>` | Meaning |\n|-------------|---------------|---------|\n| `Some(value)` | `Ok(value)` | Success — value is present |\n| `None` | `Err(error)` | Failure — no value (Option) or error details (Result) |\n\n**Converting between them:**\n\n```rust\nfn main() {\n    let opt: Option<i32> = Some(42);\n    let res: Result<i32, &str> = opt.ok_or(\"value was None\");  // Option → Result\n    \n    let res: Result<i32, &str> = Ok(42);\n    let opt: Option<i32> = res.ok();  // Result → Option (discards error)\n    \n    // They share many of the same methods:\n    // .map(), .and_then(), .unwrap_or(), .unwrap_or_else(), .is_some()/is_ok()\n}\n```\n\n> **Rule of thumb**: Use `Option` when absence is normal (e.g., looking up a key). Use `Result` when failure needs explanation (e.g., file I/O, parsing).\n\n# Exercise: log() function implementation with Option\n\n🟢 **Starter**\n\n- Implement a ```log()``` function that accepts an ```Option<&str>``` parameter. If the parameter is ```None```, it should print a default string\n- The function should return a ```Result``` with ```()``` for both success and error (in this case we'll never have an error)\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nfn log(message: Option<&str>) -> Result<(), ()> {\n    match message {\n        Some(msg) => println!(\"LOG: {msg}\"),\n        None => println!(\"LOG: (no message provided)\"),\n    }\n    Ok(())\n}\n\nfn main() {\n    let _ = log(Some(\"System initialized\"));\n    let _ = log(None);\n    \n    // Alternative using unwrap_or:\n    let msg: Option<&str> = None;\n    println!(\"LOG: {}\", msg.unwrap_or(\"(default message)\"));\n}\n// Output:\n// LOG: System initialized\n// LOG: (no message provided)\n// LOG: (default message)\n```\n\n</details>\n\n----\n# Rust error handling\n - Rust errors can be irrecoverable (fatal) or recoverable. Fatal errors result in a ``panic```\n    - In general, situation that result in ```panics``` should be avoided. ```panics``` are caused by bugs in the program, including exceeding index bounds, calling ```unwrap()``` on an ```Option<None>```, etc.\n    - It is OK to have explicit ```panics``` for conditions that should be impossible. The ```panic!``` or ```assert!``` macros can be used for sanity checks\n```rust\nfn main() {\n   let x : Option<u32> = None;\n   // println!(\"{x}\", x.unwrap()); // Will panic\n   println!(\"{}\", x.unwrap_or(0));  // OK -- prints 0\n   let x = 41;\n   //assert!(x == 42); // Will panic\n   //panic!(\"Something went wrong\"); // Unconditional panic\n   let _a = vec![0, 1];\n   // println!(\"{}\", a[2]); // Out of bounds panic; use a.get(2) which will return Option<T>\n}\n```\n\n## Error Handling: C++ vs Rust\n\n### C++ Exception-Based Error Handling Problems\n\n```cpp\n// C++ error handling - exceptions create hidden control flow\n#include <fstream>\n#include <stdexcept>\n\nstd::string read_config(const std::string& path) {\n    std::ifstream file(path);\n    if (!file.is_open()) {\n        throw std::runtime_error(\"Cannot open: \" + path);\n    }\n    std::string content;\n    // What if getline throws? Is file properly closed?\n    // With RAII yes, but what about other resources?\n    std::getline(file, content);\n    return content;  // What if caller doesn't try/catch?\n}\n\nint main() {\n    // ERROR: Forgot to wrap in try/catch!\n    auto config = read_config(\"nonexistent.txt\");\n    // Exception propagates silently, program crashes\n    // Nothing in the function signature warned us\n    return 0;\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C++ Error Handling Issues\"\n        CF[\"Function Call\"]\n        CR[\"throw exception<br/>or return code\"]\n        CIGNORE[\"[ERROR] Exception not caught<br/>or return code ignored\"]\n        CCHECK[\"try/catch or check\"]\n        CERROR[\"Hidden control flow<br/>throws not in signature\"]\n        CERRNO[\"No compile-time<br/>enforcement\"]\n        \n        CF --> CR\n        CR --> CIGNORE\n        CR --> CCHECK\n        CCHECK --> CERROR\n        CERROR --> CERRNO\n        \n        CPROBLEMS[\"[ERROR] Exceptions invisible in types<br/>[ERROR] Hidden control flow<br/>[ERROR] Easy to forget try/catch<br/>[ERROR] Exception safety is hard<br/>[ERROR] noexcept is opt-in\"]\n    end\n    \n    subgraph \"Rust Result<T, E> System\"\n        RF[\"Function Call\"]\n        RR[\"Result<T, E><br/>Ok(value) | Err(error)\"]\n        RMUST[\"[OK] Must handle<br/>Compile error if ignored\"]\n        RMATCH[\"Pattern matching<br/>match, if let, ?\"]\n        RDETAIL[\"Detailed error info<br/>Custom error types\"]\n        RSAFE[\"Type-safe<br/>No global state\"]\n        \n        RF --> RR\n        RR --> RMUST\n        RMUST --> RMATCH\n        RMATCH --> RDETAIL\n        RDETAIL --> RSAFE\n        \n        RBENEFITS[\"[OK] Forced error handling<br/>[OK] Type-safe errors<br/>[OK] Detailed error info<br/>[OK] Composable with ?<br/>[OK] Zero runtime cost\"]\n    end\n    \n    style CPROBLEMS fill:#ff6b6b,color:#000\n    style RBENEFITS fill:#91e5a3,color:#000\n    style CIGNORE fill:#ff6b6b,color:#000\n    style RMUST fill:#91e5a3,color:#000\n```\n\n### `Result<T, E>` Visualization\n\n```rust\n// Rust error handling - comprehensive and forced\nuse std::fs::File;\nuse std::io::Read;\n\nfn read_file_content(filename: &str) -> Result<String, std::io::Error> {\n    let mut file = File::open(filename)?;  // ? automatically propagates errors\n    let mut contents = String::new();\n    file.read_to_string(&mut contents)?;\n    Ok(contents)  // Success case\n}\n\nfn main() {\n    match read_file_content(\"example.txt\") {\n        Ok(content) => println!(\"File content: {}\", content),\n        Err(error) => println!(\"Failed to read file: {}\", error),\n        // Compiler forces us to handle both cases!\n    }\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"Result<T, E> Flow\"\n        START[\"Function starts\"]\n        OP1[\"File::open()\"]\n        CHECK1{{\"Result check\"}}\n        OP2[\"file.read_to_string()\"]\n        CHECK2{{\"Result check\"}}\n        SUCCESS[\"Ok(contents)\"]\n        ERROR1[\"Err(io::Error)\"]\n        ERROR2[\"Err(io::Error)\"]\n        \n        START --> OP1\n        OP1 --> CHECK1\n        CHECK1 -->|\"Ok(file)\"| OP2\n        CHECK1 -->|\"Err(e)\"| ERROR1\n        OP2 --> CHECK2\n        CHECK2 -->|\"Ok(())\"| SUCCESS\n        CHECK2 -->|\"Err(e)\"| ERROR2\n        \n        ERROR1 --> PROPAGATE[\"? operator<br/>propagates error\"]\n        ERROR2 --> PROPAGATE\n        PROPAGATE --> CALLER[\"Caller must<br/>handle error\"]\n    end\n    \n    subgraph \"Pattern Matching Options\"\n        MATCH[\"match result\"]\n        IFLET[\"if let Ok(val) = result\"]\n        UNWRAP[\"result.unwrap()<br/>[WARNING] Panics on error\"]\n        EXPECT[\"result.expect(msg)<br/>[WARNING] Panics with message\"]\n        UNWRAP_OR[\"result.unwrap_or(default)<br/>[OK] Safe fallback\"]\n        QUESTION[\"result?<br/>[OK] Early return\"]\n        \n        MATCH --> SAFE1[\"[OK] Handles both cases\"]\n        IFLET --> SAFE2[\"[OK] Handles error case\"]\n        UNWRAP_OR --> SAFE3[\"[OK] Always returns value\"]\n        QUESTION --> SAFE4[\"[OK] Propagates to caller\"]\n        UNWRAP --> UNSAFE1[\"[ERROR] Can panic\"]\n        EXPECT --> UNSAFE2[\"[ERROR] Can panic\"]\n    end\n    \n    style SUCCESS fill:#91e5a3,color:#000\n    style ERROR1 fill:#ffa07a,color:#000\n    style ERROR2 fill:#ffa07a,color:#000\n    style SAFE1 fill:#91e5a3,color:#000\n    style SAFE2 fill:#91e5a3,color:#000\n    style SAFE3 fill:#91e5a3,color:#000\n    style SAFE4 fill:#91e5a3,color:#000\n    style UNSAFE1 fill:#ff6b6b,color:#000\n    style UNSAFE2 fill:#ff6b6b,color:#000\n```\n\n# Rust error handling\n- Rust uses the ```enum Result<T, E>``` enum for recoverable error handling\n    - The ```Ok<T>``` variant contains the result in case of success and ```Err<E>``` contains the error\n```rust\nfn main() {\n    let x = \"1234x\".parse::<u32>();\n    match x {\n        Ok(x) => println!(\"Parsed number {x}\"),\n        Err(e) => println!(\"Parsing error {e:?}\"),\n    }\n    let x  = \"1234\".parse::<u32>();\n    // Same as above, but with valid number\n    if let Ok(x) = &x {\n        println!(\"Parsed number {x}\")\n    } else if let Err(e) = &x {\n        println!(\"Error: {e:?}\");\n    }\n}\n```\n\n# Rust error handling\n- The try-operator ```?``` is a convenient short hand for the ```match``` ```Ok``` / ```Err``` pattern\n    - Note the method must return ```Result<T, E>``` to enable use of ```?```\n    - The type for ```Result<T, E>``` can be changed. In the example below, we return the same error type (```std::num::ParseIntError```) returned by ```str::parse()``` \n```rust\nfn double_string_number(s : &str) -> Result<u32, std::num::ParseIntError> {\n   let x = s.parse::<u32>()?; // Returns immediately in case of an error\n   Ok(x*2)\n}\nfn main() {\n    let result = double_string_number(\"1234\");\n    println!(\"{result:?}\");\n    let result = double_string_number(\"1234x\");\n    println!(\"{result:?}\");\n}\n```\n\n# Rust error handling\n- Errors can be mapped to other types, or to default values (https://doc.rust-lang.org/std/result/enum.Result.html#method.unwrap_or_default)\n```rust\n// Changes the error type to () in case of error\nfn double_string_number(s : &str) -> Result<u32, ()> {\n   let x = s.parse::<u32>().map_err(|_|())?; // Returns immediately in case of an error\n   Ok(x*2)\n}\n```\n```rust\nfn double_string_number(s : &str) -> Result<u32, ()> {\n   let x = s.parse::<u32>().unwrap_or_default(); // Defaults to 0 in case of parse error\n   Ok(x*2)\n}\n```\n```rust\nfn double_optional_number(x : Option<u32>) -> Result<u32, ()> {\n    // ok_or converts Option<None> to Result<u32, ()> in the below\n    x.ok_or(()).map(|x|x*2) // .map() is applied only on Ok(u32)\n}\n```\n\n# Exercise: error handling\n\n🟡 **Intermediate**\n- Implement a ```log()``` function with a single u32 parameter. If the parameter is not 42, return an error. The ```Result<>``` for success and error type is ```()```\n- Invoke ```log()``` function that exits with the same ```Result<>``` type if ```log()``` return an error. Otherwise print a message saying that log was successfully called\n\n```rust\nfn log(x: u32) -> ?? {\n\n}\n\nfn call_log(x: u32) -> ?? {\n    // Call log(x), then exit immediately if it return an error\n    println!(\"log was successfully called\");\n}\n\nfn main() {\n    call_log(42);\n    call_log(43);\n}\n``` \n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nfn log(x: u32) -> Result<(), ()> {\n    if x == 42 {\n        Ok(())\n    } else {\n        Err(())\n    }\n}\n\nfn call_log(x: u32) -> Result<(), ()> {\n    log(x)?;  // Exit immediately if log() returns an error\n    println!(\"log was successfully called with {x}\");\n    Ok(())\n}\n\nfn main() {\n    let _ = call_log(42);  // Prints: log was successfully called with 42\n    let _ = call_log(43);  // Returns Err(()), nothing printed\n}\n// Output:\n// log was successfully called with 42\n```\n\n</details>\n\n\n",
+  "contentPlain": "Connecting enums to Option and Result What you'll learn: How Rust replaces null pointers with Option and exceptions with Result , and how the ? operator makes error propagation concise. This is Rust's most distinctive pattern — errors are values, not hidden control flow. - Remember the enum type we learned earlier? Rust's Option and Result are simply enums defined in the standard library: - This means everything you learned about pattern matching with match works directly with Option and Result - There is no null pointer in Rust -- Option is the replacement, and the compiler forces you to handle the None case C++ Comparison: Exceptions vs Result | C++ Pattern | Rust Equivalent | Advantage | |----------------|--------------------|--------------| | throw std::runtimeerror(msg) | Err(MyError::Runtime(msg)) | Error in return type — can't forget to handle | | try { } catch (...) { } | match result { Ok(v) => ..., Err(e) => ... } | No hidden control flow | | std::optional | Option | Exhaustive match required — can't forget None | | noexcept annotation | Default — all Rust functions are \"noexcept\" | Exceptions don't exist | | errno / return codes | Result | Type-safe, can't ignore | Rust Option type - The Rust type is an with only two variants: and - The idea is that this represents a type, i.e., it either contains a valid value of that type ( ), or has no valid value ( ) - The type is used in APIs result of an operation either succeeds and returns a valid value or it fails (but the specific error is irrelevant). For example, consider parsing a string for an integer value Rust Option type - Rust can be processed in various ways - panics if the is and returns otherwise and it is the least preferred approach - can be used to return an alternative value lets us test for Production patterns: See Safe value extraction with unwrapor and Functional transforms: map, maperr, findmap for real-world examples from production Rust code. Rust Result type - Result is an type similar to with two variants: or - is used extensively in Rust APIs that can fail. The idea is that on success, functions will return a , or they will return a specific error Option and Result: Two Sides of the Same Coin Option and Result are deeply related — Option is essentially Result (a result where the error carries no information): | Option | Result | Meaning | |-------------|---------------|---------| | Some(value) | Ok(value) | Success — value is present | | None | Err(error) | Failure — no value (Option) or error details (Result) | Converting between them: Rule of thumb: Use Option when absence is normal (e.g., looking up a key). Use Result when failure needs explanation (e.g., file I/O, parsing). Exercise: log() function implementation with Option 🟢 Starter - Implement a function that accepts an parameter. If the parameter is , it should print a default string - The function should return a with for both success and error (in this case we'll never have an error) Solution (click to expand) ---- Rust error handling - Rust errors can be irrecoverable (fatal) or recoverable. Fatal errors result in a `panic panics panics unwrap() Option panics panic! assert! rust fn main() { let x : Option = None; // println!(\"{x}\", x.unwrap()); // Will panic println!(\"{}\", x.unwrapor(0)); // OK -- prints 0 let x = 41; //assert!(x == 42); // Will panic //panic!(\"Something went wrong\"); // Unconditional panic let a = vec![0, 1]; // println!(\"{}\", a[2]); // Out of bounds panic; use a.get(2) which will return Option } cpp // C++ error handling - exceptions create hidden control flow #include #include std::string readconfig(const std::string& path) { std::ifstream file(path); if (!file.isopen()) { throw std::runtimeerror(\"Cannot open: \" + path); } std::string content; // What if getline throws? Is file properly closed? // With RAII yes, but what about other resources? std::getline(file, content); return content; // What if caller doesn't try/catch? } int main() { // ERROR: Forgot to wrap in try/catch! auto config = readconfig(\"nonexistent.txt\"); // Exception propagates silently, program crashes // Nothing in the function signature warned us return 0; } mermaid graph TD subgraph \"C++ Error Handling Issues\" CF[\"Function Call\"] CR[\"throw exception or return code\"] CIGNORE[\"[ERROR] Exception not caught or return code ignored\"] CCHECK[\"try/catch or check\"] CERROR[\"Hidden control flow throws not in signature\"] CERRNO[\"No compile-time enforcement\"] CF --> CR CR --> CIGNORE CR --> CCHECK CCHECK --> CERROR CERROR --> CERRNO CPROBLEMS[\"[ERROR] Exceptions invisible in types [ERROR] Hidden control flow [ERROR] Easy to forget try/catch [ERROR] Exception safety is hard [ERROR] noexcept is opt-in\"] end subgraph \"Rust Result System\" RF[\"Function Call\"] RR[\"Result Ok(value) | Err(error)\"] RMUST[\"[OK] Must handle Compile error if ignored\"] RMATCH[\"Pattern matching match, if let, ?\"] RDETAIL[\"Detailed error info Custom error types\"] RSAFE[\"Type-safe No global state\"] RF --> RR RR --> RMUST RMUST --> RMATCH RMATCH --> RDETAIL RDETAIL --> RSAFE RBENEFITS[\"[OK] Forced error handling [OK] Type-safe errors [OK] Detailed error info [OK] Composable with ? [OK] Zero runtime cost\"] end style CPROBLEMS fill:#ff6b6b,color:#000 style RBENEFITS fill:#91e5a3,color:#000 style CIGNORE fill:#ff6b6b,color:#000 style RMUST fill:#91e5a3,color:#000 rust // Rust error handling - comprehensive and forced use std::fs::File; use std::io::Read; fn readfilecontent(filename: &str) -> Result { let mut file = File::open(filename)?; // ? automatically propagates errors let mut contents = String::new(); file.readtostring(&mut contents)?; Ok(contents) // Success case } fn main() { match readfilecontent(\"example.txt\") { Ok(content) => println!(\"File content: {}\", content), Err(error) => println!(\"Failed to read file: {}\", error), // Compiler forces us to handle both cases! } } mermaid graph TD subgraph \"Result Flow\" START[\"Function starts\"] OP1[\"File::open()\"] CHECK1{{\"Result check\"}} OP2[\"file.readtostring()\"] CHECK2{{\"Result check\"}} SUCCESS[\"Ok(contents)\"] ERROR1[\"Err(io::Error)\"] ERROR2[\"Err(io::Error)\"] START --> OP1 OP1 --> CHECK1 CHECK1 -->|\"Ok(file)\"| OP2 CHECK1 -->|\"Err(e)\"| ERROR1 OP2 --> CHECK2 CHECK2 -->|\"Ok(())\"| SUCCESS CHECK2 -->|\"Err(e)\"| ERROR2 ERROR1 --> PROPAGATE[\"? operator propagates error\"] ERROR2 --> PROPAGATE PROPAGATE --> CALLER[\"Caller must handle error\"] end subgraph \"Pattern Matching Options\" MATCH[\"match result\"] IFLET[\"if let Ok(val) = result\"] UNWRAP[\"result.unwrap() [WARNING] Panics on error\"] EXPECT[\"result.expect(msg) [WARNING] Panics with message\"] UNWRAPOR[\"result.unwrapor(default) [OK] Safe fallback\"] QUESTION[\"result? [OK] Early return\"] MATCH --> SAFE1[\"[OK] Handles both cases\"] IFLET --> SAFE2[\"[OK] Handles error case\"] UNWRAPOR --> SAFE3[\"[OK] Always returns value\"] QUESTION --> SAFE4[\"[OK] Propagates to caller\"] UNWRAP --> UNSAFE1[\"[ERROR] Can panic\"] EXPECT --> UNSAFE2[\"[ERROR] Can panic\"] end style SUCCESS fill:#91e5a3,color:#000 style ERROR1 fill:#ffa07a,color:#000 style ERROR2 fill:#ffa07a,color:#000 style SAFE1 fill:#91e5a3,color:#000 style SAFE2 fill:#91e5a3,color:#000 style SAFE3 fill:#91e5a3,color:#000 style SAFE4 fill:#91e5a3,color:#000 style UNSAFE1 fill:#ff6b6b,color:#000 style UNSAFE2 fill:#ff6b6b,color:#000 enum Result Ok Err rust fn main() { let x = \"1234x\".parse:: (); match x { Ok(x) => println!(\"Parsed number {x}\"), Err(e) => println!(\"Parsing error {e:?}\"), } let x = \"1234\".parse:: (); // Same as above, but with valid number if let Ok(x) = &x { println!(\"Parsed number {x}\") } else if let Err(e) = &x { println!(\"Error: {e:?}\"); } } ? match Ok Err Result ? Result std::num::ParseIntError str::parse() rust fn doublestringnumber(s : &str) -> Result { let x = s.parse:: ()?; // Returns immediately in case of an error Ok(x2) } fn main() { let result = doublestringnumber(\"1234\"); println!(\"{result:?}\"); let result = doublestringnumber(\"1234x\"); println!(\"{result:?}\"); } rust // Changes the error type to () in case of error fn doublestringnumber(s : &str) -> Result { let x = s.parse:: ().maperr(||())?; // Returns immediately in case of an error Ok(x2) } rust fn doublestringnumber(s : &str) -> Result { let x = s.parse:: ().unwrapordefault(); // Defaults to 0 in case of parse error Ok(x2) } rust fn doubleoptionalnumber(x : Option ) -> Result { // okor converts Option to Result in the below x.okor(()).map(|x|x2) // .map() is applied only on Ok(u32) } log() Result<> () log() Result<> log() rust fn log(x: u32) -> ?? { } fn calllog(x: u32) -> ?? { // Call log(x), then exit immediately if it return an error println!(\"log was successfully called\"); } fn main() { calllog(42); calllog(43); } rust fn log(x: u32) -> Result { if x == 42 { Ok(()) } else { Err(()) } } fn calllog(x: u32) -> Result { log(x)?; // Exit immediately if log() returns an error println!(\"log was successfully called with {x}\"); Ok(()) } fn main() { let = calllog(42); // Prints: log was successfully called with 42 let = calllog(43); // Returns Err(()), nothing printed } // Output: // log was successfully called with 42 ``",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "// This is literally how Option is defined in std:",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "connecting-enums-to-option-and-result",
+      "text": "Connecting enums to Option and Result"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison-exceptions-vs-result",
+      "text": "C++ Comparison: Exceptions vs Result"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-option-type",
+      "text": "Rust Option type"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-option-type-1",
+      "text": "Rust Option type"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-result-type",
+      "text": "Rust Result type"
+    },
+    {
+      "depth": 2,
+      "slug": "option-and-result-two-sides-of-the-same-coin",
+      "text": "Option and Result: Two Sides of the Same Coin"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-log-function-implementation-with-option",
+      "text": "Exercise: log() function implementation with Option"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-error-handling",
+      "text": "Rust error handling"
+    },
+    {
+      "depth": 2,
+      "slug": "error-handling-c-vs-rust",
+      "text": "Error Handling: C++ vs Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "c-exception-based-error-handling-problems",
+      "text": "C++ Exception-Based Error Handling Problems"
+    },
+    {
+      "depth": 3,
+      "slug": "resultt-e-visualization",
+      "text": "Result<T, E> Visualization"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-error-handling-1",
+      "text": "Rust error handling"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-error-handling-2",
+      "text": "Rust error handling"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-error-handling-3",
+      "text": "Rust error handling"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-error-handling",
+      "text": "Exercise: error handling"
+    }
+  ],
+  "localLinks": [
+    "/books/c-cpp-book/ch17-2-avoiding-unchecked-indexing#safe-value-extraction-with-unwrap_or",
+    "/books/c-cpp-book/ch17-2-avoiding-unchecked-indexing#functional-transforms-map-map_err-find_map"
+  ],
+  "mermaidCount": 2,
+  "order": 14,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 6,
+  "rustBlockCount": 15,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "connecting-enums-to-option-and-result",
+      "text": "Connecting enums to Option and Result"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison-exceptions-vs-result",
+      "text": "C++ Comparison: Exceptions vs Result"
+    },
+    {
+      "depth": 2,
+      "slug": "option-and-result-two-sides-of-the-same-coin",
+      "text": "Option and Result: Two Sides of the Same Coin"
+    },
+    {
+      "depth": 2,
+      "slug": "error-handling-c-vs-rust",
+      "text": "Error Handling: C++ vs Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "c-exception-based-error-handling-problems",
+      "text": "C++ Exception-Based Error Handling Problems"
+    },
+    {
+      "depth": 3,
+      "slug": "resultt-e-visualization",
+      "text": "Result<T, E> Visualization"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "c-cpp-book/src/ch09-error-handling.md",
+  "summaryLabel": "9. Error Handling",
+  "title": "Connecting enums to Option and Result",
+  "titleRaw": "Connecting enums to Option and Result",
+  "totalCodeBlockCount": 35,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 1379
+}

@@ -1,0 +1,111 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch02-getting-started",
+  "chapterSlug": "ch02-getting-started",
+  "codeLanguages": [
+    "rust",
+    "bash",
+    "mermaid",
+    "text"
+  ],
+  "content": "# Enough talk already: Show me some code\n\n> **What you'll learn:** Your first Rust program — `fn main()`, `println!()`, and how Rust macros differ fundamentally from C/C++ preprocessor macros. By the end you'll be able to write, compile, and run simple Rust programs.\n\n```rust\nfn main() {\n    println!(\"Hello world from Rust\");\n}\n```\n- The above syntax should be similar to anyone familiar with C-style languages\n    - All functions in Rust begin with the ```fn``` keyword\n    - The default entry point for executables is ```main()```\n    - The ```println!``` looks like a function, but is actually a **macro**. Macros in Rust are very different from C/C++ preprocessor macros — they are hygienic, type-safe, and operate on the syntax tree rather than text substitution\n- Two great ways to quickly try out Rust snippets:\n    - **Online**: [Rust Playground](https://play.rust-lang.org/) — paste code, hit Run, share results. No install needed\n    - **Local REPL**: Install [`evcxr_repl`](https://github.com/evcxr/evcxr) for an interactive Rust REPL (like Python's REPL, but for Rust):\n```bash\ncargo install --locked evcxr_repl\nevcxr   # Start the REPL, type Rust expressions interactively\n```\n\n### Rust Local installation\n- Rust can be locally installed using the following methods\n    - Windows: https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe\n    - Linux / WSL: ```curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh```\n- The Rust ecosystem is composed of the following components\n    - ```rustc``` is the standalone compiler, but it's seldom used directly\n    - The preferred tool, ```cargo``` is the Swiss Army knife and is used for dependency management, building, testing, formatting, linting, etc.\n    - The Rust toolchain comes in the ```stable```, ```beta``` and ```nightly``` (experimental) channels, but we'll stick with ```stable```. Use the ```rustup update``` command to upgrade the ```stable``` installation that's released every six weeks\n- We'll also install the ```rust-analyzer``` plug-in for VSCode\n\n# Rust packages (crates)\n- Rust binaries are created using packages (hereby called crates)\n    - A crate may either be standalone, or may have dependency on other crates. The crates for the dependencies can be local or remote. Third-party crates are typically downloaded from a centralized repository called ```crates.io```. \n    - The ```cargo``` tool automatically handles the downloading of crates and their dependencies. This is conceptually equivalent to linking to C-libraries\n    - Crate dependencies are expressed in a file called ```Cargo.toml```. It also defines the target type for the crate: standalone executable, static library, dynamic library (uncommon)\n    - Reference: https://doc.rust-lang.org/cargo/reference/cargo-targets.html\n\n## Cargo vs Traditional C Build Systems\n\n### Dependency Management Comparison\n\n```mermaid\ngraph TD\n    subgraph \"Traditional C Build Process\"\n        CC[\"C Source Files<br/>(.c, .h)\"]\n        CM[\"Manual Makefile<br/>or CMake\"]\n        CL[\"Linker\"]\n        CB[\"Final Binary\"]\n        \n        CC --> CM\n        CM --> CL\n        CL --> CB\n        \n        CDep[\"Manual dependency<br/>management\"]\n        CLib1[\"libcurl-dev<br/>(apt install)\"]\n        CLib2[\"libjson-dev<br/>(apt install)\"]\n        CInc[\"Manual include paths<br/>-I/usr/include/curl\"]\n        CLink[\"Manual linking<br/>-lcurl -ljson\"]\n        \n        CDep --> CLib1\n        CDep --> CLib2\n        CLib1 --> CInc\n        CLib2 --> CInc\n        CInc --> CM\n        CLink --> CL\n        \n        C_ISSUES[\"[ERROR] Version conflicts<br/>[ERROR] Platform differences<br/>[ERROR] Missing dependencies<br/>[ERROR] Linking order matters<br/>[ERROR] No automated updates\"]\n    end\n    \n    subgraph \"Rust Cargo Build Process\"\n        RS[\"Rust Source Files<br/>(.rs)\"]\n        CT[\"Cargo.toml<br/>[dependencies]<br/>reqwest = '0.11'<br/>serde_json = '1.0'\"]\n        CRG[\"Cargo Build System\"]\n        RB[\"Final Binary\"]\n        \n        RS --> CRG\n        CT --> CRG\n        CRG --> RB\n        \n        CRATES[\"crates.io<br/>(Package registry)\"]\n        DEPS[\"Automatic dependency<br/>resolution\"]\n        LOCK[\"Cargo.lock<br/>(Version pinning)\"]\n        \n        CRATES --> DEPS\n        DEPS --> CRG\n        CRG --> LOCK\n        \n        R_BENEFITS[\"[OK] Semantic versioning<br/>[OK] Automatic downloads<br/>[OK] Cross-platform<br/>[OK] Transitive dependencies<br/>[OK] Reproducible builds\"]\n    end\n    \n    style C_ISSUES fill:#ff6b6b,color:#000\n    style R_BENEFITS fill:#91e5a3,color:#000\n    style CM fill:#ffa07a,color:#000\n    style CDep fill:#ffa07a,color:#000\n    style CT fill:#91e5a3,color:#000\n    style CRG fill:#91e5a3,color:#000\n    style DEPS fill:#91e5a3,color:#000\n    style CRATES fill:#91e5a3,color:#000\n```\n\n### Cargo Project Structure\n\n```text\nmy_project/\n|-- Cargo.toml          # Project configuration (like package.json)\n|-- Cargo.lock          # Exact dependency versions (auto-generated)\n|-- src/\n|   |-- main.rs         # Main entry point for binary\n|   |-- lib.rs          # Library root (if creating a library)\n|   `-- bin/            # Additional binary targets\n|-- tests/              # Integration tests\n|-- examples/           # Example code\n|-- benches/            # Benchmarks\n`-- target/             # Build artifacts (like C's build/ or obj/)\n    |-- debug/          # Debug builds (fast compile, slow runtime)\n    `-- release/        # Release builds (slow compile, fast runtime)\n```\n\n### Common Cargo Commands\n\n```mermaid\ngraph LR\n    subgraph \"Project Lifecycle\"\n        NEW[\"cargo new my_project<br/>[FOLDER] Create new project\"]\n        CHECK[\"cargo check<br/>[SEARCH] Fast syntax check\"]\n        BUILD[\"cargo build<br/>[BUILD] Compile project\"]\n        RUN[\"cargo run<br/>[PLAY] Build and execute\"]\n        TEST[\"cargo test<br/>[TEST] Run all tests\"]\n        \n        NEW --> CHECK\n        CHECK --> BUILD\n        BUILD --> RUN\n        BUILD --> TEST\n    end\n    \n    subgraph \"Advanced Commands\"\n        UPDATE[\"cargo update<br/>[CHART] Update dependencies\"]\n        FORMAT[\"cargo fmt<br/>[SPARKLES] Format code\"]\n        LINT[\"cargo clippy<br/>[WRENCH] Lint and suggestions\"]\n        DOC[\"cargo doc<br/>[BOOKS] Generate documentation\"]\n        PUBLISH[\"cargo publish<br/>[PACKAGE] Publish to crates.io\"]\n    end\n    \n    subgraph \"Build Profiles\"\n        DEBUG[\"cargo build<br/>(debug profile)<br/>Fast compile<br/>Slow runtime<br/>Debug symbols\"]\n        RELEASE[\"cargo build --release<br/>(release profile)<br/>Slow compile<br/>Fast runtime<br/>Optimized\"]\n    end\n    \n    style NEW fill:#a3d5ff,color:#000\n    style CHECK fill:#91e5a3,color:#000\n    style BUILD fill:#ffa07a,color:#000\n    style RUN fill:#ffcc5c,color:#000\n    style TEST fill:#c084fc,color:#000\n    style DEBUG fill:#94a3b8,color:#000\n    style RELEASE fill:#ef4444,color:#000\n```\n\n# Example: cargo and crates\n- In this example, we have a standalone executable crate with no other dependencies\n- Use the following commands to create a new crate called ```helloworld``` \n```bash\ncargo new helloworld\ncd helloworld\ncat Cargo.toml\n```\n- By default, ```cargo run``` will compile and run the ```debug``` (unoptimized) version of the crate. To execute the ```release``` version, use ```cargo run --release```\n- Note that actual binary file resides under the ```target``` folder under the ```debug``` or ```release``` folder \n- We might have also noticed a file called ```Cargo.lock``` in the same folder as the source. It is automatically generated and should not be modified by hand\n    - We will revisit the specific purpose of ```Cargo.lock``` later\n\n\n",
+  "contentPlain": "Enough talk already: Show me some code What you'll learn: Your first Rust program — fn main(), println!(), and how Rust macros differ fundamentally from C/C++ preprocessor macros. By the end you'll be able to write, compile, and run simple Rust programs. - The above syntax should be similar to anyone familiar with C-style languages - All functions in Rust begin with the keyword - The default entry point for executables is - The looks like a function, but is actually a macro. Macros in Rust are very different from C/C++ preprocessor macros — they are hygienic, type-safe, and operate on the syntax tree rather than text substitution - Two great ways to quickly try out Rust snippets: - Online: Rust Playground — paste code, hit Run, share results. No install needed - Local REPL: Install evcxrrepl for an interactive Rust REPL (like Python's REPL, but for Rust): Rust Local installation - Rust can be locally installed using the following methods - Windows: https://static.rust-lang.org/rustup/dist/x8664-pc-windows-msvc/rustup-init.exe - Linux / WSL: - The Rust ecosystem is composed of the following components - is the standalone compiler, but it's seldom used directly - The preferred tool, is the Swiss Army knife and is used for dependency management, building, testing, formatting, linting, etc. - The Rust toolchain comes in the , and (experimental) channels, but we'll stick with . Use the command to upgrade the installation that's released every six weeks - We'll also install the plug-in for VSCode Rust packages (crates) - Rust binaries are created using packages (hereby called crates) - A crate may either be standalone, or may have dependency on other crates. The crates for the dependencies can be local or remote. Third-party crates are typically downloaded from a centralized repository called . - The tool automatically handles the downloading of crates and their dependencies. This is conceptually equivalent to linking to C-libraries - Crate dependencies are expressed in a file called . It also defines the target type for the crate: standalone executable, static library, dynamic library (uncommon) - Reference: https://doc.rust-lang.org/cargo/reference/cargo-targets.html Cargo vs Traditional C Build Systems Dependency Management Comparison Cargo Project Structure Common Cargo Commands Example: cargo and crates - In this example, we have a standalone executable crate with no other dependencies - Use the following commands to create a new crate called - By default, will compile and run the (unoptimized) version of the crate. To execute the version, use - Note that actual binary file resides under the folder under the or folder - We might have also noticed a file called in the same folder as the source. It is automatically generated and should not be modified by hand - We will revisit the specific purpose of later",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "fn main() {",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://github.com/evcxr/evcxr"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "enough-talk-already-show-me-some-code",
+      "text": "Enough talk already: Show me some code"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-local-installation",
+      "text": "Rust Local installation"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-packages-crates",
+      "text": "Rust packages (crates)"
+    },
+    {
+      "depth": 2,
+      "slug": "cargo-vs-traditional-c-build-systems",
+      "text": "Cargo vs Traditional C Build Systems"
+    },
+    {
+      "depth": 3,
+      "slug": "dependency-management-comparison",
+      "text": "Dependency Management Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-project-structure",
+      "text": "Cargo Project Structure"
+    },
+    {
+      "depth": 3,
+      "slug": "common-cargo-commands",
+      "text": "Common Cargo Commands"
+    },
+    {
+      "depth": 1,
+      "slug": "example-cargo-and-crates",
+      "text": "Example: cargo and crates"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 2,
+  "order": 4,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 1,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "rust-local-installation",
+      "text": "Rust Local installation"
+    },
+    {
+      "depth": 2,
+      "slug": "cargo-vs-traditional-c-build-systems",
+      "text": "Cargo vs Traditional C Build Systems"
+    },
+    {
+      "depth": 3,
+      "slug": "dependency-management-comparison",
+      "text": "Dependency Management Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-project-structure",
+      "text": "Cargo Project Structure"
+    },
+    {
+      "depth": 3,
+      "slug": "common-cargo-commands",
+      "text": "Common Cargo Commands"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "c-cpp-book/src/ch02-getting-started.md",
+  "summaryLabel": "2. Getting Started",
+  "title": "Enough talk already: Show me some code",
+  "titleRaw": "Enough talk already: Show me some code",
+  "totalCodeBlockCount": 12,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 453
+}

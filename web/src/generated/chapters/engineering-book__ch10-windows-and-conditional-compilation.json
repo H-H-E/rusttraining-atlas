@@ -1,0 +1,265 @@
+{
+  "bookSlug": "engineering-book",
+  "bookTitle": "Rust Engineering Practices — Beyond cargo build",
+  "chapterId": "engineering-book:ch10-windows-and-conditional-compilation",
+  "chapterSlug": "ch10-windows-and-conditional-compilation",
+  "codeLanguages": [
+    "rust",
+    "toml",
+    "bash",
+    "text",
+    "yaml",
+    "mermaid"
+  ],
+  "content": "# Windows and Conditional Compilation 🟡\n\n> **What you'll learn:**\n> - Windows support patterns: `windows-sys`/`windows` crates, `cargo-xwin`\n> - Conditional compilation with `#[cfg]` — checked by the compiler, not the preprocessor\n> - Platform abstraction architecture: when `#[cfg]` blocks suffice vs when to use traits\n> - Cross-compiling for Windows from Linux\n>\n> **Cross-references:** [`no_std` & Features](ch09-no-std-and-feature-verification.md) — `cargo-hack` and feature verification · [Cross-Compilation](ch02-cross-compilation-one-source-many-target.md) — general cross-build setup · [Build Scripts](ch01-build-scripts-buildrs-in-depth.md) — `cfg` flags emitted by `build.rs`\n\n### Windows Support — Platform Abstractions\n\nRust's `#[cfg()]` attributes and Cargo features allow a single codebase to\ntarget both Linux and Windows cleanly. The project already\ndemonstrates this pattern in `platform::run_command`:\n\n```rust\n// Real pattern from the project — platform-specific shell invocation\npub fn exec_cmd(cmd: &str, timeout_secs: Option<u64>) -> Result<CommandResult, CommandError> {\n    #[cfg(windows)]\n    let mut child = Command::new(\"cmd\")\n        .args([\"/C\", cmd])\n        .stdout(Stdio::piped())\n        .stderr(Stdio::piped())\n        .spawn()?;\n\n    #[cfg(not(windows))]\n    let mut child = Command::new(\"sh\")\n        .args([\"-c\", cmd])\n        .stdout(Stdio::piped())\n        .stderr(Stdio::piped())\n        .spawn()?;\n\n    // ... rest is platform-independent ...\n}\n```\n\n**Available `cfg` predicates:**\n\n```rust\n// Operating system\n#[cfg(target_os = \"linux\")]         // Linux specifically\n#[cfg(target_os = \"windows\")]       // Windows\n#[cfg(target_os = \"macos\")]         // macOS\n#[cfg(unix)]                        // Linux, macOS, BSDs, etc.\n#[cfg(windows)]                     // Windows (shorthand)\n\n// Architecture\n#[cfg(target_arch = \"x86_64\")]      // x86 64-bit\n#[cfg(target_arch = \"aarch64\")]     // ARM 64-bit\n#[cfg(target_arch = \"x86\")]         // x86 32-bit\n\n// Pointer width (portable alternative to arch)\n#[cfg(target_pointer_width = \"64\")] // Any 64-bit platform\n#[cfg(target_pointer_width = \"32\")] // Any 32-bit platform\n\n// Environment / C library\n#[cfg(target_env = \"gnu\")]          // glibc\n#[cfg(target_env = \"musl\")]         // musl libc\n#[cfg(target_env = \"msvc\")]         // MSVC on Windows\n\n// Endianness\n#[cfg(target_endian = \"little\")]\n#[cfg(target_endian = \"big\")]\n\n// Combinations with any(), all(), not()\n#[cfg(all(target_os = \"linux\", target_arch = \"x86_64\"))]\n#[cfg(any(target_os = \"linux\", target_os = \"macos\"))]\n#[cfg(not(windows))]\n```\n\n### The `windows-sys` and `windows` Crates\n\nFor calling Windows APIs directly:\n\n```toml\n# Cargo.toml — use windows-sys for raw FFI (lighter, no abstraction)\n[target.'cfg(windows)'.dependencies]\nwindows-sys = { version = \"0.59\", features = [\n    \"Win32_Foundation\",\n    \"Win32_System_Services\",\n    \"Win32_System_Registry\",\n    \"Win32_System_Power\",\n] }\n# NOTE: windows-sys uses semver-incompatible releases (0.48 → 0.52 → 0.59).\n# Pin to a single minor version — each release may remove or rename API bindings.\n# Check https://github.com/microsoft/windows-rs for the latest version\n# before starting a new project.\n\n# Or use the windows crate for safe wrappers (heavier, more ergonomic)\n# windows = { version = \"0.59\", features = [...] }\n```\n\n```rust\n// src/platform/windows.rs\n#[cfg(windows)]\nmod win {\n    use windows_sys::Win32::System::Power::{\n        GetSystemPowerStatus, SYSTEM_POWER_STATUS,\n    };\n\n    pub fn get_battery_status() -> Option<u8> {\n        let mut status = SYSTEM_POWER_STATUS::default();\n        // SAFETY: GetSystemPowerStatus writes to the provided buffer.\n        // The buffer is correctly sized and aligned.\n        let ok = unsafe { GetSystemPowerStatus(&mut status) };\n        if ok != 0 {\n            Some(status.BatteryLifePercent)\n        } else {\n            None\n        }\n    }\n}\n```\n\n**`windows-sys` vs `windows` crate:**\n\n| Aspect | `windows-sys` | `windows` |\n|--------|---------------|----------|\n| API style | Raw FFI (`unsafe` calls) | Safe Rust wrappers |\n| Binary size | Minimal (just extern declarations) | Larger (wrapper code) |\n| Compile time | Fast | Slower |\n| Ergonomics | C-style, manual safety | Rust-idiomatic |\n| Error handling | Raw `BOOL` / `HRESULT` | `Result<T, windows::core::Error>` |\n| Use when | Performance-critical, thin wrapper | Application code, ease of use |\n\n### Cross-Compiling for Windows from Linux\n\n```bash\n# Option 1: MinGW (GNU ABI)\nrustup target add x86_64-pc-windows-gnu\nsudo apt install gcc-mingw-w64-x86-64\ncargo build --target x86_64-pc-windows-gnu\n# Produces a .exe — runs on Windows, links against msvcrt\n\n# Option 2: MSVC ABI via xwin (for full MSVC compatibility)\ncargo install cargo-xwin\ncargo xwin build --target x86_64-pc-windows-msvc\n# Uses Microsoft's CRT and SDK headers downloaded automatically\n\n# Option 3: Zig-based cross-compilation\ncargo zigbuild --target x86_64-pc-windows-gnu\n```\n\n**GNU vs MSVC ABI on Windows:**\n\n| Aspect | `x86_64-pc-windows-gnu` | `x86_64-pc-windows-msvc` |\n|--------|-------------------------|---------------------------|\n| Linker | MinGW `ld` | MSVC `link.exe` or `lld-link` |\n| C runtime | `msvcrt.dll` (universal) | `ucrtbase.dll` (modern) |\n| C++ interop | GCC ABI | MSVC ABI |\n| Cross-compile from Linux | Easy (MinGW) | Possible (`cargo-xwin`) |\n| Windows API support | Full | Full |\n| Debug info format | DWARF | PDB |\n| Recommended for | Simple tools, CI builds | Full Windows integration |\n\n### Conditional Compilation Patterns\n\n**Pattern 1: Platform module selection**\n\n```rust\n// src/platform/mod.rs — compile different modules per OS\n#[cfg(target_os = \"linux\")]\nmod linux;\n#[cfg(target_os = \"linux\")]\npub use linux::*;\n\n#[cfg(target_os = \"windows\")]\nmod windows;\n#[cfg(target_os = \"windows\")]\npub use windows::*;\n\n// Both modules implement the same public API:\n// pub fn get_cpu_temperature() -> Result<f64, PlatformError>\n// pub fn list_pci_devices() -> Result<Vec<PciDevice>, PlatformError>\n```\n\n**Pattern 2: Feature-gated platform support**\n\n```toml\n# Cargo.toml\n[features]\ndefault = [\"linux\"]\nlinux = []              # Linux-specific hardware access\nwindows = [\"dep:windows-sys\"]  # Windows-specific APIs\n\n[target.'cfg(windows)'.dependencies]\nwindows-sys = { version = \"0.59\", features = [...], optional = true }\n```\n\n```rust\n// Compile error if someone tries to build for Windows without the feature:\n#[cfg(all(target_os = \"windows\", not(feature = \"windows\")))]\ncompile_error!(\"Enable the 'windows' feature to build for Windows\");\n```\n\n**Pattern 3: Trait-based platform abstraction**\n\n```rust\n/// Platform-independent interface for hardware access.\npub trait HardwareAccess {\n    type Error: std::error::Error;\n\n    fn read_cpu_temperature(&self) -> Result<f64, Self::Error>;\n    fn read_gpu_temperature(&self, gpu_index: u32) -> Result<f64, Self::Error>;\n    fn list_pci_devices(&self) -> Result<Vec<PciDevice>, Self::Error>;\n    fn send_ipmi_command(&self, cmd: &IpmiCmd) -> Result<IpmiResponse, Self::Error>;\n}\n\n#[cfg(target_os = \"linux\")]\npub struct LinuxHardware;\n\n#[cfg(target_os = \"linux\")]\nimpl HardwareAccess for LinuxHardware {\n    type Error = LinuxHwError;\n\n    fn read_cpu_temperature(&self) -> Result<f64, Self::Error> {\n        // Read from /sys/class/thermal/thermal_zone0/temp\n        let raw = std::fs::read_to_string(\"/sys/class/thermal/thermal_zone0/temp\")?;\n        Ok(raw.trim().parse::<f64>()? / 1000.0)\n    }\n    // ...\n}\n\n#[cfg(target_os = \"windows\")]\npub struct WindowsHardware;\n\n#[cfg(target_os = \"windows\")]\nimpl HardwareAccess for WindowsHardware {\n    type Error = WindowsHwError;\n\n    fn read_cpu_temperature(&self) -> Result<f64, Self::Error> {\n        // Read via WMI (Win32_TemperatureProbe) or Open Hardware Monitor\n        todo!(\"WMI temperature query\")\n    }\n    // ...\n}\n\n/// Create the platform-appropriate implementation\npub fn create_hardware() -> impl HardwareAccess {\n    #[cfg(target_os = \"linux\")]\n    { LinuxHardware }\n    #[cfg(target_os = \"windows\")]\n    { WindowsHardware }\n}\n```\n\n### Platform Abstraction Architecture\n\nFor a project that targets multiple platforms, organize code into three layers:\n\n```text\n┌──────────────────────────────────────────────────┐\n│ Application Logic (platform-independent)          │\n│  diag_tool, accel_diag, network_diag, event_log, etc.      │\n│  Uses only the platform abstraction trait          │\n├──────────────────────────────────────────────────┤\n│ Platform Abstraction Layer (trait definitions)    │\n│  trait HardwareAccess { ... }                     │\n│  trait CommandRunner { ... }                      │\n│  trait FileSystem { ... }                         │\n├──────────────────────────────────────────────────┤\n│ Platform Implementations (cfg-gated)              │\n│  ┌──────────────┐  ┌──────────────┐              │\n│  │ Linux impl   │  │ Windows impl │              │\n│  │ /sys, /proc  │  │ WMI, Registry│              │\n│  │ ipmitool     │  │ ipmiutil     │              │\n│  │ lspci        │  │ devcon       │              │\n│  └──────────────┘  └──────────────┘              │\n└──────────────────────────────────────────────────┘\n```\n\n**Testing the abstraction**: Mock the platform trait for unit tests:\n\n```rust\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    struct MockHardware {\n        cpu_temp: f64,\n        gpu_temps: Vec<f64>,\n    }\n\n    impl HardwareAccess for MockHardware {\n        type Error = std::io::Error;\n\n        fn read_cpu_temperature(&self) -> Result<f64, Self::Error> {\n            Ok(self.cpu_temp)\n        }\n\n        fn read_gpu_temperature(&self, index: u32) -> Result<f64, Self::Error> {\n            self.gpu_temps.get(index as usize)\n                .copied()\n                .ok_or_else(|| std::io::Error::new(\n                    std::io::ErrorKind::NotFound,\n                    format!(\"GPU {index} not found\")\n                ))\n        }\n\n        fn list_pci_devices(&self) -> Result<Vec<PciDevice>, Self::Error> {\n            Ok(vec![]) // Mock returns empty\n        }\n\n        fn send_ipmi_command(&self, _cmd: &IpmiCmd) -> Result<IpmiResponse, Self::Error> {\n            Ok(IpmiResponse::default())\n        }\n    }\n\n    #[test]\n    fn test_thermal_check_with_mock() {\n        let hw = MockHardware {\n            cpu_temp: 75.0,\n            gpu_temps: vec![82.0, 84.0],\n        };\n        let result = run_thermal_diagnostic(&hw);\n        assert!(result.is_ok());\n    }\n}\n```\n\n### Application: Linux-First, Windows-Ready\n\nThe project is already partially Windows-ready. Use\n[`cargo-hack`](ch09-no-std-and-feature-verification.md) to verify all feature\ncombinations, and [cross-compile](ch02-cross-compilation-one-source-many-target.md)\nto test on Windows from Linux:\n\n**Already done:**\n- `platform::run_command` uses `#[cfg(windows)]` for shell selection\n- Tests use `#[cfg(windows)]` / `#[cfg(not(windows))]` for platform-appropriate\n  test commands\n\n**Recommended evolution path for Windows support:**\n\n```text\nPhase 1: Extract platform abstraction trait (current → 2 weeks)\n  ├─ Define HardwareAccess trait in core_lib\n  ├─ Wrap current Linux code behind LinuxHardware impl\n  └─ All diagnostic modules depend on trait, not Linux specifics\n\nPhase 2: Add Windows stubs (2 weeks)\n  ├─ Implement WindowsHardware with TODO stubs\n  ├─ CI builds for x86_64-pc-windows-msvc (compile check only)\n  └─ Tests pass with MockHardware on all platforms\n\nPhase 3: Windows implementation (ongoing)\n  ├─ IPMI via ipmiutil.exe or OpenIPMI Windows driver\n  ├─ GPU via accel-mgmt (accel-api.dll) — same API as Linux\n  ├─ PCIe via Windows Setup API (SetupDiEnumDeviceInfo)\n  └─ NIC via WMI (Win32_NetworkAdapter)\n```\n\n**Cross-platform CI addition:**\n\n```yaml\n# Add to CI matrix\n- target: x86_64-pc-windows-msvc\n  os: windows-latest\n  name: windows-x86_64\n```\n\nThis ensures the codebase compiles on Windows even before full Windows\nimplementation is complete — catching `cfg` mistakes early.\n\n> **Key insight**: The abstraction doesn't need to be perfect on day one.\n> Start with `#[cfg]` blocks in leaf functions (like `exec_cmd` already does),\n> then refactor to traits when you have two or more platform implementations.\n> Premature abstraction is worse than `#[cfg]` blocks.\n\n### Conditional Compilation Decision Tree\n\n```mermaid\nflowchart TD\n    START[\"Platform-specific code?\"] --> HOW_MANY{\"How many platforms?\"}\n    \n    HOW_MANY -->|\"2 (Linux + Windows)\"| CFG_BLOCKS[\"#[cfg] blocks\\nin leaf functions\"]\n    HOW_MANY -->|\"3+\"| TRAIT_APPROACH[\"Platform trait\\n+ per-platform impl\"]\n    \n    CFG_BLOCKS --> WINAPI{\"Need Windows APIs?\"}\n    WINAPI -->|\"Minimal\"| WIN_SYS[\"windows-sys\\nRaw FFI bindings\"]\n    WINAPI -->|\"Rich (COM, etc)\"| WIN_RS[\"windows crate\\nSafe idiomatic wrappers\"]\n    WINAPI -->|\"None\\n(just #[cfg])\"| NATIVE[\"cfg(windows)\\ncfg(unix)\"]\n    \n    TRAIT_APPROACH --> CI_CHECK[\"cargo-hack\\n--each-feature\"]\n    CFG_BLOCKS --> CI_CHECK\n    CI_CHECK --> XCOMPILE[\"Cross-compile in CI\\ncargo-xwin or\\nnative runners\"]\n    \n    style CFG_BLOCKS fill:#91e5a3,color:#000\n    style TRAIT_APPROACH fill:#ffd43b,color:#000\n    style WIN_SYS fill:#e3f2fd,color:#000\n    style WIN_RS fill:#e3f2fd,color:#000\n```\n\n### 🏋️ Exercises\n\n#### 🟢 Exercise 1: Platform-Conditional Module\n\nCreate a module with `#[cfg(unix)]` and `#[cfg(windows)]` implementations of a `get_hostname()` function. Verify both compile with `cargo check` and `cargo check --target x86_64-pc-windows-msvc`.\n\n<details>\n<summary>Solution</summary>\n\n```rust\n// src/hostname.rs\n#[cfg(unix)]\npub fn get_hostname() -> String {\n    use std::fs;\n    fs::read_to_string(\"/etc/hostname\")\n        .unwrap_or_else(|_| \"unknown\".to_string())\n        .trim()\n        .to_string()\n}\n\n#[cfg(windows)]\npub fn get_hostname() -> String {\n    use std::env;\n    env::var(\"COMPUTERNAME\").unwrap_or_else(|_| \"unknown\".to_string())\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn hostname_is_not_empty() {\n        let name = get_hostname();\n        assert!(!name.is_empty());\n    }\n}\n```\n\n```bash\n# Verify Linux compilation\ncargo check\n\n# Verify Windows compilation (cross-check)\nrustup target add x86_64-pc-windows-msvc\ncargo check --target x86_64-pc-windows-msvc\n```\n</details>\n\n#### 🟡 Exercise 2: Cross-Compile for Windows with cargo-xwin\n\nInstall `cargo-xwin` and build a simple binary for `x86_64-pc-windows-msvc` from Linux. Verify the output is a `.exe`.\n\n<details>\n<summary>Solution</summary>\n\n```bash\ncargo install cargo-xwin\nrustup target add x86_64-pc-windows-msvc\n\ncargo xwin build --release --target x86_64-pc-windows-msvc\n# Downloads Windows SDK headers/libs automatically\n\nfile target/x86_64-pc-windows-msvc/release/my-binary.exe\n# Output: PE32+ executable (console) x86-64, for MS Windows\n\n# You can also test with Wine:\nwine target/x86_64-pc-windows-msvc/release/my-binary.exe\n```\n</details>\n\n### Key Takeaways\n\n- Start with `#[cfg]` blocks in leaf functions; refactor to traits only when three or more platforms diverge\n- `windows-sys` is for raw FFI; the `windows` crate provides safe, idiomatic wrappers\n- `cargo-xwin` cross-compiles to Windows MSVC ABI from Linux — no Windows machine needed\n- Always check `--target x86_64-pc-windows-msvc` in CI even if you only ship on Linux\n- Combine `#[cfg]` with Cargo features for optional platform support (e.g., `feature = \"windows\"`)\n\n---\n\n",
+  "contentPlain": "Windows and Conditional Compilation 🟡 What you'll learn: - Windows support patterns: windows-sys/windows crates, cargo-xwin - Conditional compilation with #[cfg] — checked by the compiler, not the preprocessor - Platform abstraction architecture: when #[cfg] blocks suffice vs when to use traits - Cross-compiling for Windows from Linux Cross-references: nostd & Features — cargo-hack and feature verification · Cross-Compilation — general cross-build setup · Build Scripts — cfg flags emitted by build.rs Windows Support — Platform Abstractions Rust's #[cfg()] attributes and Cargo features allow a single codebase to target both Linux and Windows cleanly. The project already demonstrates this pattern in platform::runcommand: Available cfg predicates: The windows-sys and windows Crates For calling Windows APIs directly: windows-sys vs windows crate: | Aspect | windows-sys | windows | |--------|---------------|----------| | API style | Raw FFI (unsafe calls) | Safe Rust wrappers | | Binary size | Minimal (just extern declarations) | Larger (wrapper code) | | Compile time | Fast | Slower | | Ergonomics | C-style, manual safety | Rust-idiomatic | | Error handling | Raw BOOL / HRESULT | Result | | Use when | Performance-critical, thin wrapper | Application code, ease of use | Cross-Compiling for Windows from Linux GNU vs MSVC ABI on Windows: | Aspect | x8664-pc-windows-gnu | x8664-pc-windows-msvc | |--------|-------------------------|---------------------------| | Linker | MinGW ld | MSVC link.exe or lld-link | | C runtime | msvcrt.dll (universal) | ucrtbase.dll (modern) | | C++ interop | GCC ABI | MSVC ABI | | Cross-compile from Linux | Easy (MinGW) | Possible (cargo-xwin) | | Windows API support | Full | Full | | Debug info format | DWARF | PDB | | Recommended for | Simple tools, CI builds | Full Windows integration | Conditional Compilation Patterns Pattern 1: Platform module selection Pattern 2: Feature-gated platform support Pattern 3: Trait-based platform abstraction Platform Abstraction Architecture For a project that targets multiple platforms, organize code into three layers: Testing the abstraction: Mock the platform trait for unit tests: Application: Linux-First, Windows-Ready The project is already partially Windows-ready. Use cargo-hack to verify all feature combinations, and cross-compile to test on Windows from Linux: Already done: - platform::runcommand uses #[cfg(windows)] for shell selection - Tests use #[cfg(windows)] / #[cfg(not(windows))] for platform-appropriate test commands Recommended evolution path for Windows support: Cross-platform CI addition: This ensures the codebase compiles on Windows even before full Windows implementation is complete — catching cfg mistakes early. Key insight: The abstraction doesn't need to be perfect on day one. Start with #[cfg] blocks in leaf functions (like execcmd already does), then refactor to traits when you have two or more platform implementations. Premature abstraction is worse than #[cfg] blocks. Conditional Compilation Decision Tree 🏋️ Exercises 🟢 Exercise 1: Platform-Conditional Module Create a module with #[cfg(unix)] and #[cfg(windows)] implementations of a gethostname() function. Verify both compile with cargo check and cargo check --target x8664-pc-windows-msvc. Solution 🟡 Exercise 2: Cross-Compile for Windows with cargo-xwin Install cargo-xwin and build a simple binary for x8664-pc-windows-msvc from Linux. Verify the output is a .exe. Solution Key Takeaways - Start with #[cfg] blocks in leaf functions; refactor to traits only when three or more platforms diverge - windows-sys is for raw FFI; the windows crate provides safe, idiomatic wrappers - cargo-xwin cross-compiles to Windows MSVC ABI from Linux — no Windows machine needed - Always check --target x8664-pc-windows-msvc in CI even if you only ship on Linux - Combine #[cfg] with Cargo features for optional platform support (e.g., feature = \"windows\") ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "windows-and-conditional-compilation-",
+      "text": "Windows and Conditional Compilation 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "windows-support--platform-abstractions",
+      "text": "Windows Support — Platform Abstractions"
+    },
+    {
+      "depth": 3,
+      "slug": "the-windows-sys-and-windows-crates",
+      "text": "The windows-sys and windows Crates"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml--use-windows-sys-for-raw-ffi-lighter-no-abstraction",
+      "text": "Cargo.toml — use windows-sys for raw FFI (lighter, no abstraction)"
+    },
+    {
+      "depth": 1,
+      "slug": "note-windows-sys-uses-semver-incompatible-releases-048--052--059",
+      "text": "NOTE: windows-sys uses semver-incompatible releases (0.48 → 0.52 → 0.59)."
+    },
+    {
+      "depth": 1,
+      "slug": "pin-to-a-single-minor-version--each-release-may-remove-or-rename-api-bindings",
+      "text": "Pin to a single minor version — each release may remove or rename API bindings."
+    },
+    {
+      "depth": 1,
+      "slug": "check-httpsgithubcommicrosoftwindows-rs-for-the-latest-version",
+      "text": "Check https://github.com/microsoft/windows-rs for the latest version"
+    },
+    {
+      "depth": 1,
+      "slug": "before-starting-a-new-project",
+      "text": "before starting a new project."
+    },
+    {
+      "depth": 1,
+      "slug": "or-use-the-windows-crate-for-safe-wrappers-heavier-more-ergonomic",
+      "text": "Or use the windows crate for safe wrappers (heavier, more ergonomic)"
+    },
+    {
+      "depth": 1,
+      "slug": "windows---version--059-features---",
+      "text": "windows = { version = \"0.59\", features = [...] }"
+    },
+    {
+      "depth": 3,
+      "slug": "cross-compiling-for-windows-from-linux",
+      "text": "Cross-Compiling for Windows from Linux"
+    },
+    {
+      "depth": 1,
+      "slug": "option-1-mingw-gnu-abi",
+      "text": "Option 1: MinGW (GNU ABI)"
+    },
+    {
+      "depth": 1,
+      "slug": "produces-a-exe--runs-on-windows-links-against-msvcrt",
+      "text": "Produces a .exe — runs on Windows, links against msvcrt"
+    },
+    {
+      "depth": 1,
+      "slug": "option-2-msvc-abi-via-xwin-for-full-msvc-compatibility",
+      "text": "Option 2: MSVC ABI via xwin (for full MSVC compatibility)"
+    },
+    {
+      "depth": 1,
+      "slug": "uses-microsofts-crt-and-sdk-headers-downloaded-automatically",
+      "text": "Uses Microsoft's CRT and SDK headers downloaded automatically"
+    },
+    {
+      "depth": 1,
+      "slug": "option-3-zig-based-cross-compilation",
+      "text": "Option 3: Zig-based cross-compilation"
+    },
+    {
+      "depth": 3,
+      "slug": "conditional-compilation-patterns",
+      "text": "Conditional Compilation Patterns"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "platform-abstraction-architecture",
+      "text": "Platform Abstraction Architecture"
+    },
+    {
+      "depth": 3,
+      "slug": "application-linux-first-windows-ready",
+      "text": "Application: Linux-First, Windows-Ready"
+    },
+    {
+      "depth": 1,
+      "slug": "add-to-ci-matrix",
+      "text": "Add to CI matrix"
+    },
+    {
+      "depth": 3,
+      "slug": "conditional-compilation-decision-tree",
+      "text": "Conditional Compilation Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-platform-conditional-module",
+      "text": "🟢 Exercise 1: Platform-Conditional Module"
+    },
+    {
+      "depth": 1,
+      "slug": "verify-linux-compilation",
+      "text": "Verify Linux compilation"
+    },
+    {
+      "depth": 1,
+      "slug": "verify-windows-compilation-cross-check",
+      "text": "Verify Windows compilation (cross-check)"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-cross-compile-for-windows-with-cargo-xwin",
+      "text": "🟡 Exercise 2: Cross-Compile for Windows with cargo-xwin"
+    },
+    {
+      "depth": 1,
+      "slug": "downloads-windows-sdk-headerslibs-automatically",
+      "text": "Downloads Windows SDK headers/libs automatically"
+    },
+    {
+      "depth": 1,
+      "slug": "output-pe32-executable-console-x86-64-for-ms-windows",
+      "text": "Output: PE32+ executable (console) x86-64, for MS Windows"
+    },
+    {
+      "depth": 1,
+      "slug": "you-can-also-test-with-wine",
+      "text": "You can also test with Wine:"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/engineering-book/ch09-no-std-and-feature-verification",
+    "/books/engineering-book/ch02-cross-compilation-one-source-many-target",
+    "/books/engineering-book/ch01-build-scripts-buildrs-in-depth"
+  ],
+  "mermaidCount": 1,
+  "order": 11,
+  "partTitle": "Part III — Harden & Optimize",
+  "pathSlug": "engineering",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 8,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "windows-support--platform-abstractions",
+      "text": "Windows Support — Platform Abstractions"
+    },
+    {
+      "depth": 3,
+      "slug": "the-windows-sys-and-windows-crates",
+      "text": "The windows-sys and windows Crates"
+    },
+    {
+      "depth": 3,
+      "slug": "cross-compiling-for-windows-from-linux",
+      "text": "Cross-Compiling for Windows from Linux"
+    },
+    {
+      "depth": 3,
+      "slug": "conditional-compilation-patterns",
+      "text": "Conditional Compilation Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "platform-abstraction-architecture",
+      "text": "Platform Abstraction Architecture"
+    },
+    {
+      "depth": 3,
+      "slug": "application-linux-first-windows-ready",
+      "text": "Application: Linux-First, Windows-Ready"
+    },
+    {
+      "depth": 3,
+      "slug": "conditional-compilation-decision-tree",
+      "text": "Conditional Compilation Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-platform-conditional-module",
+      "text": "🟢 Exercise 1: Platform-Conditional Module"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-cross-compile-for-windows-with-cargo-xwin",
+      "text": "🟡 Exercise 2: Cross-Compile for Windows with cargo-xwin"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "engineering-book/src/ch10-windows-and-conditional-compilation.md",
+  "summaryLabel": "10. Windows and Conditional Compilation",
+  "title": "Windows and Conditional Compilation",
+  "titleRaw": "Windows and Conditional Compilation 🟡",
+  "totalCodeBlockCount": 34,
+  "whatYouWillLearn": [
+    "Windows support patterns: windows-sys/windows crates, cargo-xwin",
+    "Conditional compilation with #[cfg] — checked by the compiler, not the preprocessor",
+    "Platform abstraction architecture: when #[cfg] blocks suffice vs when to use traits",
+    "Cross-compiling for Windows from Linux"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 579
+}

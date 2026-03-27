@@ -1,0 +1,175 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch12-unsafe-rust-controlled-danger",
+  "chapterSlug": "ch12-unsafe-rust-controlled-danger",
+  "codeLanguages": [
+    "rust",
+    "mermaid"
+  ],
+  "content": "# 11. Unsafe Rust — Controlled Danger 🔴\n\n> **What you'll learn:**\n> - The five unsafe superpowers and when each is needed\n> - Writing sound abstractions: safe API, unsafe internals\n> - FFI patterns for calling C from Rust (and back)\n> - Common UB pitfalls and arena/slab allocator patterns\n\n## The Five Unsafe Superpowers\n\n`unsafe` unlocks five operations that the compiler can't verify:\n\n```rust\n// SAFETY: each operation is explained inline below.\nunsafe {\n    // 1. Dereference a raw pointer\n    let ptr: *const i32 = &42;\n    let value = *ptr; // Could be a dangling/null pointer\n\n    // 2. Call an unsafe function\n    let layout = std::alloc::Layout::new::<u64>();\n    let mem = std::alloc::alloc(layout);\n\n    // 3. Access a mutable static variable\n    static mut COUNTER: u32 = 0;\n    COUNTER += 1; // Data race if multiple threads access\n\n    // 4. Implement an unsafe trait\n    // unsafe impl Send for MyType {}\n\n    // 5. Access fields of a union\n    // union IntOrFloat { i: i32, f: f32 }\n    // let u = IntOrFloat { i: 42 };\n    // let f = u.f; // Reinterpret bits — could be garbage\n}\n```\n\n> **Key principle**: `unsafe` doesn't turn off the borrow checker or type system.\n> It only unlocks these five specific capabilities. All other Rust rules still apply.\n\n### Writing Sound Abstractions\n\nThe purpose of `unsafe` is to build **safe abstractions** around unsafe operations:\n\n```rust\n/// A fixed-capacity stack-allocated buffer.\n/// All public methods are safe — the unsafe is encapsulated.\npub struct StackBuf<T, const N: usize> {\n    data: [std::mem::MaybeUninit<T>; N],\n    len: usize,\n}\n\nimpl<T, const N: usize> StackBuf<T, N> {\n    pub fn new() -> Self {\n        StackBuf {\n            // Each element is individually MaybeUninit — no unsafe needed.\n            // `const { ... }` blocks (Rust 1.79+) let us repeat a non-Copy\n            // const expression N times.\n            data: [const { std::mem::MaybeUninit::uninit() }; N],\n            len: 0,\n        }\n    }\n\n    pub fn push(&mut self, value: T) -> Result<(), T> {\n        if self.len >= N {\n            return Err(value); // Buffer full — return value to caller\n        }\n        // SAFETY: len < N, so data[len] is within bounds.\n        // We write a valid T into the MaybeUninit slot.\n        self.data[self.len] = std::mem::MaybeUninit::new(value);\n        self.len += 1;\n        Ok(())\n    }\n\n    pub fn get(&self, index: usize) -> Option<&T> {\n        if index < self.len {\n            // SAFETY: index < len, and data[0..len] are all initialized.\n            Some(unsafe { self.data[index].assume_init_ref() })\n        } else {\n            None\n        }\n    }\n}\n\nimpl<T, const N: usize> Drop for StackBuf<T, N> {\n    fn drop(&mut self) {\n        // SAFETY: data[0..len] are initialized — drop them properly.\n        for i in 0..self.len {\n            unsafe { self.data[i].assume_init_drop(); }\n        }\n    }\n}\n```\n\n**The three rules of sound unsafe code**:\n1. **Document invariants** — every `// SAFETY:` comment explains why the operation is valid\n2. **Encapsulate** — the unsafe is inside a safe API; users can't trigger UB\n3. **Minimize** — only the smallest possible block is `unsafe`\n\n### FFI Patterns: Calling C from Rust\n\n```rust\n// Declare the C function signature:\nextern \"C\" {\n    fn strlen(s: *const std::ffi::c_char) -> usize;\n    fn printf(format: *const std::ffi::c_char, ...) -> std::ffi::c_int;\n}\n\n// Safe wrapper:\nfn safe_strlen(s: &str) -> usize {\n    let c_string = std::ffi::CString::new(s).expect(\"string contains null byte\");\n    // SAFETY: c_string is a valid null-terminated string, alive for the call.\n    unsafe { strlen(c_string.as_ptr()) }\n}\n\n// Calling Rust from C (export a function):\n#[no_mangle]\npub extern \"C\" fn rust_add(a: i32, b: i32) -> i32 {\n    a + b\n}\n```\n\n**Common FFI types**:\n\n| Rust | C | Notes |\n|------|---|-------|\n| `i32` / `u32` | `int32_t` / `uint32_t` | Fixed-width, safe |\n| `*const T` / `*mut T` | `const T*` / `T*` | Raw pointers |\n| `std::ffi::CStr` | `const char*` (borrowed) | Null-terminated, borrowed |\n| `std::ffi::CString` | `char*` (owned) | Null-terminated, owned |\n| `std::ffi::c_void` | `void` | Opaque pointer target |\n| `Option<fn(...)>` | Nullable function pointer | `None` = NULL |\n\n### Common UB Pitfalls\n\n| Pitfall | Example | Why It's UB |\n|---------|---------|------------|\n| Null dereference | `*std::ptr::null::<i32>()` | Dereferencing null is always UB |\n| Dangling pointer | Dereference after `drop()` | Memory may be reused |\n| Data race | Two threads write to `static mut` | Unsynchronized concurrent writes |\n| Wrong `assume_init` | `MaybeUninit::<String>::uninit().assume_init()` | Reading uninitialized memory. **Note**: `[const { MaybeUninit::uninit() }; N]` (Rust 1.79+) is the safe way to create an array of `MaybeUninit` — no `unsafe` or `assume_init` needed (see `StackBuf::new()` above). |\n| Aliasing violation | Creating two `&mut` to same data | Violates Rust's aliasing model |\n| Invalid enum value | `std::mem::transmute::<u8, bool>(2)` | `bool` can only be 0 or 1 |\n\n> **When to use `unsafe` in production**:\n> - FFI boundaries (calling C/C++ code)\n> - Performance-critical inner loops (avoid bounds checks)\n> - Building primitives (`Vec`, `HashMap` — these use unsafe internally)\n> - Never in application logic if you can avoid it\n\n### Custom Allocators — Arena and Slab Patterns\n\nIn C, you'd write custom `malloc()` replacements for specific allocation patterns —\narena allocators that free everything at once, slab allocators for fixed-size objects,\nor pool allocators for high-throughput systems. Rust provides the same power through\nthe `GlobalAlloc` trait and allocator crates, with the added benefit of lifetime-scoped\narenas that **prevent use-after-free at compile time**.\n\n#### Arena Allocators — Bulk Allocation, Bulk Free\n\nAn arena allocates by bumping a pointer forward. Individual items can't be freed —\nthe entire arena is freed at once. This is perfect for request-scoped or\nframe-scoped allocations:\n\n```rust\nuse bumpalo::Bump;\n\nfn process_sensor_frame(raw_data: &[u8]) {\n    // Create an arena for this frame's allocations\n    let arena = Bump::new();\n\n    // Allocate objects in the arena — ~2ns each (just a pointer bump)\n    let header = arena.alloc(parse_header(raw_data));\n    let readings: &mut [f32] = arena.alloc_slice_fill_default(header.sensor_count);\n\n    for (i, chunk) in raw_data[header.payload_offset..].chunks(4).enumerate() {\n        if i < readings.len() {\n            readings[i] = f32::from_le_bytes(chunk.try_into().unwrap());\n        }\n    }\n\n    // Use readings...\n    let avg = readings.iter().sum::<f32>() / readings.len() as f32;\n    println!(\"Frame avg: {avg:.2}\");\n\n    // `arena` drops here — ALL allocations freed at once in O(1)\n    // No per-object destructor overhead, no fragmentation\n}\n# fn parse_header(_: &[u8]) -> Header { Header { sensor_count: 4, payload_offset: 8 } }\n# struct Header { sensor_count: usize, payload_offset: usize }\n```\n\n**Arena vs standard allocator**:\n\n| Aspect | `Vec::new()` / `Box::new()` | `Bump` arena |\n|--------|---------------------------|--------------|\n| Alloc speed | ~25ns (malloc) | ~2ns (pointer bump) |\n| Free speed | Per-object destructor | O(1) bulk free |\n| Fragmentation | Yes (long-lived processes) | None within arena |\n| Lifetime safety | Heap — freed on `Drop` | Arena reference — compile-time scoped |\n| Use case | General purpose | Request/frame/batch processing |\n\n#### `typed-arena` — Type-Safe Arena\n\nWhen all arena objects are the same type, `typed-arena` provides a simpler API\nthat returns references with the arena's lifetime:\n\n```rust\nuse typed_arena::Arena;\n\nstruct AstNode<'a> {\n    value: i32,\n    children: Vec<&'a AstNode<'a>>,\n}\n\nfn build_tree() {\n    let arena: Arena<AstNode<'_>> = Arena::new();\n\n    // Allocate nodes — returns &AstNode tied to arena's lifetime\n    let root = arena.alloc(AstNode { value: 1, children: vec![] });\n    let left = arena.alloc(AstNode { value: 2, children: vec![] });\n    let right = arena.alloc(AstNode { value: 3, children: vec![] });\n\n    // Build the tree — all references valid as long as `arena` lives\n    // (Mutable access requires interior mutability for truly mutable trees)\n\n    println!(\"Root: {}, Left: {}, Right: {}\", root.value, left.value, right.value);\n\n    // `arena` drops here — all nodes freed at once\n}\n```\n\n#### Slab Allocators — Fixed-Size Object Pools\n\nA slab allocator pre-allocates a pool of fixed-size slots. Objects are allocated\nand returned individually, but all slots are the same size — eliminating\nfragmentation and enabling O(1) alloc/free:\n\n```rust\nuse slab::Slab;\n\nstruct Connection {\n    id: u64,\n    buffer: [u8; 1024],\n    active: bool,\n}\n\nfn connection_pool_example() {\n    // Pre-allocate a slab for connections\n    let mut connections: Slab<Connection> = Slab::with_capacity(256);\n\n    // Insert returns a key (usize index) — O(1)\n    let key1 = connections.insert(Connection {\n        id: 1001,\n        buffer: [0; 1024],\n        active: true,\n    });\n\n    let key2 = connections.insert(Connection {\n        id: 1002,\n        buffer: [0; 1024],\n        active: true,\n    });\n\n    // Access by key — O(1)\n    if let Some(conn) = connections.get_mut(key1) {\n        conn.buffer[0..5].copy_from_slice(b\"hello\");\n    }\n\n    // Remove returns the value — O(1), slot is reused for next insert\n    let removed = connections.remove(key2);\n    assert_eq!(removed.id, 1002);\n\n    // Next insert reuses the freed slot — no fragmentation\n    let key3 = connections.insert(Connection {\n        id: 1003,\n        buffer: [0; 1024],\n        active: true,\n    });\n    assert_eq!(key3, key2); // Same slot reused!\n}\n```\n\n#### Implementing a Minimal Arena (for `no_std`)\n\nFor bare-metal environments where you can't pull in `bumpalo`, here's a\nminimal arena built on `unsafe`:\n\n```rust\n#![cfg_attr(not(test), no_std)]\n\nuse core::alloc::Layout;\nuse core::cell::{Cell, UnsafeCell};\n\n/// A simple bump allocator backed by a fixed-size byte array.\n/// Not thread-safe — use per-core or with a lock for multi-threaded contexts.\n///\n/// **Important**: Like `bumpalo`, this arena does NOT call destructors on\n/// allocated items when the arena is dropped. Types with `Drop` impls will\n/// leak their resources (file handles, sockets, etc.). Only allocate types\n/// without meaningful `Drop` impls, or manually drop them before the arena.\npub struct FixedArena<const N: usize> {\n    // UnsafeCell is REQUIRED here: we mutate `buf` through `&self`.\n    // Without UnsafeCell, casting &self.buf to *mut u8 would be UB\n    // (violates Rust's aliasing model — shared ref implies immutable).\n    buf: UnsafeCell<[u8; N]>,\n    offset: Cell<usize>, // Interior mutability for &self allocation\n}\n\nimpl<const N: usize> FixedArena<N> {\n    pub const fn new() -> Self {\n        FixedArena {\n            buf: UnsafeCell::new([0; N]),\n            offset: Cell::new(0),\n        }\n    }\n\n    /// Allocate a `T` in the arena. Returns `None` if out of space.\n    pub fn alloc<T>(&self, value: T) -> Option<&mut T> {\n        let layout = Layout::new::<T>();\n        let current = self.offset.get();\n\n        // Align up\n        let aligned = (current + layout.align() - 1) & !(layout.align() - 1);\n        let new_offset = aligned + layout.size();\n\n        if new_offset > N {\n            return None; // Arena full\n        }\n\n        self.offset.set(new_offset);\n\n        // SAFETY:\n        // - `aligned` is within `buf` bounds (checked above)\n        // - Alignment is correct (aligned to T's requirement)\n        // - No aliasing: each alloc returns a unique, non-overlapping region\n        // - UnsafeCell grants permission to mutate through &self\n        // - The arena outlives the returned reference (caller must ensure)\n        let ptr = unsafe {\n            let base = (self.buf.get() as *mut u8).add(aligned);\n            let typed = base as *mut T;\n            typed.write(value);\n            &mut *typed\n        };\n\n        Some(ptr)\n    }\n\n    /// Reset the arena — invalidates all previous allocations.\n    ///\n    /// # Safety\n    /// Caller must ensure no references to arena-allocated data exist.\n    pub unsafe fn reset(&self) {\n        self.offset.set(0);\n    }\n\n    pub fn used(&self) -> usize {\n        self.offset.get()\n    }\n\n    pub fn remaining(&self) -> usize {\n        N - self.offset.get()\n    }\n}\n```\n\n#### Choosing an Allocator Strategy\n\n> **Note**: The diagram below uses Mermaid syntax. It renders on GitHub and in\n> tools that support Mermaid (mdBook with `mermaid` plugin, VS Code with\n> Mermaid extension). In plain Markdown viewers, you'll see the raw source.\n\n```mermaid\ngraph TD\n    A[\"What's your allocation pattern?\"] --> B{All same type?}\n    A --> I{\"Environment?\"}\n    B -->|Yes| C{Need individual free?}\n    B -->|No| D{Need individual free?}\n    C -->|Yes| E[\"<b>Slab</b><br/>slab crate<br/>O(1) alloc + free<br/>Index-based access\"]\n    C -->|No| F[\"<b>typed-arena</b><br/>Bulk alloc, bulk free<br/>Lifetime-scoped refs\"]\n    D -->|Yes| G[\"<b>Standard allocator</b><br/>Box, Vec, etc.<br/>General-purpose malloc\"]\n    D -->|No| H[\"<b>Bump arena</b><br/>bumpalo crate<br/>~2ns alloc, O(1) bulk free\"]\n    \n    I -->|no_std| J[\"FixedArena (custom)<br/>or embedded-alloc\"]\n    I -->|std| K[\"bumpalo / typed-arena / slab\"]\n    \n    style E fill:#91e5a3,color:#000\n    style F fill:#91e5a3,color:#000\n    style G fill:#89CFF0,color:#000\n    style H fill:#91e5a3,color:#000\n    style J fill:#ffa07a,color:#000\n    style K fill:#91e5a3,color:#000\n```\n\n| C Pattern | Rust Equivalent | Key Advantage |\n|-----------|----------------|---------------|\n| Custom `malloc()` pool | `#[global_allocator]` impl | Type-safe, debuggable |\n| `obstack` (GNU) | `bumpalo::Bump` | Lifetime-scoped, no use-after-free |\n| Kernel slab (`kmem_cache`) | `slab::Slab<T>` | Type-safe, index-based |\n| Stack-allocated temp buffer | `FixedArena<N>` (above) | No heap, `const` constructible |\n| `alloca()` | `[T; N]` or `SmallVec` | Compile-time sized, no UB |\n\n> **Cross-reference**: For bare-metal allocator setup (`#[global_allocator]` with\n> `embedded-alloc`), see the *Rust Training for C Programmers*, Chapter 15.1\n> \"Global Allocator Setup\" which covers the embedded-specific bootstrapping.\n\n> **Key Takeaways — Unsafe Rust**\n> - Document invariants (`SAFETY:` comments), encapsulate behind safe APIs, minimize unsafe scope\n> - `[const { MaybeUninit::uninit() }; N]` (Rust 1.79+) replaces the old `assume_init` anti-pattern\n> - FFI requires `extern \"C\"`, `#[repr(C)]`, and careful null/lifetime handling\n> - Arena and slab allocators trade general-purpose flexibility for allocation speed\n\n> **See also:** [Ch 4 — PhantomData](ch04-phantomdata-types-that-carry-no-data.md) for variance and drop-check interactions with unsafe code. [Ch 8 — Smart Pointers](ch08-smart-pointers-and-interior-mutability.md) for Pin and self-referential types.\n\n---\n\n### Exercise: Safe Wrapper around Unsafe ★★★ (~45 min)\n\nWrite a `FixedVec<T, const N: usize>` — a fixed-capacity, stack-allocated vector.\nRequirements:\n- `push(&mut self, value: T) -> Result<(), T>` returns `Err(value)` when full\n- `pop(&mut self) -> Option<T>` returns and removes the last element\n- `as_slice(&self) -> &[T]` borrows initialized elements\n- All public methods must be safe; all unsafe must be encapsulated with `SAFETY:` comments\n- `Drop` must clean up initialized elements\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::mem::MaybeUninit;\n\npub struct FixedVec<T, const N: usize> {\n    data: [MaybeUninit<T>; N],\n    len: usize,\n}\n\nimpl<T, const N: usize> FixedVec<T, N> {\n    pub fn new() -> Self {\n        FixedVec {\n            data: [const { MaybeUninit::uninit() }; N],\n            len: 0,\n        }\n    }\n\n    pub fn push(&mut self, value: T) -> Result<(), T> {\n        if self.len >= N { return Err(value); }\n        // SAFETY: len < N, so data[len] is within bounds.\n        self.data[self.len] = MaybeUninit::new(value);\n        self.len += 1;\n        Ok(())\n    }\n\n    pub fn pop(&mut self) -> Option<T> {\n        if self.len == 0 { return None; }\n        self.len -= 1;\n        // SAFETY: data[len] was initialized (len was > 0 before decrement).\n        Some(unsafe { self.data[self.len].assume_init_read() })\n    }\n\n    pub fn as_slice(&self) -> &[T] {\n        // SAFETY: data[0..len] are all initialized, and MaybeUninit<T>\n        // has the same layout as T.\n        unsafe { std::slice::from_raw_parts(self.data.as_ptr() as *const T, self.len) }\n    }\n\n    pub fn len(&self) -> usize { self.len }\n    pub fn is_empty(&self) -> bool { self.len == 0 }\n}\n\nimpl<T, const N: usize> Drop for FixedVec<T, N> {\n    fn drop(&mut self) {\n        // SAFETY: data[0..len] are initialized — drop each one.\n        for i in 0..self.len {\n            unsafe { self.data[i].assume_init_drop(); }\n        }\n    }\n}\n\nfn main() {\n    let mut v = FixedVec::<String, 4>::new();\n    v.push(\"hello\".into()).unwrap();\n    v.push(\"world\".into()).unwrap();\n    assert_eq!(v.as_slice(), &[\"hello\", \"world\"]);\n    assert_eq!(v.pop(), Some(\"world\".into()));\n    assert_eq!(v.len(), 1);\n}\n```\n\n</details>\n\n***\n\n",
+  "contentPlain": "11. Unsafe Rust — Controlled Danger 🔴 What you'll learn: - The five unsafe superpowers and when each is needed - Writing sound abstractions: safe API, unsafe internals - FFI patterns for calling C from Rust (and back) - Common UB pitfalls and arena/slab allocator patterns The Five Unsafe Superpowers unsafe unlocks five operations that the compiler can't verify: Key principle: unsafe doesn't turn off the borrow checker or type system. It only unlocks these five specific capabilities. All other Rust rules still apply. Writing Sound Abstractions The purpose of unsafe is to build safe abstractions around unsafe operations: The three rules of sound unsafe code: 1. Document invariants — every // SAFETY: comment explains why the operation is valid 2. Encapsulate — the unsafe is inside a safe API; users can't trigger UB 3. Minimize — only the smallest possible block is unsafe FFI Patterns: Calling C from Rust Common FFI types: | Rust | C | Notes | |------|---|-------| | i32 / u32 | int32t / uint32t | Fixed-width, safe | | const T / mut T | const T / T | Raw pointers | | std::ffi::CStr | const char (borrowed) | Null-terminated, borrowed | | std::ffi::CString | char (owned) | Null-terminated, owned | | std::ffi::cvoid | void | Opaque pointer target | | Option | Nullable function pointer | None = NULL | Common UB Pitfalls | Pitfall | Example | Why It's UB | |---------|---------|------------| | Null dereference | std::ptr::null:: () | Dereferencing null is always UB | | Dangling pointer | Dereference after drop() | Memory may be reused | | Data race | Two threads write to static mut | Unsynchronized concurrent writes | | Wrong assumeinit | MaybeUninit:: ::uninit().assumeinit() | Reading uninitialized memory. Note: [const { MaybeUninit::uninit() }; N] (Rust 1.79+) is the safe way to create an array of MaybeUninit — no unsafe or assumeinit needed (see StackBuf::new() above). | | Aliasing violation | Creating two &mut to same data | Violates Rust's aliasing model | | Invalid enum value | std::mem::transmute:: (2) | bool can only be 0 or 1 | When to use unsafe in production: - FFI boundaries (calling C/C++ code) - Performance-critical inner loops (avoid bounds checks) - Building primitives (Vec, HashMap — these use unsafe internally) - Never in application logic if you can avoid it Custom Allocators — Arena and Slab Patterns In C, you'd write custom malloc() replacements for specific allocation patterns — arena allocators that free everything at once, slab allocators for fixed-size objects, or pool allocators for high-throughput systems. Rust provides the same power through the GlobalAlloc trait and allocator crates, with the added benefit of lifetime-scoped arenas that prevent use-after-free at compile time. Arena Allocators — Bulk Allocation, Bulk Free An arena allocates by bumping a pointer forward. Individual items can't be freed — the entire arena is freed at once. This is perfect for request-scoped or frame-scoped allocations: Arena vs standard allocator: | Aspect | Vec::new() / Box::new() | Bump arena | |--------|---------------------------|--------------| | Alloc speed | 25ns (malloc) | 2ns (pointer bump) | | Free speed | Per-object destructor | O(1) bulk free | | Fragmentation | Yes (long-lived processes) | None within arena | | Lifetime safety | Heap — freed on Drop | Arena reference — compile-time scoped | | Use case | General purpose | Request/frame/batch processing | typed-arena — Type-Safe Arena When all arena objects are the same type, typed-arena provides a simpler API that returns references with the arena's lifetime: Slab Allocators — Fixed-Size Object Pools A slab allocator pre-allocates a pool of fixed-size slots. Objects are allocated and returned individually, but all slots are the same size — eliminating fragmentation and enabling O(1) alloc/free: Implementing a Minimal Arena (for nostd) For bare-metal environments where you can't pull in bumpalo, here's a minimal arena built on unsafe: Choosing an Allocator Strategy Note: The diagram below uses Mermaid syntax. It renders on GitHub and in tools that support Mermaid (mdBook with mermaid plugin, VS Code with Mermaid extension). In plain Markdown viewers, you'll see the raw source. | C Pattern | Rust Equivalent | Key Advantage | |-----------|----------------|---------------| | Custom malloc() pool | #[globalallocator] impl | Type-safe, debuggable | | obstack (GNU) | bumpalo::Bump | Lifetime-scoped, no use-after-free | | Kernel slab (kmemcache) | slab::Slab | Type-safe, index-based | | Stack-allocated temp buffer | FixedArena (above) | No heap, const constructible | | alloca() | [T; N] or SmallVec | Compile-time sized, no UB | Cross-reference: For bare-metal allocator setup (#[globalallocator] with embedded-alloc), see the Rust Training for C Programmers, Chapter 15.1 \"Global Allocator Setup\" which covers the embedded-specific bootstrapping. Key Takeaways — Unsafe Rust - Document invariants (SAFETY: comments), encapsulate behind safe APIs, minimize unsafe scope - [const { MaybeUninit::uninit() }; N] (Rust 1.79+) replaces the old assumeinit anti-pattern - FFI requires extern \"C\", #[repr(C)], and careful null/lifetime handling - Arena and slab allocators trade general-purpose flexibility for allocation speed See also: Ch 4 — PhantomData for variance and drop-check interactions with unsafe code. Ch 8 — Smart Pointers for Pin and self-referential types. --- Exercise: Safe Wrapper around Unsafe ★★★ (45 min) Write a FixedVec — a fixed-capacity, stack-allocated vector. Requirements: - push(&mut self, value: T) -> Result returns Err(value) when full - pop(&mut self) -> Option returns and removes the last element - asslice(&self) -> &[T] borrows initialized elements - All public methods must be safe; all unsafe must be encapsulated with SAFETY: comments - Drop must clean up initialized elements 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "advanced",
+  "excerpt": "unsafe unlocks five operations that the compiler can't verify:",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "11-unsafe-rust--controlled-danger-",
+      "text": "11. Unsafe Rust — Controlled Danger 🔴"
+    },
+    {
+      "depth": 2,
+      "slug": "the-five-unsafe-superpowers",
+      "text": "The Five Unsafe Superpowers"
+    },
+    {
+      "depth": 3,
+      "slug": "writing-sound-abstractions",
+      "text": "Writing Sound Abstractions"
+    },
+    {
+      "depth": 3,
+      "slug": "ffi-patterns-calling-c-from-rust",
+      "text": "FFI Patterns: Calling C from Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "common-ub-pitfalls",
+      "text": "Common UB Pitfalls"
+    },
+    {
+      "depth": 3,
+      "slug": "custom-allocators--arena-and-slab-patterns",
+      "text": "Custom Allocators — Arena and Slab Patterns"
+    },
+    {
+      "depth": 4,
+      "slug": "arena-allocators--bulk-allocation-bulk-free",
+      "text": "Arena Allocators — Bulk Allocation, Bulk Free"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-parse_header_-u8---header--header--sensor_count-4-payload_offset-8--",
+      "text": "fn parse_header(_: &[u8]) -> Header { Header { sensor_count: 4, payload_offset: 8 } }"
+    },
+    {
+      "depth": 1,
+      "slug": "struct-header--sensor_count-usize-payload_offset-usize-",
+      "text": "struct Header { sensor_count: usize, payload_offset: usize }"
+    },
+    {
+      "depth": 4,
+      "slug": "typed-arena--type-safe-arena",
+      "text": "typed-arena — Type-Safe Arena"
+    },
+    {
+      "depth": 4,
+      "slug": "slab-allocators--fixed-size-object-pools",
+      "text": "Slab Allocators — Fixed-Size Object Pools"
+    },
+    {
+      "depth": 4,
+      "slug": "implementing-a-minimal-arena-for-no_std",
+      "text": "Implementing a Minimal Arena (for no_std)"
+    },
+    {
+      "depth": 4,
+      "slug": "choosing-an-allocator-strategy",
+      "text": "Choosing an Allocator Strategy"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-safe-wrapper-around-unsafe--45-min",
+      "text": "Exercise: Safe Wrapper around Unsafe ★★★ (~45 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch04-phantomdata-types-that-carry-no-data",
+    "/books/rust-patterns-book/ch08-smart-pointers-and-interior-mutability"
+  ],
+  "mermaidCount": 1,
+  "order": 13,
+  "partTitle": "Part III: Systems & Production",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 4,
+  "rustBlockCount": 8,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-five-unsafe-superpowers",
+      "text": "The Five Unsafe Superpowers"
+    },
+    {
+      "depth": 3,
+      "slug": "writing-sound-abstractions",
+      "text": "Writing Sound Abstractions"
+    },
+    {
+      "depth": 3,
+      "slug": "ffi-patterns-calling-c-from-rust",
+      "text": "FFI Patterns: Calling C from Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "common-ub-pitfalls",
+      "text": "Common UB Pitfalls"
+    },
+    {
+      "depth": 3,
+      "slug": "custom-allocators--arena-and-slab-patterns",
+      "text": "Custom Allocators — Arena and Slab Patterns"
+    },
+    {
+      "depth": 4,
+      "slug": "arena-allocators--bulk-allocation-bulk-free",
+      "text": "Arena Allocators — Bulk Allocation, Bulk Free"
+    },
+    {
+      "depth": 4,
+      "slug": "typed-arena--type-safe-arena",
+      "text": "typed-arena — Type-Safe Arena"
+    },
+    {
+      "depth": 4,
+      "slug": "slab-allocators--fixed-size-object-pools",
+      "text": "Slab Allocators — Fixed-Size Object Pools"
+    },
+    {
+      "depth": 4,
+      "slug": "implementing-a-minimal-arena-for-no_std",
+      "text": "Implementing a Minimal Arena (for no_std)"
+    },
+    {
+      "depth": 4,
+      "slug": "choosing-an-allocator-strategy",
+      "text": "Choosing an Allocator Strategy"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-safe-wrapper-around-unsafe--45-min",
+      "text": "Exercise: Safe Wrapper around Unsafe ★★★ (~45 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch12-unsafe-rust-controlled-danger.md",
+  "summaryLabel": "12. Unsafe Rust — Controlled Danger",
+  "title": "Unsafe Rust — Controlled Danger",
+  "titleRaw": "11. Unsafe Rust — Controlled Danger 🔴",
+  "totalCodeBlockCount": 18,
+  "whatYouWillLearn": [
+    "The five unsafe superpowers and when each is needed",
+    "Writing sound abstractions: safe API, unsafe internals",
+    "FFI patterns for calling C from Rust (and back)",
+    "Common UB pitfalls and arena/slab allocator patterns"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 921
+}

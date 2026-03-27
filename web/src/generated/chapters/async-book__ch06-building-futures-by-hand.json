@@ -1,0 +1,95 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch06-building-futures-by-hand",
+  "chapterSlug": "ch06-building-futures-by-hand",
+  "codeLanguages": [
+    "rust",
+    "mermaid"
+  ],
+  "content": "# 6. Building Futures by Hand 🟡\n\n> **What you'll learn:**\n> - Implementing a `TimerFuture` with thread-based waking\n> - Building a `Join` combinator: run two futures concurrently\n> - Building a `Select` combinator: race two futures\n> - How combinators compose — futures all the way down\n\n## A Simple Timer Future\n\nNow let's build real, useful futures from scratch. This cements the theory from chapters 2-5.\n\n### TimerFuture: A Complete Example\n\n```rust\nuse std::future::Future;\nuse std::pin::Pin;\nuse std::sync::{Arc, Mutex};\nuse std::task::{Context, Poll, Waker};\nuse std::thread;\nuse std::time::{Duration, Instant};\n\npub struct TimerFuture {\n    shared_state: Arc<Mutex<SharedState>>,\n}\n\nstruct SharedState {\n    completed: bool,\n    waker: Option<Waker>,\n}\n\nimpl TimerFuture {\n    pub fn new(duration: Duration) -> Self {\n        let shared_state = Arc::new(Mutex::new(SharedState {\n            completed: false,\n            waker: None,\n        }));\n\n        // Spawn a thread that sets completed=true after the duration\n        let thread_shared_state = Arc::clone(&shared_state);\n        thread::spawn(move || {\n            thread::sleep(duration);\n            let mut state = thread_shared_state.lock().unwrap();\n            state.completed = true;\n            if let Some(waker) = state.waker.take() {\n                waker.wake(); // Notify the executor\n            }\n        });\n\n        TimerFuture { shared_state }\n    }\n}\n\nimpl Future for TimerFuture {\n    type Output = ();\n\n    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {\n        let mut state = self.shared_state.lock().unwrap();\n        if state.completed {\n            Poll::Ready(())\n        } else {\n            // Store the waker so the timer thread can wake us\n            // IMPORTANT: Always update the waker — the executor may\n            // have changed it between polls\n            state.waker = Some(cx.waker().clone());\n            Poll::Pending\n        }\n    }\n}\n\n// Usage:\n// async fn example() {\n//     println!(\"Starting timer...\");\n//     TimerFuture::new(Duration::from_secs(2)).await;\n//     println!(\"Timer done!\");\n// }\n//\n// ⚠️ This spawns an OS thread per timer — fine for learning, but in\n// production use `tokio::time::sleep` which is backed by a shared\n// timer wheel and requires zero extra threads.\n```\n\n### Join: Running Two Futures Concurrently\n\n`Join` polls two futures and completes when *both* finish. This is how `tokio::join!` works internally:\n\n```rust\nuse std::future::Future;\nuse std::pin::Pin;\nuse std::task::{Context, Poll};\n\n/// Polls two futures concurrently, returns both results as a tuple\npub struct Join<A, B>\nwhere\n    A: Future,\n    B: Future,\n{\n    a: MaybeDone<A>,\n    b: MaybeDone<B>,\n}\n\nenum MaybeDone<F: Future> {\n    Pending(F),\n    Done(F::Output),\n    Taken, // Output has been taken\n}\n\nimpl<A, B> Join<A, B>\nwhere\n    A: Future,\n    B: Future,\n{\n    pub fn new(a: A, b: B) -> Self {\n        Join {\n            a: MaybeDone::Pending(a),\n            b: MaybeDone::Pending(b),\n        }\n    }\n}\n\nimpl<A, B> Future for Join<A, B>\nwhere\n    A: Future + Unpin,\n    B: Future + Unpin,\n{\n    type Output = (A::Output, B::Output);\n\n    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {\n        // Poll A if not done\n        if let MaybeDone::Pending(ref mut fut) = self.a {\n            if let Poll::Ready(val) = Pin::new(fut).poll(cx) {\n                self.a = MaybeDone::Done(val);\n            }\n        }\n\n        // Poll B if not done\n        if let MaybeDone::Pending(ref mut fut) = self.b {\n            if let Poll::Ready(val) = Pin::new(fut).poll(cx) {\n                self.b = MaybeDone::Done(val);\n            }\n        }\n\n        // Both done?\n        match (&self.a, &self.b) {\n            (MaybeDone::Done(_), MaybeDone::Done(_)) => {\n                // Take both outputs\n                let a_val = match std::mem::replace(&mut self.a, MaybeDone::Taken) {\n                    MaybeDone::Done(v) => v,\n                    _ => unreachable!(),\n                };\n                let b_val = match std::mem::replace(&mut self.b, MaybeDone::Taken) {\n                    MaybeDone::Done(v) => v,\n                    _ => unreachable!(),\n                };\n                Poll::Ready((a_val, b_val))\n            }\n            _ => Poll::Pending, // At least one is still pending\n        }\n    }\n}\n\n// Usage:\n// let (page1, page2) = Join::new(\n//     http_get(\"https://example.com/a\"),\n//     http_get(\"https://example.com/b\"),\n// ).await;\n// Both requests run concurrently!\n```\n\n> **Key insight**: \"Concurrent\" here means *interleaved on the same thread*.\n> Join doesn't spawn threads — it polls both futures in the same `poll()` call.\n> This is cooperative concurrency, not parallelism.\n\n```mermaid\ngraph LR\n    subgraph \"Future Combinators\"\n        direction TB\n        TIMER[\"TimerFuture<br/>Single future, wake after delay\"]\n        JOIN[\"Join&lt;A, B&gt;<br/>Wait for BOTH\"]\n        SELECT[\"Select&lt;A, B&gt;<br/>Wait for FIRST\"]\n        RETRY[\"RetryFuture<br/>Re-create on failure\"]\n    end\n\n    TIMER --> JOIN\n    TIMER --> SELECT\n    SELECT --> RETRY\n\n    style TIMER fill:#d4efdf,stroke:#27ae60,color:#000\n    style JOIN fill:#e8f4f8,stroke:#2980b9,color:#000\n    style SELECT fill:#fef9e7,stroke:#f39c12,color:#000\n    style RETRY fill:#fadbd8,stroke:#e74c3c,color:#000\n```\n\n### Select: Racing Two Futures\n\n`Select` completes when *either* future finishes first (the other is dropped):\n\n```rust\nuse std::future::Future;\nuse std::pin::Pin;\nuse std::task::{Context, Poll};\n\npub enum Either<A, B> {\n    Left(A),\n    Right(B),\n}\n\n/// Returns whichever future completes first; drops the other\npub struct Select<A, B> {\n    a: A,\n    b: B,\n}\n\nimpl<A, B> Select<A, B>\nwhere\n    A: Future + Unpin,\n    B: Future + Unpin,\n{\n    pub fn new(a: A, b: B) -> Self {\n        Select { a, b }\n    }\n}\n\nimpl<A, B> Future for Select<A, B>\nwhere\n    A: Future + Unpin,\n    B: Future + Unpin,\n{\n    type Output = Either<A::Output, B::Output>;\n\n    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {\n        // Poll A first\n        if let Poll::Ready(val) = Pin::new(&mut self.a).poll(cx) {\n            return Poll::Ready(Either::Left(val));\n        }\n\n        // Then poll B\n        if let Poll::Ready(val) = Pin::new(&mut self.b).poll(cx) {\n            return Poll::Ready(Either::Right(val));\n        }\n\n        Poll::Pending\n    }\n}\n\n// Usage with timeout:\n// match Select::new(http_get(url), TimerFuture::new(timeout)).await {\n//     Either::Left(response) => println!(\"Got response: {}\", response),\n//     Either::Right(()) => println!(\"Request timed out!\"),\n// }\n```\n\n> **Fairness note**: Our `Select` always polls A first — if both are ready, A\n> always wins. Tokio's `select!` macro randomizes the poll order for fairness.\n\n<details>\n<summary><strong>🏋️ Exercise: Build a RetryFuture</strong> (click to expand)</summary>\n\n**Challenge**: Build a `RetryFuture<F, Fut>` that takes a closure `F: Fn() -> Fut` and retries up to N times if the inner future returns `Err`. It should return the first `Ok` result or the last `Err`.\n\n*Hint*: You'll need states for \"running attempt\" and \"all attempts exhausted.\"\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::future::Future;\nuse std::pin::Pin;\nuse std::task::{Context, Poll};\n\npub struct RetryFuture<F, Fut, T, E>\nwhere\n    F: Fn() -> Fut,\n    Fut: Future<Output = Result<T, E>> + Unpin,\n{\n    factory: F,\n    current: Option<Fut>,\n    remaining: usize,\n    last_error: Option<E>,\n}\n\nimpl<F, Fut, T, E> RetryFuture<F, Fut, T, E>\nwhere\n    F: Fn() -> Fut,\n    Fut: Future<Output = Result<T, E>> + Unpin,\n{\n    pub fn new(max_attempts: usize, factory: F) -> Self {\n        let current = Some((factory)());\n        RetryFuture {\n            factory,\n            current,\n            remaining: max_attempts.saturating_sub(1),\n            last_error: None,\n        }\n    }\n}\n\nimpl<F, Fut, T, E> Future for RetryFuture<F, Fut, T, E>\nwhere\n    F: Fn() -> Fut + Unpin,\n    Fut: Future<Output = Result<T, E>> + Unpin,\n    T: Unpin,\n    E: Unpin,\n{\n    type Output = Result<T, E>;\n\n    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {\n        loop {\n            if let Some(ref mut fut) = self.current {\n                match Pin::new(fut).poll(cx) {\n                    Poll::Ready(Ok(val)) => return Poll::Ready(Ok(val)),\n                    Poll::Ready(Err(e)) => {\n                        self.last_error = Some(e);\n                        if self.remaining > 0 {\n                            self.remaining -= 1;\n                            self.current = Some((self.factory)());\n                            // Loop to poll the new future immediately\n                        } else {\n                            return Poll::Ready(Err(self.last_error.take().unwrap()));\n                        }\n                    }\n                    Poll::Pending => return Poll::Pending,\n                }\n            } else {\n                return Poll::Ready(Err(self.last_error.take().unwrap()));\n            }\n        }\n    }\n}\n\n// Usage:\n// let result = RetryFuture::new(3, || async {\n//     http_get(\"https://flaky-server.com/api\").await\n// }).await;\n```\n\n**Key takeaway**: The retry future is itself a state machine: it holds the current attempt and creates new inner futures on failure. This is how combinators compose — futures all the way down.\n\n</details>\n</details>\n\n> **Key Takeaways — Building Futures by Hand**\n> - A future needs three things: state, a `poll()` implementation, and a waker registration\n> - `Join` polls both sub-futures; `Select` returns whichever finishes first\n> - Combinators are themselves futures wrapping other futures — it's turtles all the way down\n> - Building futures by hand gives deep insight, but in production use `tokio::join!`/`select!`\n\n> **See also:** [Ch 2 — The Future Trait](ch02-the-future-trait.md) for the trait definition, [Ch 8 — Tokio Deep Dive](ch08-tokio-deep-dive.md) for production-grade equivalents\n\n***\n\n\n",
+  "contentPlain": "6. Building Futures by Hand 🟡 What you'll learn: - Implementing a TimerFuture with thread-based waking - Building a Join combinator: run two futures concurrently - Building a Select combinator: race two futures - How combinators compose — futures all the way down A Simple Timer Future Now let's build real, useful futures from scratch. This cements the theory from chapters 2-5. TimerFuture: A Complete Example Join: Running Two Futures Concurrently Join polls two futures and completes when both finish. This is how tokio::join! works internally: Key insight: \"Concurrent\" here means interleaved on the same thread. Join doesn't spawn threads — it polls both futures in the same poll() call. This is cooperative concurrency, not parallelism. Select: Racing Two Futures Select completes when either future finishes first (the other is dropped): Fairness note: Our Select always polls A first — if both are ready, A always wins. Tokio's select! macro randomizes the poll order for fairness. 🏋️ Exercise: Build a RetryFuture (click to expand) Challenge: Build a RetryFuture that takes a closure F: Fn() -> Fut and retries up to N times if the inner future returns Err. It should return the first Ok result or the last Err. Hint: You'll need states for \"running attempt\" and \"all attempts exhausted.\" 🔑 Solution Key takeaway: The retry future is itself a state machine: it holds the current attempt and creates new inner futures on failure. This is how combinators compose — futures all the way down. Key Takeaways — Building Futures by Hand - A future needs three things: state, a poll() implementation, and a waker registration - Join polls both sub-futures; Select returns whichever finishes first - Combinators are themselves futures wrapping other futures — it's turtles all the way down - Building futures by hand gives deep insight, but in production use tokio::join!/select! See also: Ch 2 — The Future Trait for the trait definition, Ch 8 — Tokio Deep Dive for production-grade equivalents",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "Now let's build real, useful futures from scratch. This cements the theory from chapters 2-5.",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "6-building-futures-by-hand-",
+      "text": "6. Building Futures by Hand 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "a-simple-timer-future",
+      "text": "A Simple Timer Future"
+    },
+    {
+      "depth": 3,
+      "slug": "timerfuture-a-complete-example",
+      "text": "TimerFuture: A Complete Example"
+    },
+    {
+      "depth": 3,
+      "slug": "join-running-two-futures-concurrently",
+      "text": "Join: Running Two Futures Concurrently"
+    },
+    {
+      "depth": 3,
+      "slug": "select-racing-two-futures",
+      "text": "Select: Racing Two Futures"
+    }
+  ],
+  "localLinks": [
+    "/books/async-book/ch02-the-future-trait",
+    "/books/async-book/ch08-tokio-deep-dive"
+  ],
+  "mermaidCount": 1,
+  "order": 7,
+  "partTitle": "Part II: The Ecosystem",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 4,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "a-simple-timer-future",
+      "text": "A Simple Timer Future"
+    },
+    {
+      "depth": 3,
+      "slug": "timerfuture-a-complete-example",
+      "text": "TimerFuture: A Complete Example"
+    },
+    {
+      "depth": 3,
+      "slug": "join-running-two-futures-concurrently",
+      "text": "Join: Running Two Futures Concurrently"
+    },
+    {
+      "depth": 3,
+      "slug": "select-racing-two-futures",
+      "text": "Select: Racing Two Futures"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "async-book/src/ch06-building-futures-by-hand.md",
+  "summaryLabel": "6. Building Futures by Hand",
+  "title": "Building Futures by Hand",
+  "titleRaw": "6. Building Futures by Hand 🟡",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [
+    "Implementing a TimerFuture with thread-based waking",
+    "Building a Join combinator: run two futures concurrently",
+    "Building a Select combinator: race two futures",
+    "How combinators compose — futures all the way down"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 325
+}

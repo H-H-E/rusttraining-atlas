@@ -1,0 +1,227 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch15-1-essential-crates-for-c-developers",
+  "chapterSlug": "ch15-1-essential-crates-for-c-developers",
+  "codeLanguages": [
+    "rust",
+    "csharp"
+  ],
+  "content": "## Essential Crates for C# Developers\n\n> **What you'll learn:** The Rust crate equivalents for common .NET libraries — serde (JSON.NET),\n> reqwest (HttpClient), tokio (Task/async), sqlx (Entity Framework), and a deep dive on serde's\n> attribute system compared to `System.Text.Json`.\n>\n> **Difficulty:** 🟡 Intermediate\n\n### Core Functionality Equivalents\n\n```rust\n// Cargo.toml dependencies for C# developers\n[dependencies]\n# Serialization (like Newtonsoft.Json or System.Text.Json)\nserde = { version = \"1.0\", features = [\"derive\"] }\nserde_json = \"1.0\"\n\n# HTTP client (like HttpClient)\nreqwest = { version = \"0.11\", features = [\"json\"] }\n\n# Async runtime (like Task.Run, async/await)\ntokio = { version = \"1.0\", features = [\"full\"] }\n\n# Error handling (like custom exceptions)\nthiserror = \"1.0\"\nanyhow = \"1.0\"\n\n# Logging (like ILogger, Serilog)\nlog = \"0.4\"\nenv_logger = \"0.10\"\n\n# Date/time (like DateTime)\nchrono = { version = \"0.4\", features = [\"serde\"] }\n\n# UUID (like System.Guid)\nuuid = { version = \"1.0\", features = [\"v4\", \"serde\"] }\n\n# Collections (like List<T>, Dictionary<K,V>)\n# Built into std, but for advanced collections:\nindexmap = \"2.0\"  # Ordered HashMap\n\n# Configuration (like IConfiguration)\nconfig = \"0.13\"\n\n# Database (like Entity Framework)\nsqlx = { version = \"0.7\", features = [\"runtime-tokio-rustls\", \"postgres\", \"uuid\", \"chrono\"] }\n\n# Testing (like xUnit, NUnit)\n# Built into std, but for more features:\nrstest = \"0.18\"  # Parameterized tests\n\n# Mocking (like Moq)\nmockall = \"0.11\"\n\n# Parallel processing (like Parallel.ForEach)\nrayon = \"1.7\"\n```\n\n### Example Usage Patterns\n\n```rust\nuse serde::{Deserialize, Serialize};\nuse reqwest;\nuse tokio;\nuse thiserror::Error;\nuse chrono::{DateTime, Utc};\nuse uuid::Uuid;\n\n// Data models (like C# POCOs with attributes)\n#[derive(Debug, Clone, Serialize, Deserialize)]\npub struct User {\n    pub id: Uuid,\n    pub name: String,\n    pub email: String,\n    #[serde(with = \"chrono::serde::ts_seconds\")]\n    pub created_at: DateTime<Utc>,\n}\n\n// Custom error types (like custom exceptions)\n#[derive(Error, Debug)]\npub enum ApiError {\n    #[error(\"HTTP request failed: {0}\")]\n    Http(#[from] reqwest::Error),\n    \n    #[error(\"Serialization failed: {0}\")]\n    Serialization(#[from] serde_json::Error),\n    \n    #[error(\"User not found: {id}\")]\n    UserNotFound { id: Uuid },\n    \n    #[error(\"Validation failed: {message}\")]\n    Validation { message: String },\n}\n\n// Service class equivalent\npub struct UserService {\n    client: reqwest::Client,\n    base_url: String,\n}\n\nimpl UserService {\n    pub fn new(base_url: String) -> Self {\n        let client = reqwest::Client::builder()\n            .timeout(std::time::Duration::from_secs(30))\n            .build()\n            .expect(\"Failed to create HTTP client\");\n            \n        UserService { client, base_url }\n    }\n    \n    // Async method (like C# async Task<User>)\n    pub async fn get_user(&self, id: Uuid) -> Result<User, ApiError> {\n        let url = format!(\"{}/users/{}\", self.base_url, id);\n        \n        let response = self.client\n            .get(&url)\n            .send()\n            .await?;\n        \n        if response.status() == 404 {\n            return Err(ApiError::UserNotFound { id });\n        }\n        \n        let user = response.json::<User>().await?;\n        Ok(user)\n    }\n    \n    // Create user (like C# async Task<User>)\n    pub async fn create_user(&self, name: String, email: String) -> Result<User, ApiError> {\n        if name.trim().is_empty() {\n            return Err(ApiError::Validation {\n                message: \"Name cannot be empty\".to_string(),\n            });\n        }\n        \n        let new_user = User {\n            id: Uuid::new_v4(),\n            name,\n            email,\n            created_at: Utc::now(),\n        };\n        \n        let response = self.client\n            .post(&format!(\"{}/users\", self.base_url))\n            .json(&new_user)\n            .send()\n            .await?;\n        \n        let created_user = response.json::<User>().await?;\n        Ok(created_user)\n    }\n}\n\n// Usage example (like C# Main method)\n#[tokio::main]\nasync fn main() -> Result<(), ApiError> {\n    // Initialize logging (like configuring ILogger)\n    env_logger::init();\n    \n    let service = UserService::new(\"https://api.example.com\".to_string());\n    \n    // Create user\n    let user = service.create_user(\n        \"John Doe\".to_string(),\n        \"john@example.com\".to_string(),\n    ).await?;\n    \n    println!(\"Created user: {:?}\", user);\n    \n    // Get user\n    let retrieved_user = service.get_user(user.id).await?;\n    println!(\"Retrieved user: {:?}\", retrieved_user);\n    \n    Ok(())\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    \n    #[tokio::test]  // Like C# [Test] or [Fact]\n    async fn test_user_creation() {\n        let service = UserService::new(\"http://localhost:8080\".to_string());\n        \n        let result = service.create_user(\n            \"Test User\".to_string(),\n            \"test@example.com\".to_string(),\n        ).await;\n        \n        assert!(result.is_ok());\n        let user = result.unwrap();\n        assert_eq!(user.name, \"Test User\");\n        assert_eq!(user.email, \"test@example.com\");\n    }\n    \n    #[test]\n    fn test_validation() {\n        // Synchronous test\n        let error = ApiError::Validation {\n            message: \"Invalid input\".to_string(),\n        };\n        \n        assert_eq!(error.to_string(), \"Validation failed: Invalid input\");\n    }\n}\n```\n\n***\n\n\n<!-- ch15.1a: Serde Deep Dive for C# Developers -->\n## Serde Deep Dive: JSON Serialization for C# Developers\n\nC# developers rely heavily on `System.Text.Json` or `Newtonsoft.Json`. In Rust, **serde** (serialize/deserialize) is the universal framework — understanding its attribute system unlocks most data-handling scenarios.\n\n### Basic Derive: The Starting Point\n```rust\nuse serde::{Deserialize, Serialize};\n\n#[derive(Serialize, Deserialize, Debug)]\nstruct User {\n    name: String,\n    age: u32,\n    email: String,\n}\n\nlet user = User { name: \"Alice\".into(), age: 30, email: \"alice@co.com\".into() };\nlet json = serde_json::to_string_pretty(&user)?;\nlet parsed: User = serde_json::from_str(&json)?;\n```\n\n```csharp\n// C# equivalent\npublic class User\n{\n    public string Name { get; set; }\n    public int Age { get; set; }\n    public string Email { get; set; }\n}\nvar json = JsonSerializer.Serialize(user, new JsonSerializerOptions { WriteIndented = true });\nvar parsed = JsonSerializer.Deserialize<User>(json);\n```\n\n### Field-Level Attributes (Like `[JsonProperty]`)\n\n```rust\nuse serde::{Deserialize, Serialize};\n\n#[derive(Serialize, Deserialize, Debug)]\nstruct ApiResponse {\n    // Rename field in JSON output (like [JsonPropertyName(\"user_id\")])\n    #[serde(rename = \"user_id\")]\n    id: u64,\n\n    // Use different names for serialize vs deserialize\n    #[serde(rename(serialize = \"userName\", deserialize = \"user_name\"))]\n    name: String,\n\n    // Skip this field entirely (like [JsonIgnore])\n    #[serde(skip)]\n    internal_cache: Option<String>,\n\n    // Skip during serialization only\n    #[serde(skip_serializing)]\n    password_hash: String,\n\n    // Default value if missing from JSON (like default constructor values)\n    #[serde(default)]\n    is_active: bool,\n\n    // Custom default\n    #[serde(default = \"default_role\")]\n    role: String,\n\n    // Flatten a nested struct into the parent (like [JsonExtensionData])\n    #[serde(flatten)]\n    metadata: Metadata,\n\n    // Skip if the value is None (omit null fields)\n    #[serde(skip_serializing_if = \"Option::is_none\")]\n    nickname: Option<String>,\n}\n\nfn default_role() -> String { \"viewer\".into() }\n\n#[derive(Serialize, Deserialize, Debug)]\nstruct Metadata {\n    created_at: String,\n    version: u32,\n}\n```\n\n```csharp\n// C# equivalent attributes\npublic class ApiResponse\n{\n    [JsonPropertyName(\"user_id\")]\n    public ulong Id { get; set; }\n\n    [JsonIgnore]\n    public string? InternalCache { get; set; }\n\n    [JsonExtensionData]\n    public Dictionary<string, JsonElement>? Metadata { get; set; }\n}\n```\n\n### Enum Representations (Critical Difference from C#)\n\nRust serde supports **four different JSON representations** for enums — a concept that has no direct C# equivalent because C# enums are always integers or strings.\n\n```rust\nuse serde::{Deserialize, Serialize};\n\n// 1. Externally tagged (DEFAULT) — most common\n#[derive(Serialize, Deserialize)]\nenum Message {\n    Text(String),\n    Image { url: String, width: u32 },\n    Ping,\n}\n// Text variant:  {\"Text\": \"hello\"}\n// Image variant: {\"Image\": {\"url\": \"...\", \"width\": 100}}\n// Ping variant:  \"Ping\"\n\n// 2. Internally tagged — like discriminated unions in other languages\n#[derive(Serialize, Deserialize)]\n#[serde(tag = \"type\")]\nenum Event {\n    Created { id: u64, name: String },\n    Deleted { id: u64 },\n    Updated { id: u64, fields: Vec<String> },\n}\n// {\"type\": \"Created\", \"id\": 1, \"name\": \"Alice\"}\n// {\"type\": \"Deleted\", \"id\": 1}\n\n// 3. Adjacently tagged — tag and content in separate fields\n#[derive(Serialize, Deserialize)]\n#[serde(tag = \"t\", content = \"c\")]\nenum ApiResult {\n    Success(UserData),\n    Error(String),\n}\n// {\"t\": \"Success\", \"c\": {\"name\": \"Alice\"}}\n// {\"t\": \"Error\", \"c\": \"not found\"}\n\n// 4. Untagged — serde tries each variant in order\n#[derive(Serialize, Deserialize)]\n#[serde(untagged)]\nenum FlexibleValue {\n    Integer(i64),\n    Float(f64),\n    Text(String),\n    Bool(bool),\n}\n// 42, 3.14, \"hello\", true — serde auto-detects the variant\n```\n\n### Custom Serialization (Like `JsonConverter`)\n```rust\nuse serde::{Deserialize, Deserializer, Serialize, Serializer};\n\n// Custom serialization for a specific field\n#[derive(Serialize, Deserialize)]\nstruct Config {\n    #[serde(serialize_with = \"serialize_duration\", deserialize_with = \"deserialize_duration\")]\n    timeout: std::time::Duration,\n}\n\nfn serialize_duration<S: Serializer>(dur: &std::time::Duration, s: S) -> Result<S::Ok, S::Error> {\n    s.serialize_u64(dur.as_millis() as u64)\n}\n\nfn deserialize_duration<'de, D: Deserializer<'de>>(d: D) -> Result<std::time::Duration, D::Error> {\n    let ms = u64::deserialize(d)?;\n    Ok(std::time::Duration::from_millis(ms))\n}\n// JSON: {\"timeout\": 5000}  ↔  Config { timeout: Duration::from_millis(5000) }\n```\n\n### Container-Level Attributes\n\n```rust\n#[derive(Serialize, Deserialize)]\n#[serde(rename_all = \"camelCase\")]  // All fields become camelCase in JSON\nstruct UserProfile {\n    first_name: String,      // → \"firstName\"\n    last_name: String,       // → \"lastName\"\n    email_address: String,   // → \"emailAddress\"\n}\n\n#[derive(Serialize, Deserialize)]\n#[serde(deny_unknown_fields)]  // Reject JSON with extra fields (strict parsing)\nstruct StrictConfig {\n    port: u16,\n    host: String,\n}\n// serde_json::from_str::<StrictConfig>(r#\"{\"port\":8080,\"host\":\"localhost\",\"extra\":true}\"#)\n// → Error: unknown field `extra`\n```\n\n### Quick Reference: Serde Attributes\n\n| Attribute | Level | C# Equivalent | Purpose |\n|-----------|-------|---------------|---------|\n| `#[serde(rename = \"...\")]` | Field | `[JsonPropertyName]` | Rename in JSON |\n| `#[serde(skip)]` | Field | `[JsonIgnore]` | Omit entirely |\n| `#[serde(default)]` | Field | Default value | Use `Default::default()` if missing |\n| `#[serde(flatten)]` | Field | `[JsonExtensionData]` | Merge nested struct into parent |\n| `#[serde(skip_serializing_if = \"...\")]` | Field | `JsonIgnoreCondition` | Conditional skip |\n| `#[serde(rename_all = \"camelCase\")]` | Container | `JsonSerializerOptions.PropertyNamingPolicy` | Naming convention |\n| `#[serde(deny_unknown_fields)]` | Container | — | Strict deserialization |\n| `#[serde(tag = \"type\")]` | Enum | Discriminator pattern | Internal tagging |\n| `#[serde(untagged)]` | Enum | — | Try variants in order |\n| `#[serde(with = \"...\")]` | Field | `[JsonConverter]` | Custom ser/de |\n\n### Beyond JSON: serde Works Everywhere\n```rust\n// The SAME derive works for ALL formats — just change the crate\nlet user = User { name: \"Alice\".into(), age: 30, email: \"a@b.com\".into() };\n\nlet json  = serde_json::to_string(&user)?;        // JSON\nlet toml  = toml::to_string(&user)?;               // TOML (config files)\nlet yaml  = serde_yaml::to_string(&user)?;          // YAML\nlet cbor  = serde_cbor::to_vec(&user)?;             // CBOR (binary, compact)\nlet msgpk = rmp_serde::to_vec(&user)?;              // MessagePack (binary)\n\n// One #[derive(Serialize, Deserialize)] — every format for free\n```\n\n***\n\n\n",
+  "contentPlain": "Essential Crates for C# Developers What you'll learn: The Rust crate equivalents for common .NET libraries — serde (JSON.NET), reqwest (HttpClient), tokio (Task/async), sqlx (Entity Framework), and a deep dive on serde's attribute system compared to System.Text.Json. Difficulty: 🟡 Intermediate Core Functionality Equivalents Example Usage Patterns Serde Deep Dive: JSON Serialization for C# Developers C# developers rely heavily on System.Text.Json or Newtonsoft.Json. In Rust, serde (serialize/deserialize) is the universal framework — understanding its attribute system unlocks most data-handling scenarios. Basic Derive: The Starting Point Field-Level Attributes (Like [JsonProperty]) Enum Representations (Critical Difference from C#) Rust serde supports four different JSON representations for enums — a concept that has no direct C# equivalent because C# enums are always integers or strings. Custom Serialization (Like JsonConverter) Container-Level Attributes Quick Reference: Serde Attributes | Attribute | Level | C# Equivalent | Purpose | |-----------|-------|---------------|---------| | #[serde(rename = \"...\")] | Field | [JsonPropertyName] | Rename in JSON | | #[serde(skip)] | Field | [JsonIgnore] | Omit entirely | | #[serde(default)] | Field | Default value | Use Default::default() if missing | | #[serde(flatten)] | Field | [JsonExtensionData] | Merge nested struct into parent | | #[serde(skipserializingif = \"...\")] | Field | JsonIgnoreCondition | Conditional skip | | #[serde(renameall = \"camelCase\")] | Container | JsonSerializerOptions.PropertyNamingPolicy | Naming convention | | #[serde(denyunknownfields)] | Container | — | Strict deserialization | | #[serde(tag = \"type\")] | Enum | Discriminator pattern | Internal tagging | | #[serde(untagged)] | Enum | — | Try variants in order | | #[serde(with = \"...\")] | Field | [JsonConverter] | Custom ser/de | Beyond JSON: serde Works Everywhere",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "essential-crates-for-c-developers",
+      "text": "Essential Crates for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "core-functionality-equivalents",
+      "text": "Core Functionality Equivalents"
+    },
+    {
+      "depth": 1,
+      "slug": "serialization-like-newtonsoftjson-or-systemtextjson",
+      "text": "Serialization (like Newtonsoft.Json or System.Text.Json)"
+    },
+    {
+      "depth": 1,
+      "slug": "http-client-like-httpclient",
+      "text": "HTTP client (like HttpClient)"
+    },
+    {
+      "depth": 1,
+      "slug": "async-runtime-like-taskrun-asyncawait",
+      "text": "Async runtime (like Task.Run, async/await)"
+    },
+    {
+      "depth": 1,
+      "slug": "error-handling-like-custom-exceptions",
+      "text": "Error handling (like custom exceptions)"
+    },
+    {
+      "depth": 1,
+      "slug": "logging-like-ilogger-serilog",
+      "text": "Logging (like ILogger, Serilog)"
+    },
+    {
+      "depth": 1,
+      "slug": "datetime-like-datetime",
+      "text": "Date/time (like DateTime)"
+    },
+    {
+      "depth": 1,
+      "slug": "uuid-like-systemguid",
+      "text": "UUID (like System.Guid)"
+    },
+    {
+      "depth": 1,
+      "slug": "collections-like-listt-dictionarykv",
+      "text": "Collections (like List<T>, Dictionary<K,V>)"
+    },
+    {
+      "depth": 1,
+      "slug": "built-into-std-but-for-advanced-collections",
+      "text": "Built into std, but for advanced collections:"
+    },
+    {
+      "depth": 1,
+      "slug": "configuration-like-iconfiguration",
+      "text": "Configuration (like IConfiguration)"
+    },
+    {
+      "depth": 1,
+      "slug": "database-like-entity-framework",
+      "text": "Database (like Entity Framework)"
+    },
+    {
+      "depth": 1,
+      "slug": "testing-like-xunit-nunit",
+      "text": "Testing (like xUnit, NUnit)"
+    },
+    {
+      "depth": 1,
+      "slug": "built-into-std-but-for-more-features",
+      "text": "Built into std, but for more features:"
+    },
+    {
+      "depth": 1,
+      "slug": "mocking-like-moq",
+      "text": "Mocking (like Moq)"
+    },
+    {
+      "depth": 1,
+      "slug": "parallel-processing-like-parallelforeach",
+      "text": "Parallel processing (like Parallel.ForEach)"
+    },
+    {
+      "depth": 3,
+      "slug": "example-usage-patterns",
+      "text": "Example Usage Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "serde-deep-dive-json-serialization-for-c-developers",
+      "text": "Serde Deep Dive: JSON Serialization for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "basic-derive-the-starting-point",
+      "text": "Basic Derive: The Starting Point"
+    },
+    {
+      "depth": 3,
+      "slug": "field-level-attributes-like-jsonproperty",
+      "text": "Field-Level Attributes (Like [JsonProperty])"
+    },
+    {
+      "depth": 3,
+      "slug": "enum-representations-critical-difference-from-c",
+      "text": "Enum Representations (Critical Difference from C#)"
+    },
+    {
+      "depth": 3,
+      "slug": "custom-serialization-like-jsonconverter",
+      "text": "Custom Serialization (Like JsonConverter)"
+    },
+    {
+      "depth": 3,
+      "slug": "container-level-attributes",
+      "text": "Container-Level Attributes"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-serde-attributes",
+      "text": "Quick Reference: Serde Attributes"
+    },
+    {
+      "depth": 3,
+      "slug": "beyond-json-serde-works-everywhere",
+      "text": "Beyond JSON: serde Works Everywhere"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 32,
+  "partTitle": "Part III — Migration & Best Practices",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 8,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "essential-crates-for-c-developers",
+      "text": "Essential Crates for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "core-functionality-equivalents",
+      "text": "Core Functionality Equivalents"
+    },
+    {
+      "depth": 3,
+      "slug": "example-usage-patterns",
+      "text": "Example Usage Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "serde-deep-dive-json-serialization-for-c-developers",
+      "text": "Serde Deep Dive: JSON Serialization for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "basic-derive-the-starting-point",
+      "text": "Basic Derive: The Starting Point"
+    },
+    {
+      "depth": 3,
+      "slug": "field-level-attributes-like-jsonproperty",
+      "text": "Field-Level Attributes (Like [JsonProperty])"
+    },
+    {
+      "depth": 3,
+      "slug": "enum-representations-critical-difference-from-c",
+      "text": "Enum Representations (Critical Difference from C#)"
+    },
+    {
+      "depth": 3,
+      "slug": "custom-serialization-like-jsonconverter",
+      "text": "Custom Serialization (Like JsonConverter)"
+    },
+    {
+      "depth": 3,
+      "slug": "container-level-attributes",
+      "text": "Container-Level Attributes"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-serde-attributes",
+      "text": "Quick Reference: Serde Attributes"
+    },
+    {
+      "depth": 3,
+      "slug": "beyond-json-serde-works-everywhere",
+      "text": "Beyond JSON: serde Works Everywhere"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "csharp-book/src/ch15-1-essential-crates-for-c-developers.md",
+  "summaryLabel": "Essential Crates for C# Developers",
+  "title": "Essential Crates for C# Developers",
+  "titleRaw": "Essential Crates for C# Developers",
+  "totalCodeBlockCount": 20,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 266
+}

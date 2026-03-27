@@ -1,0 +1,266 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch08-crates-and-modules",
+  "chapterSlug": "ch08-crates-and-modules",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid",
+    "text",
+    "toml",
+    "xml"
+  ],
+  "content": "## Modules and Crates: Code Organization\n\n> **What you'll learn:** Rust's module system vs C# namespaces and assemblies, `pub`/`pub(crate)`/`pub(super)` visibility,\n> file-based module organization, and how crates map to .NET assemblies.\n>\n> **Difficulty:** 🟢 Beginner\n\nUnderstanding Rust's module system is essential for organizing code and managing dependencies. For C# developers, this is analogous to understanding namespaces, assemblies, and NuGet packages.\n\n### Rust Modules vs C# Namespaces\n\n#### C# Namespace Organization\n```csharp\n// File: Models/User.cs\nnamespace MyApp.Models\n{\n    public class User\n    {\n        public string Name { get; set; }\n        public int Age { get; set; }\n    }\n}\n\n// File: Services/UserService.cs\nusing MyApp.Models;\n\nnamespace MyApp.Services\n{\n    public class UserService\n    {\n        public User CreateUser(string name, int age)\n        {\n            return new User { Name = name, Age = age };\n        }\n    }\n}\n\n// File: Program.cs\nusing MyApp.Models;\nusing MyApp.Services;\n\nnamespace MyApp\n{\n    class Program\n    {\n        static void Main(string[] args)\n        {\n            var service = new UserService();\n            var user = service.CreateUser(\"Alice\", 30);\n        }\n    }\n}\n```\n\n#### Rust Module Organization\n```rust\n// File: src/models.rs\npub struct User {\n    pub name: String,\n    pub age: u32,\n}\n\nimpl User {\n    pub fn new(name: String, age: u32) -> User {\n        User { name, age }\n    }\n}\n\n// File: src/services.rs\nuse crate::models::User;\n\npub struct UserService;\n\nimpl UserService {\n    pub fn create_user(name: String, age: u32) -> User {\n        User::new(name, age)\n    }\n}\n\n// File: src/lib.rs (or main.rs)\npub mod models;\npub mod services;\n\nuse models::User;\nuse services::UserService;\n\nfn main() {\n    let service = UserService;\n    let user = UserService::create_user(\"Alice\".to_string(), 30);\n}\n```\n\n### Module Hierarchy and Visibility\n\n```mermaid\ngraph TD\n    Crate[\"crate (root)\"] --> ModA[\"mod data\"]\n    Crate --> ModB[\"mod api\"]\n    ModA --> SubA1[\"pub struct Repo\"]\n    ModA --> SubA2[\"fn helper  (private)\"]\n    ModB --> SubB1[\"pub fn handle()\"]\n    ModB --> SubB2[\"pub(crate) fn internal()\"]\n    ModB --> SubB3[\"pub(super) fn parent_only()\"]\n\n    style SubA1 fill:#c8e6c9,color:#000\n    style SubA2 fill:#ffcdd2,color:#000\n    style SubB1 fill:#c8e6c9,color:#000\n    style SubB2 fill:#fff9c4,color:#000\n    style SubB3 fill:#fff9c4,color:#000\n```\n\n> 🟢 Green = public everywhere &nbsp;|&nbsp; 🟡 Yellow = restricted visibility &nbsp;|&nbsp; 🔴 Red = private\n\n#### C# Visibility Modifiers\n```csharp\nnamespace MyApp.Data\n{\n    // public - accessible from anywhere\n    public class Repository\n    {\n        // private - only within this class\n        private string connectionString;\n        \n        // internal - within this assembly\n        internal void Connect() { }\n        \n        // protected - this class and subclasses\n        protected virtual void Initialize() { }\n        \n        // public - accessible from anywhere\n        public void Save(object data) { }\n    }\n}\n```\n\n#### Rust Visibility Rules\n```rust\n// Everything is private by default in Rust\nmod data {\n    struct Repository {  // Private struct\n        connection_string: String,  // Private field\n    }\n    \n    impl Repository {\n        fn new() -> Repository {  // Private function\n            Repository {\n                connection_string: \"localhost\".to_string(),\n            }\n        }\n        \n        pub fn connect(&self) {  // Public method\n            // Only accessible within this module and its children\n        }\n        \n        pub(crate) fn initialize(&self) {  // Crate-level public\n            // Accessible anywhere in this crate\n        }\n        \n        pub(super) fn internal_method(&self) {  // Parent module public\n            // Accessible in parent module\n        }\n    }\n    \n    // Public struct - accessible from outside the module\n    pub struct PublicRepository {\n        pub data: String,  // Public field\n        private_data: String,  // Private field (no pub)\n    }\n}\n\npub use data::PublicRepository;  // Re-export for external use\n```\n\n### Module File Organization\n\n#### C# Project Structure\n```text\nMyApp/\n├── MyApp.csproj\n├── Models/\n│   ├── User.cs\n│   └── Product.cs\n├── Services/\n│   ├── UserService.cs\n│   └── ProductService.cs\n├── Controllers/\n│   └── ApiController.cs\n└── Program.cs\n```\n\n#### Rust Module File Structure\n```text\nmy_app/\n├── Cargo.toml\n└── src/\n    ├── main.rs (or lib.rs)\n    ├── models/\n    │   ├── mod.rs        // Module declaration\n    │   ├── user.rs\n    │   └── product.rs\n    ├── services/\n    │   ├── mod.rs        // Module declaration\n    │   ├── user_service.rs\n    │   └── product_service.rs\n    └── controllers/\n        ├── mod.rs\n        └── api_controller.rs\n```\n\n#### Module Declaration Patterns\n```rust\n// src/models/mod.rs\npub mod user;      // Declares user.rs as a submodule\npub mod product;   // Declares product.rs as a submodule\n\n// Re-export commonly used types\npub use user::User;\npub use product::Product;\n\n// src/main.rs\nmod models;     // Declares models/ as a module\nmod services;   // Declares services/ as a module\n\n// Import specific items\nuse models::{User, Product};\nuse services::UserService;\n\n// Or import the entire module\nuse models::user::*;  // Import all public items from user module\n```\n\n***\n\n## Crates vs .NET Assemblies\n\n### Understanding Crates\nIn Rust, a **crate** is the fundamental unit of compilation and code distribution, similar to how an **assembly** works in .NET.\n\n#### C# Assembly Model\n```csharp\n// MyLibrary.dll - Compiled assembly\nnamespace MyLibrary\n{\n    public class Calculator\n    {\n        public int Add(int a, int b) => a + b;\n    }\n}\n\n// MyApp.exe - Executable assembly that references MyLibrary.dll\nusing MyLibrary;\n\nclass Program\n{\n    static void Main()\n    {\n        var calc = new Calculator();\n        Console.WriteLine(calc.Add(2, 3));\n    }\n}\n```\n\n#### Rust Crate Model\n```toml\n# Cargo.toml for library crate\n[package]\nname = \"my_calculator\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nname = \"my_calculator\"\n```\n\n```rust\n// src/lib.rs - Library crate\npub struct Calculator;\n\nimpl Calculator {\n    pub fn add(&self, a: i32, b: i32) -> i32 {\n        a + b\n    }\n}\n```\n\n```toml\n# Cargo.toml for binary crate that uses the library\n[package]\nname = \"my_app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nmy_calculator = { path = \"../my_calculator\" }\n```\n\n```rust\n// src/main.rs - Binary crate\nuse my_calculator::Calculator;\n\nfn main() {\n    let calc = Calculator;\n    println!(\"{}\", calc.add(2, 3));\n}\n```\n\n### Crate Types Comparison\n\n| C# Concept | Rust Equivalent | Purpose |\n|------------|----------------|---------|\n| Class Library (.dll) | Library crate | Reusable code |\n| Console App (.exe) | Binary crate | Executable program |\n| NuGet Package | Published crate | Distribution unit |\n| Assembly (.dll/.exe) | Compiled crate | Compilation unit |\n| Solution (.sln) | Workspace | Multi-project organization |\n\n### Workspace vs Solution\n\n#### C# Solution Structure\n```xml\n<!-- MySolution.sln structure -->\n<Solution>\n    <Project Include=\"WebApi/WebApi.csproj\" />\n    <Project Include=\"Business/Business.csproj\" />\n    <Project Include=\"DataAccess/DataAccess.csproj\" />\n    <Project Include=\"Tests/Tests.csproj\" />\n</Solution>\n```\n\n#### Rust Workspace Structure\n```toml\n# Cargo.toml at workspace root\n[workspace]\nmembers = [\n    \"web_api\",\n    \"business\",\n    \"data_access\",\n    \"tests\"\n]\n\n[workspace.dependencies]\nserde = \"1.0\"           # Shared dependency versions\ntokio = \"1.0\"\n```\n\n```toml\n# web_api/Cargo.toml\n[package]\nname = \"web_api\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbusiness = { path = \"../business\" }\nserde = { workspace = true }    # Use workspace version\ntokio = { workspace = true }\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Design a Module Tree</strong> (click to expand)</summary>\n\nGiven this C# project layout, design the equivalent Rust module tree:\n\n```csharp\n// C#\nnamespace MyApp.Services { public class AuthService { } }\nnamespace MyApp.Services { internal class TokenStore { } }\nnamespace MyApp.Models { public class User { } }\nnamespace MyApp.Models { public class Session { } }\n```\n\nRequirements:\n1. `AuthService` and both models must be public\n2. `TokenStore` must be private to the `services` module\n3. Provide the file layout **and** the `mod` / `pub` declarations in `lib.rs`\n\n<details>\n<summary>🔑 Solution</summary>\n\nFile layout:\n```\nsrc/\n├── lib.rs\n├── services/\n│   ├── mod.rs\n│   ├── auth_service.rs\n│   └── token_store.rs\n└── models/\n    ├── mod.rs\n    ├── user.rs\n    └── session.rs\n```\n\n```rust,ignore\n// src/lib.rs\npub mod services;\npub mod models;\n\n// src/services/mod.rs\nmod token_store;          // private — like C# internal\npub mod auth_service;     // public\n\n// src/services/auth_service.rs\nuse super::token_store::TokenStore; // visible within the module\n\npub struct AuthService;\n\nimpl AuthService {\n    pub fn login(&self) { /* uses TokenStore internally */ }\n}\n\n// src/services/token_store.rs\npub(super) struct TokenStore; // visible to parent (services) only\n\n// src/models/mod.rs\npub mod user;\npub mod session;\n\n// src/models/user.rs\npub struct User {\n    pub name: String,\n}\n\n// src/models/session.rs\npub struct Session {\n    pub user_id: u64,\n}\n```\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Modules and Crates: Code Organization What you'll learn: Rust's module system vs C# namespaces and assemblies, pub/pub(crate)/pub(super) visibility, file-based module organization, and how crates map to .NET assemblies. Difficulty: 🟢 Beginner Understanding Rust's module system is essential for organizing code and managing dependencies. For C# developers, this is analogous to understanding namespaces, assemblies, and NuGet packages. Rust Modules vs C# Namespaces C# Namespace Organization Rust Module Organization Module Hierarchy and Visibility 🟢 Green = public everywhere &nbsp;|&nbsp; 🟡 Yellow = restricted visibility &nbsp;|&nbsp; 🔴 Red = private C# Visibility Modifiers Rust Visibility Rules Module File Organization C# Project Structure Rust Module File Structure Module Declaration Patterns Crates vs .NET Assemblies Understanding Crates In Rust, a crate is the fundamental unit of compilation and code distribution, similar to how an assembly works in .NET. C# Assembly Model Rust Crate Model Crate Types Comparison | C# Concept | Rust Equivalent | Purpose | |------------|----------------|---------| | Class Library (.dll) | Library crate | Reusable code | | Console App (.exe) | Binary crate | Executable program | | NuGet Package | Published crate | Distribution unit | | Assembly (.dll/.exe) | Compiled crate | Compilation unit | | Solution (.sln) | Workspace | Multi-project organization | Workspace vs Solution C# Solution Structure Rust Workspace Structure --- Exercises 🏋️ Exercise: Design a Module Tree (click to expand) Given this C# project layout, design the equivalent Rust module tree: Requirements: 1. AuthService and both models must be public 2. TokenStore must be private to the services module 3. Provide the file layout and the mod / pub declarations in lib.rs 🔑 Solution File layout:",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "modules-and-crates-code-organization",
+      "text": "Modules and Crates: Code Organization"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-modules-vs-c-namespaces",
+      "text": "Rust Modules vs C# Namespaces"
+    },
+    {
+      "depth": 4,
+      "slug": "c-namespace-organization",
+      "text": "C# Namespace Organization"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-module-organization",
+      "text": "Rust Module Organization"
+    },
+    {
+      "depth": 3,
+      "slug": "module-hierarchy-and-visibility",
+      "text": "Module Hierarchy and Visibility"
+    },
+    {
+      "depth": 4,
+      "slug": "c-visibility-modifiers",
+      "text": "C# Visibility Modifiers"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-visibility-rules",
+      "text": "Rust Visibility Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "module-file-organization",
+      "text": "Module File Organization"
+    },
+    {
+      "depth": 4,
+      "slug": "c-project-structure",
+      "text": "C# Project Structure"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-module-file-structure",
+      "text": "Rust Module File Structure"
+    },
+    {
+      "depth": 4,
+      "slug": "module-declaration-patterns",
+      "text": "Module Declaration Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "crates-vs-net-assemblies",
+      "text": "Crates vs .NET Assemblies"
+    },
+    {
+      "depth": 3,
+      "slug": "understanding-crates",
+      "text": "Understanding Crates"
+    },
+    {
+      "depth": 4,
+      "slug": "c-assembly-model",
+      "text": "C# Assembly Model"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-crate-model",
+      "text": "Rust Crate Model"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml-for-library-crate",
+      "text": "Cargo.toml for library crate"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml-for-binary-crate-that-uses-the-library",
+      "text": "Cargo.toml for binary crate that uses the library"
+    },
+    {
+      "depth": 3,
+      "slug": "crate-types-comparison",
+      "text": "Crate Types Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "workspace-vs-solution",
+      "text": "Workspace vs Solution"
+    },
+    {
+      "depth": 4,
+      "slug": "c-solution-structure",
+      "text": "C# Solution Structure"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-workspace-structure",
+      "text": "Rust Workspace Structure"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml-at-workspace-root",
+      "text": "Cargo.toml at workspace root"
+    },
+    {
+      "depth": 1,
+      "slug": "web_apicargotoml",
+      "text": "web_api/Cargo.toml"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 17,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 5,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "modules-and-crates-code-organization",
+      "text": "Modules and Crates: Code Organization"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-modules-vs-c-namespaces",
+      "text": "Rust Modules vs C# Namespaces"
+    },
+    {
+      "depth": 4,
+      "slug": "c-namespace-organization",
+      "text": "C# Namespace Organization"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-module-organization",
+      "text": "Rust Module Organization"
+    },
+    {
+      "depth": 3,
+      "slug": "module-hierarchy-and-visibility",
+      "text": "Module Hierarchy and Visibility"
+    },
+    {
+      "depth": 4,
+      "slug": "c-visibility-modifiers",
+      "text": "C# Visibility Modifiers"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-visibility-rules",
+      "text": "Rust Visibility Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "module-file-organization",
+      "text": "Module File Organization"
+    },
+    {
+      "depth": 4,
+      "slug": "c-project-structure",
+      "text": "C# Project Structure"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-module-file-structure",
+      "text": "Rust Module File Structure"
+    },
+    {
+      "depth": 4,
+      "slug": "module-declaration-patterns",
+      "text": "Module Declaration Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "crates-vs-net-assemblies",
+      "text": "Crates vs .NET Assemblies"
+    },
+    {
+      "depth": 3,
+      "slug": "understanding-crates",
+      "text": "Understanding Crates"
+    },
+    {
+      "depth": 4,
+      "slug": "c-assembly-model",
+      "text": "C# Assembly Model"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-crate-model",
+      "text": "Rust Crate Model"
+    },
+    {
+      "depth": 3,
+      "slug": "crate-types-comparison",
+      "text": "Crate Types Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "workspace-vs-solution",
+      "text": "Workspace vs Solution"
+    },
+    {
+      "depth": 4,
+      "slug": "c-solution-structure",
+      "text": "C# Solution Structure"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-workspace-structure",
+      "text": "Rust Workspace Structure"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch08-crates-and-modules.md",
+  "summaryLabel": "8. Crates and Modules",
+  "title": "Modules and Crates: Code Organization",
+  "titleRaw": "Modules and Crates: Code Organization",
+  "totalCodeBlockCount": 37,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 269
+}

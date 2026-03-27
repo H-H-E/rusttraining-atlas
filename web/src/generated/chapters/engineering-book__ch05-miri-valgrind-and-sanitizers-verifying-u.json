@@ -1,0 +1,445 @@
+{
+  "bookSlug": "engineering-book",
+  "bookTitle": "Rust Engineering Practices — Beyond cargo build",
+  "chapterId": "engineering-book:ch05-miri-valgrind-and-sanitizers-verifying-u",
+  "chapterSlug": "ch05-miri-valgrind-and-sanitizers-verifying-u",
+  "codeLanguages": [
+    "bash",
+    "text",
+    "rust",
+    "yaml",
+    "toml",
+    "mermaid"
+  ],
+  "content": "# Miri, Valgrind, and Sanitizers — Verifying Unsafe Code 🔴\n\n> **What you'll learn:**\n> - Miri as a MIR interpreter — what it catches (aliasing, UB, leaks) and what it can't (FFI, syscalls)\n> - Valgrind memcheck, Helgrind (data races), Callgrind (profiling), and Massif (heap)\n> - LLVM sanitizers: ASan, MSan, TSan, LSan with nightly `-Zbuild-std`\n> - `cargo-fuzz` for crash discovery and `loom` for concurrency model checking\n> - A decision tree for choosing the right verification tool\n>\n> **Cross-references:** [Code Coverage](ch04-code-coverage-seeing-what-tests-miss.md) — coverage finds untested paths, Miri verifies the tested ones · [`no_std` & Features](ch09-no-std-and-feature-verification.md) — `no_std` code often requires `unsafe` that Miri can verify · [CI/CD Pipeline](ch11-putting-it-all-together-a-production-cic.md) — Miri job in the pipeline\n\nSafe Rust guarantees memory safety and data-race freedom at compile time. But the\nmoment you write `unsafe` — for FFI, hand-rolled data structures, or performance\ntricks — those guarantees become *your* responsibility. This chapter covers the\ntools that verify your `unsafe` code actually upholds the safety contracts it claims.\n\n### Miri — An Interpreter for Unsafe Rust\n\n[Miri](https://github.com/rust-lang/miri) is an **interpreter** for Rust's\nMid-level Intermediate Representation (MIR). Instead of compiling to machine code,\nMiri *executes* your program step-by-step with exhaustive checks for undefined\nbehavior at every operation.\n\n```bash\n# Install Miri (nightly-only component)\nrustup +nightly component add miri\n\n# Run your test suite under Miri\ncargo +nightly miri test\n\n# Run a specific binary under Miri\ncargo +nightly miri run\n\n# Run a specific test\ncargo +nightly miri test -- test_name\n```\n\n**How Miri works:**\n\n```text\nSource → rustc → MIR → Miri interprets MIR\n                        │\n                        ├─ Tracks every pointer's provenance\n                        ├─ Validates every memory access\n                        ├─ Checks alignment at every deref\n                        ├─ Detects use-after-free\n                        ├─ Detects data races (with threads)\n                        └─ Enforces Stacked Borrows / Tree Borrows rules\n```\n\n### What Miri Catches (and What It Cannot)\n\n**Miri detects:**\n\n| Category | Example | Would Crash at Runtime? |\n|----------|---------|------------------------|\n| Out-of-bounds access | `ptr.add(100).read()` past allocation | Sometimes (depends on page layout) |\n| Use after free | Reading a dropped `Box` through raw pointer | Sometimes (depends on allocator) |\n| Double free | Calling `drop_in_place` twice | Usually |\n| Unaligned access | `(ptr as *const u32).read()` on odd address | On some architectures |\n| Invalid values | `transmute::<u8, bool>(2)` | Silently wrong |\n| Dangling references | `&*ptr` where ptr is freed | No (silent corruption) |\n| Data races | Two threads, one writing, no synchronization | Intermittent, hard to reproduce |\n| Stacked Borrows violation | Aliasing `&mut` references | No (silent corruption) |\n\n**Miri does NOT detect:**\n\n| Limitation | Why |\n|-----------|-----|\n| Logic bugs | Miri checks memory safety, not correctness |\n| Concurrency deadlocks | Miri checks data races, not livelocks |\n| Performance issues | Interpretation is 10-100× slower than native |\n| OS/hardware interaction | Miri can't emulate syscalls, device I/O |\n| All FFI calls | Can't interpret C code (only Rust MIR) |\n| Exhaustive path coverage | Only tests the paths your test suite reaches |\n\n**A concrete example — catching unsound code that \"works\" in practice:**\n\n```rust\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn test_miri_catches_ub() {\n        // This \"works\" in release builds but is undefined behavior\n        let mut v = vec![1, 2, 3];\n        let ptr = v.as_ptr();\n\n        // Push may reallocate, invalidating ptr\n        v.push(4);\n\n        // ❌ UB: ptr may be dangling after reallocation\n        // Miri will catch this even if the allocator happens to\n        // not move the buffer.\n        // let _val = unsafe { *ptr };\n        // Error: Miri would report:\n        //   \"pointer to alloc1234 was dereferenced after this\n        //    allocation got freed\"\n        \n        // ✅ Correct: get a fresh pointer after mutation\n        let ptr = v.as_ptr();\n        let val = unsafe { *ptr };\n        assert_eq!(val, 1);\n    }\n}\n```\n\n### Running Miri on a Real Crate\n\n**Practical Miri workflow for a crate with `unsafe`:**\n\n```bash\n# Step 1: Run all tests under Miri\ncargo +nightly miri test 2>&1 | tee miri_output.txt\n\n# Step 2: If Miri reports errors, isolate them\ncargo +nightly miri test -- failing_test_name\n\n# Step 3: Use Miri's backtrace for diagnosis\nMIRIFLAGS=\"-Zmiri-backtrace=full\" cargo +nightly miri test\n\n# Step 4: Choose a borrow model\n# Stacked Borrows (default, stricter):\ncargo +nightly miri test\n\n# Tree Borrows (experimental, more permissive):\nMIRIFLAGS=\"-Zmiri-tree-borrows\" cargo +nightly miri test\n```\n\n**Miri flags for common scenarios:**\n\n```bash\n# Disable isolation (allow file system access, env vars)\nMIRIFLAGS=\"-Zmiri-disable-isolation\" cargo +nightly miri test\n\n# Memory leak detection is ON by default in Miri.\n# To suppress leak errors (e.g., for intentional leaks):\n# MIRIFLAGS=\"-Zmiri-ignore-leaks\" cargo +nightly miri test\n\n# Seed the RNG for reproducible results with randomized tests\nMIRIFLAGS=\"-Zmiri-seed=42\" cargo +nightly miri test\n\n# Enable strict provenance checking\nMIRIFLAGS=\"-Zmiri-strict-provenance\" cargo +nightly miri test\n\n# Multiple flags\nMIRIFLAGS=\"-Zmiri-disable-isolation -Zmiri-backtrace=full -Zmiri-strict-provenance\" \\\n    cargo +nightly miri test\n```\n\n**Miri in CI:**\n\n```yaml\n# .github/workflows/miri.yml\nname: Miri\non: [push, pull_request]\n\njobs:\n  miri:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@nightly\n        with:\n          components: miri\n\n      - name: Run Miri\n        run: cargo miri test --workspace\n        env:\n          MIRIFLAGS: \"-Zmiri-backtrace=full\"\n          # Leak checking is on by default.\n          # Skip tests that use system calls Miri can't handle\n          # (file I/O, networking, etc.)\n```\n\n> **Performance note**: Miri is 10-100× slower than native execution. A test suite\n> that runs in 5 seconds natively may take 5 minutes under Miri. In CI, run Miri\n> on a focused subset: crates with `unsafe` code only.\n\n### Valgrind and Its Rust Integration\n\n[Valgrind](https://valgrind.org/) is the classic C/C++ memory checker. It works\non compiled Rust binaries too, checking for memory errors at the machine-code level.\n\n```bash\n# Install Valgrind\nsudo apt install valgrind  # Debian/Ubuntu\nsudo dnf install valgrind  # Fedora\n\n# Build with debug info (Valgrind needs symbols)\ncargo build --tests\n# or for release with debug info:\n# cargo build --release\n# [profile.release]\n# debug = true\n\n# Run a specific test binary under Valgrind\nvalgrind --tool=memcheck \\\n    --leak-check=full \\\n    --show-leak-kinds=all \\\n    --track-origins=yes \\\n    ./target/debug/deps/my_crate-abc123 --test-threads=1\n\n# Run the main binary\nvalgrind --tool=memcheck \\\n    --leak-check=full \\\n    --error-exitcode=1 \\\n    ./target/debug/diag_tool --run-diagnostics\n```\n\n**Valgrind tools beyond memcheck:**\n\n| Tool | Command | What It Detects |\n|------|---------|----------------|\n| **Memcheck** | `--tool=memcheck` | Memory leaks, use-after-free, buffer overflows |\n| **Helgrind** | `--tool=helgrind` | Data races and lock-order violations |\n| **DRD** | `--tool=drd` | Data races (different detection algorithm) |\n| **Callgrind** | `--tool=callgrind` | CPU instruction profiling (path-level) |\n| **Massif** | `--tool=massif` | Heap memory profiling over time |\n| **Cachegrind** | `--tool=cachegrind` | Cache miss analysis |\n\n**Using Callgrind for instruction-level profiling:**\n\n```bash\n# Record instruction counts (more stable than wall-clock time)\nvalgrind --tool=callgrind \\\n    --callgrind-out-file=callgrind.out \\\n    ./target/release/diag_tool --run-diagnostics\n\n# Visualize with KCachegrind\nkcachegrind callgrind.out\n# or the text-based alternative:\ncallgrind_annotate callgrind.out | head -100\n```\n\n**Miri vs Valgrind — when to use which:**\n\n| Aspect | Miri | Valgrind |\n|--------|------|----------|\n| Checks Rust-specific UB | ✅ Stacked/Tree Borrows | ❌ Not aware of Rust rules |\n| Checks C FFI code | ❌ Can't interpret C | ✅ Checks all machine code |\n| Needs nightly | ✅ Yes | ❌ No |\n| Speed | 10-100× slower | 10-50× slower |\n| Platform | Any (interprets MIR) | Linux, macOS (runs native code) |\n| Data race detection | ✅ Yes | ✅ Yes (Helgrind/DRD) |\n| Leak detection | ✅ Yes | ✅ Yes (more thorough) |\n| False positives | Very rare | Occasional (especially with allocators) |\n\n**Use both**:\n- **Miri** for pure-Rust `unsafe` code (Stacked Borrows, provenance)\n- **Valgrind** for FFI-heavy code and whole-program leak analysis\n\n### AddressSanitizer, MemorySanitizer, ThreadSanitizer\n\nLLVM sanitizers are compile-time instrumentation passes that insert runtime checks.\nThey're faster than Valgrind (2-5× overhead vs 10-50×) and catch different classes\nof bugs.\n\n```bash\n# Required: install Rust source for rebuilding std with sanitizer instrumentation\nrustup component add rust-src --toolchain nightly\n# AddressSanitizer (ASan) — buffer overflows, use-after-free, stack overflows\nRUSTFLAGS=\"-Zsanitizer=address\" \\\n    cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu\n\n# MemorySanitizer (MSan) — uninitialized memory reads\nRUSTFLAGS=\"-Zsanitizer=memory\" \\\n    cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu\n\n# ThreadSanitizer (TSan) — data races\nRUSTFLAGS=\"-Zsanitizer=thread\" \\\n    cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu\n\n# LeakSanitizer (LSan) — memory leaks (included in ASan by default)\nRUSTFLAGS=\"-Zsanitizer=leak\" \\\n    cargo +nightly test --target x86_64-unknown-linux-gnu\n```\n\n> **Note**: ASan, MSan, and TSan require `-Zbuild-std` to rebuild the standard\n> library with sanitizer instrumentation. LSan does not.\n\n**Sanitizer comparison:**\n\n| Sanitizer | Overhead | Catches | Nightly? | `-Zbuild-std`? |\n|-----------|----------|---------|----------|----------------|\n| **ASan** | 2× memory, 2× CPU | Buffer overflow, use-after-free, stack overflow | Yes | Yes |\n| **MSan** | 3× memory, 3× CPU | Uninitialized reads | Yes | Yes |\n| **TSan** | 5-10× memory, 5× CPU | Data races | Yes | Yes |\n| **LSan** | Minimal | Memory leaks | Yes | No |\n\n**Practical example — catching a data race with TSan:**\n\n```rust\nuse std::sync::Arc;\nuse std::thread;\n\nfn racy_counter() -> u64 {\n    // ❌ UB: unsynchronized shared mutable state\n    let data = Arc::new(std::cell::UnsafeCell::new(0u64));\n    let mut handles = vec![];\n\n    for _ in 0..4 {\n        let data = Arc::clone(&data);\n        handles.push(thread::spawn(move || {\n            for _ in 0..1000 {\n                // SAFETY: UNSOUND — data race!\n                unsafe {\n                    *data.get() += 1;\n                }\n            }\n        }));\n    }\n\n    for h in handles {\n        h.join().unwrap();\n    }\n\n    // Value should be 4000 but may be anything due to race\n    unsafe { *data.get() }\n}\n\n// Both Miri and TSan catch this:\n// Miri:  \"Data race detected between (1) write and (2) write\"\n// TSan:  \"WARNING: ThreadSanitizer: data race\"\n//\n// Fix: use AtomicU64 or Mutex<u64>\n```\n\n### Related Tools: Fuzzing and Concurrency Verification\n\n**`cargo-fuzz` — Coverage-Guided Fuzzing** (finds crashes in parsers and decoders):\n\n```bash\n# Install\ncargo install cargo-fuzz\n\n# Initialize a fuzz target\ncargo fuzz init\ncargo fuzz add parse_gpu_csv\n```\n\n```rust\n// fuzz/fuzz_targets/parse_gpu_csv.rs\n#![no_main]\nuse libfuzzer_sys::fuzz_target;\n\nfuzz_target!(|data: &[u8]| {\n    if let Ok(s) = std::str::from_utf8(data) {\n        // The fuzzer generates millions of inputs looking for panics/crashes.\n        let _ = diag_tool::parse_gpu_csv(s);\n    }\n});\n```\n\n```bash\n# Run the fuzzer (runs until interrupted or crash found)\ncargo +nightly fuzz run parse_gpu_csv -- -max_total_time=300  # 5 minutes\n\n# Minimize a crash\ncargo +nightly fuzz tmin parse_gpu_csv artifacts/parse_gpu_csv/crash-...\n```\n\n> **When to fuzz**: Any function that parses untrusted/semi-trusted input (sensor output,\n> config files, network data, JSON/CSV). Fuzzing found real bugs in every major\n> Rust parser crate (serde, regex, image).\n\n**`loom` — Concurrency Model Checker** (exhaustively tests atomic orderings):\n\n```toml\n[dev-dependencies]\nloom = \"0.7\"\n```\n\n```rust\n#[cfg(loom)]\nmod tests {\n    use loom::sync::atomic::{AtomicUsize, Ordering};\n    use loom::thread;\n\n    #[test]\n    fn test_counter_is_atomic() {\n        loom::model(|| {\n            let counter = loom::sync::Arc::new(AtomicUsize::new(0));\n            let c1 = counter.clone();\n            let c2 = counter.clone();\n\n            let t1 = thread::spawn(move || { c1.fetch_add(1, Ordering::SeqCst); });\n            let t2 = thread::spawn(move || { c2.fetch_add(1, Ordering::SeqCst); });\n\n            t1.join().unwrap();\n            t2.join().unwrap();\n\n            // loom explores ALL possible thread interleavings\n            assert_eq!(counter.load(Ordering::SeqCst), 2);\n        });\n    }\n}\n```\n\n> **When to use `loom`**: When you have lock-free data structures or custom\n> synchronization primitives. Loom exhaustively explores thread interleavings —\n> it's a model checker, not a stress test. Not needed for `Mutex`/`RwLock`-based code.\n\n### When to Use Which Tool\n\n```text\nDecision tree for unsafe verification:\n\nIs the code pure Rust (no FFI)?\n├─ Yes → Use Miri (catches Rust-specific UB, Stacked Borrows)\n│        Also run ASan in CI for defense-in-depth\n└─ No (calls C/C++ code via FFI)\n   ├─ Memory safety concerns?\n   │  └─ Yes → Use Valgrind memcheck AND ASan\n   ├─ Concurrency concerns?\n   │  └─ Yes → Use TSan (faster) or Helgrind (more thorough)\n   └─ Memory leak concerns?\n      └─ Yes → Use Valgrind --leak-check=full\n```\n\n**Recommended CI matrix:**\n\n```yaml\n# Run all tools in parallel for fast feedback\njobs:\n  miri:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: dtolnay/rust-toolchain@nightly\n        with: { components: miri }\n      - run: cargo miri test --workspace\n\n  asan:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: dtolnay/rust-toolchain@nightly\n      - run: |\n          RUSTFLAGS=\"-Zsanitizer=address\" \\\n          cargo test -Zbuild-std --target x86_64-unknown-linux-gnu\n\n  valgrind:\n    runs-on: ubuntu-latest\n    steps:\n      - run: sudo apt-get install -y valgrind\n      - uses: dtolnay/rust-toolchain@stable\n      - run: cargo build --tests\n      - run: |\n          for test_bin in $(find target/debug/deps -maxdepth 1 -executable -type f ! -name '*.d'); do\n            valgrind --error-exitcode=1 --leak-check=full \"$test_bin\" --test-threads=1\n          done\n```\n\n### Application: Zero Unsafe — and When You'll Need It\n\nThe project contains **zero `unsafe` blocks** across 90K+ lines of\nRust. This is a remarkable achievement for a systems-level diagnostics tool and\ndemonstrates that safe Rust is sufficient for:\n- IPMI communication (via `std::process::Command` to `ipmitool`)\n- GPU queries (via `std::process::Command` to `accel-query`)\n- PCIe topology parsing (pure JSON/text parsing)\n- SEL record management (pure data structures)\n- DER report generation (JSON serialization)\n\n**When will the project need `unsafe`?**\n\nThe likely triggers for introducing `unsafe`:\n\n| Scenario | Why `unsafe` | Recommended Verification |\n|----------|-------------|-------------------------|\n| Direct ioctl-based IPMI | `libc::ioctl()` bypasses `ipmitool` subprocess | Miri + Valgrind |\n| Direct GPU driver queries | accel-mgmt FFI instead of `accel-query` parsing | Valgrind (C library) |\n| Memory-mapped PCIe config | `mmap` for direct config-space reads | ASan + Valgrind |\n| Lock-free SEL buffer | `AtomicPtr` for concurrent event collection | Miri + TSan |\n| Embedded/no_std variant | Raw pointer manipulation for bare-metal | Miri |\n\n**Preparation**: Before introducing `unsafe`, add the verification tools to CI:\n\n```toml\n# Cargo.toml — add a feature flag for unsafe optimizations\n[features]\ndefault = []\ndirect-ipmi = []     # Enable direct ioctl IPMI instead of ipmitool subprocess\ndirect-accel-api = []     # Enable accel-mgmt FFI instead of accel-query parsing\n```\n\n```rust\n// src/ipmi.rs — gated behind a feature flag\n#[cfg(feature = \"direct-ipmi\")]\nmod direct {\n    //! Direct IPMI device access via /dev/ipmi0 ioctl.\n    //!\n    //! # Safety\n    //! This module uses `unsafe` for ioctl system calls.\n    //! Verified with: Miri (where possible), Valgrind memcheck, ASan.\n\n    use std::os::unix::io::RawFd;\n\n    // ... unsafe ioctl implementation ...\n}\n\n#[cfg(not(feature = \"direct-ipmi\"))]\nmod subprocess {\n    //! IPMI via ipmitool subprocess (default, fully safe).\n    // ... current implementation ...\n}\n```\n\n> **Key insight**: Keep `unsafe` behind [feature flags](ch09-no-std-and-feature-verification.md)\n> so it can be verified independently. Run `cargo +nightly miri test --features direct-ipmi`\n> in [CI](ch11-putting-it-all-together-a-production-cic.md) to continuously verify the unsafe\n> paths without affecting the safe default build.\n\n### `cargo-careful` — Extra UB Checks on Stable\n\n[`cargo-careful`](https://github.com/RalfJung/cargo-careful) runs your code\nwith extra standard library checks enabled — catching some undefined behavior\nthat normal builds ignore, without requiring nightly or Miri's 10-100× slowdown:\n\n```bash\n# Install (requires nightly, but runs your code at near-native speed)\ncargo install cargo-careful\n\n# Run tests with extra UB checks (catches uninitialized memory, invalid values)\ncargo +nightly careful test\n\n# Run a binary with extra checks\ncargo +nightly careful run -- --run-diagnostics\n```\n\n**What `cargo-careful` catches that normal builds don't:**\n- Reads of uninitialized memory in `MaybeUninit` and `zeroed()`\n- Creating invalid `bool`, `char`, or enum values via transmute\n- Unaligned pointer reads/writes\n- `copy_nonoverlapping` with overlapping ranges\n\n**Where it fits in the verification ladder:**\n\n```text\nLeast overhead                                          Most thorough\n├─ cargo test ──► cargo careful test ──► Miri ──► ASan ──► Valgrind ─┤\n│  (0× overhead)  (~1.5× overhead)   (10-100×)  (2×)     (10-50×)   │\n│  Safe Rust only  Catches some UB    Pure-Rust  FFI+Rust FFI+Rust   │\n```\n\n> **Recommendation**: Add `cargo +nightly careful test` to CI as a fast safety\n> check. It runs at near-native speed (unlike Miri) and catches real bugs that\n> safe Rust abstractions mask.\n\n### Troubleshooting Miri and Sanitizers\n\n| Symptom | Cause | Fix |\n|---------|-------|-----|\n| `Miri does not support FFI` | Miri is a Rust interpreter; it can't execute C code | Use Valgrind or ASan for FFI code instead |\n| `error: unsupported operation: can't call foreign function` | Miri hit an `extern \"C\"` call | Mock the FFI boundary or gate behind `#[cfg(miri)]` |\n| `Stacked Borrows violation` | Aliasing rule violation — even if code \"works\" | Miri is correct; refactor to avoid aliasing `&mut` with `&` |\n| Sanitizer says `DEADLYSIGNAL` | ASan detected buffer overflow | Check array indexing, slice operations, and pointer arithmetic |\n| `LeakSanitizer: detected memory leaks` | `Box::leak()`, `forget()`, or missing `drop()` | Intentional: suppress with `__lsan_disable()`; unintentional: fix the leak |\n| Miri is extremely slow | Miri interprets, doesn't compile — 10-100× slower | Run only on `--lib` tests or tag specific tests with `#[cfg_attr(miri, ignore)]` for slow ones |\n| `TSan: false positive` with atomics | TSan doesn't understand Rust's atomic ordering model perfectly | Add `TSAN_OPTIONS=suppressions=tsan.supp` with specific suppressions |\n\n### Try It Yourself\n\n1. **Trigger a Miri UB detection**: Write an `unsafe` function that creates two\n   `&mut` references to the same `i32` (aliasing violation). Run `cargo +nightly miri test`\n   and observe the \"Stacked Borrows\" error. Fix it with `UnsafeCell` or separate allocations.\n\n2. **Run ASan on a deliberate bug**: Create a test that does `unsafe` out-of-bounds\n   array access. Build with `RUSTFLAGS=\"-Zsanitizer=address\"` and observe ASan's\n   report. Note how it pinpoints the exact line.\n\n3. **Benchmark Miri overhead**: Time `cargo test --lib` vs `cargo +nightly miri test --lib`\n   on the same test suite. Calculate the slowdown factor. Based on this, decide\n   which tests to run under Miri in CI and which to skip with `#[cfg_attr(miri, ignore)]`.\n\n### Safety Verification Decision Tree\n\n```mermaid\nflowchart TD\n    START[\"Have unsafe code?\"] -->|No| SAFE[\"Safe Rust — no\\nverification needed\"]\n    START -->|Yes| KIND{\"What kind?\"}\n    \n    KIND -->|\"Pure Rust unsafe\"| MIRI[\"Miri\\nMIR interpreter\\ncatches aliasing, UB, leaks\"]\n    KIND -->|\"FFI / C interop\"| VALGRIND[\"Valgrind memcheck\\nor ASan\"]\n    KIND -->|\"Concurrent unsafe\"| CONC{\"Lock-free?\"}\n    \n    CONC -->|\"Atomics/lock-free\"| LOOM[\"loom\\nModel checker for atomics\"]\n    CONC -->|\"Mutex/shared state\"| TSAN[\"TSan or\\nMiri -Zmiri-check-number-validity\"]\n    \n    MIRI --> CI_MIRI[\"CI: cargo +nightly miri test\"]\n    VALGRIND --> CI_VALGRIND[\"CI: valgrind --leak-check=full\"]\n    \n    style SAFE fill:#91e5a3,color:#000\n    style MIRI fill:#e3f2fd,color:#000\n    style VALGRIND fill:#ffd43b,color:#000\n    style LOOM fill:#ff6b6b,color:#000\n    style TSAN fill:#ffd43b,color:#000\n```\n\n### 🏋️ Exercises\n\n#### 🟡 Exercise 1: Trigger a Miri UB Detection\n\nWrite an `unsafe` function that creates two `&mut` references to the same `i32` (aliasing violation). Run `cargo +nightly miri test` and observe the Stacked Borrows error. Fix it.\n\n<details>\n<summary>Solution</summary>\n\n```rust\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn aliasing_ub() {\n        let mut x: i32 = 42;\n        let ptr = &mut x as *mut i32;\n        unsafe {\n            // BUG: Two &mut references to the same location\n            let _a = &mut *ptr;\n            let _b = &mut *ptr; // Miri: Stacked Borrows violation!\n        }\n    }\n}\n```\n\nFix: use separate allocations or `UnsafeCell`:\n\n```rust\nuse std::cell::UnsafeCell;\n\n#[test]\nfn no_aliasing_ub() {\n    let x = UnsafeCell::new(42);\n    unsafe {\n        let a = &mut *x.get();\n        *a = 100;\n    }\n}\n```\n</details>\n\n#### 🔴 Exercise 2: ASan Out-of-Bounds Detection\n\nCreate a test with `unsafe` out-of-bounds array access. Build with `RUSTFLAGS=\"-Zsanitizer=address\"` on nightly and observe ASan's report.\n\n<details>\n<summary>Solution</summary>\n\n```rust\n#[test]\nfn oob_access() {\n    let arr = [1u8, 2, 3, 4, 5];\n    let ptr = arr.as_ptr();\n    unsafe {\n        let _val = *ptr.add(10); // Out of bounds!\n    }\n}\n```\n\n```bash\nRUSTFLAGS=\"-Zsanitizer=address\" cargo +nightly test -Zbuild-std \\\n  --target x86_64-unknown-linux-gnu -- oob_access\n# ASan report: stack-buffer-overflow at <exact address>\n```\n</details>\n\n### Key Takeaways\n\n- **Miri** is the tool for pure-Rust `unsafe` — it catches aliasing violations, use-after-free, and leaks that compile and pass tests\n- **Valgrind** is the tool for FFI/C interop — it works on the final binary without recompilation\n- **Sanitizers** (ASan, TSan, MSan) require nightly but run at near-native speed — ideal for large test suites\n- **`loom`** is purpose-built for verifying lock-free concurrent data structures\n- Run Miri in CI on every push; run sanitizers on a nightly schedule to avoid slowing the main pipeline\n\n---\n\n",
+  "contentPlain": "Miri, Valgrind, and Sanitizers — Verifying Unsafe Code 🔴 What you'll learn: - Miri as a MIR interpreter — what it catches (aliasing, UB, leaks) and what it can't (FFI, syscalls) - Valgrind memcheck, Helgrind (data races), Callgrind (profiling), and Massif (heap) - LLVM sanitizers: ASan, MSan, TSan, LSan with nightly -Zbuild-std - cargo-fuzz for crash discovery and loom for concurrency model checking - A decision tree for choosing the right verification tool Cross-references: Code Coverage — coverage finds untested paths, Miri verifies the tested ones · nostd & Features — nostd code often requires unsafe that Miri can verify · CI/CD Pipeline — Miri job in the pipeline Safe Rust guarantees memory safety and data-race freedom at compile time. But the moment you write unsafe — for FFI, hand-rolled data structures, or performance tricks — those guarantees become your responsibility. This chapter covers the tools that verify your unsafe code actually upholds the safety contracts it claims. Miri — An Interpreter for Unsafe Rust Miri is an interpreter for Rust's Mid-level Intermediate Representation (MIR). Instead of compiling to machine code, Miri executes your program step-by-step with exhaustive checks for undefined behavior at every operation. How Miri works: What Miri Catches (and What It Cannot) Miri detects: | Category | Example | Would Crash at Runtime? | |----------|---------|------------------------| | Out-of-bounds access | ptr.add(100).read() past allocation | Sometimes (depends on page layout) | | Use after free | Reading a dropped Box through raw pointer | Sometimes (depends on allocator) | | Double free | Calling dropinplace twice | Usually | | Unaligned access | (ptr as const u32).read() on odd address | On some architectures | | Invalid values | transmute:: (2) | Silently wrong | | Dangling references | &ptr where ptr is freed | No (silent corruption) | | Data races | Two threads, one writing, no synchronization | Intermittent, hard to reproduce | | Stacked Borrows violation | Aliasing &mut references | No (silent corruption) | Miri does NOT detect: | Limitation | Why | |-----------|-----| | Logic bugs | Miri checks memory safety, not correctness | | Concurrency deadlocks | Miri checks data races, not livelocks | | Performance issues | Interpretation is 10-100× slower than native | | OS/hardware interaction | Miri can't emulate syscalls, device I/O | | All FFI calls | Can't interpret C code (only Rust MIR) | | Exhaustive path coverage | Only tests the paths your test suite reaches | A concrete example — catching unsound code that \"works\" in practice: Running Miri on a Real Crate Practical Miri workflow for a crate with unsafe: Miri flags for common scenarios: Miri in CI: Performance note: Miri is 10-100× slower than native execution. A test suite that runs in 5 seconds natively may take 5 minutes under Miri. In CI, run Miri on a focused subset: crates with unsafe code only. Valgrind and Its Rust Integration Valgrind is the classic C/C++ memory checker. It works on compiled Rust binaries too, checking for memory errors at the machine-code level. Valgrind tools beyond memcheck: | Tool | Command | What It Detects | |------|---------|----------------| | Memcheck | --tool=memcheck | Memory leaks, use-after-free, buffer overflows | | Helgrind | --tool=helgrind | Data races and lock-order violations | | DRD | --tool=drd | Data races (different detection algorithm) | | Callgrind | --tool=callgrind | CPU instruction profiling (path-level) | | Massif | --tool=massif | Heap memory profiling over time | | Cachegrind | --tool=cachegrind | Cache miss analysis | Using Callgrind for instruction-level profiling: Miri vs Valgrind — when to use which: | Aspect | Miri | Valgrind | |--------|------|----------| | Checks Rust-specific UB | ✅ Stacked/Tree Borrows | ❌ Not aware of Rust rules | | Checks C FFI code | ❌ Can't interpret C | ✅ Checks all machine code | | Needs nightly | ✅ Yes | ❌ No | | Speed | 10-100× slower | 10-50× slower | | Platform | Any (interprets MIR) | Linux, macOS (runs native code) | | Data race detection | ✅ Yes | ✅ Yes (Helgrind/DRD) | | Leak detection | ✅ Yes | ✅ Yes (more thorough) | | False positives | Very rare | Occasional (especially with allocators) | Use both: - Miri for pure-Rust unsafe code (Stacked Borrows, provenance) - Valgrind for FFI-heavy code and whole-program leak analysis AddressSanitizer, MemorySanitizer, ThreadSanitizer LLVM sanitizers are compile-time instrumentation passes that insert runtime checks. They're faster than Valgrind (2-5× overhead vs 10-50×) and catch different classes of bugs. Note: ASan, MSan, and TSan require -Zbuild-std to rebuild the standard library with sanitizer instrumentation. LSan does not. Sanitizer comparison: | Sanitizer | Overhead | Catches | Nightly? | -Zbuild-std? | |-----------|----------|---------|----------|----------------| | ASan | 2× memory, 2× CPU | Buffer overflow, use-after-free, stack overflow | Yes | Yes | | MSan | 3× memory, 3× CPU | Uninitialized reads | Yes | Yes | | TSan | 5-10× memory, 5× CPU | Data races | Yes | Yes | | LSan | Minimal | Memory leaks | Yes | No | Practical example — catching a data race with TSan: Related Tools: Fuzzing and Concurrency Verification cargo-fuzz — Coverage-Guided Fuzzing (finds crashes in parsers and decoders): When to fuzz: Any function that parses untrusted/semi-trusted input (sensor output, config files, network data, JSON/CSV). Fuzzing found real bugs in every major Rust parser crate (serde, regex, image). loom — Concurrency Model Checker (exhaustively tests atomic orderings): When to use loom: When you have lock-free data structures or custom synchronization primitives. Loom exhaustively explores thread interleavings — it's a model checker, not a stress test. Not needed for Mutex/RwLock-based code. When to Use Which Tool Recommended CI matrix: Application: Zero Unsafe — and When You'll Need It The project contains zero unsafe blocks across 90K+ lines of Rust. This is a remarkable achievement for a systems-level diagnostics tool and demonstrates that safe Rust is sufficient for: - IPMI communication (via std::process::Command to ipmitool) - GPU queries (via std::process::Command to accel-query) - PCIe topology parsing (pure JSON/text parsing) - SEL record management (pure data structures) - DER report generation (JSON serialization) When will the project need unsafe? The likely triggers for introducing unsafe: | Scenario | Why unsafe | Recommended Verification | |----------|-------------|-------------------------| | Direct ioctl-based IPMI | libc::ioctl() bypasses ipmitool subprocess | Miri + Valgrind | | Direct GPU driver queries | accel-mgmt FFI instead of accel-query parsing | Valgrind (C library) | | Memory-mapped PCIe config | mmap for direct config-space reads | ASan + Valgrind | | Lock-free SEL buffer | AtomicPtr for concurrent event collection | Miri + TSan | | Embedded/nostd variant | Raw pointer manipulation for bare-metal | Miri | Preparation: Before introducing unsafe, add the verification tools to CI: Key insight: Keep unsafe behind feature flags so it can be verified independently. Run cargo +nightly miri test --features direct-ipmi in CI to continuously verify the unsafe paths without affecting the safe default build. cargo-careful — Extra UB Checks on Stable cargo-careful runs your code with extra standard library checks enabled — catching some undefined behavior that normal builds ignore, without requiring nightly or Miri's 10-100× slowdown: What cargo-careful catches that normal builds don't: - Reads of uninitialized memory in MaybeUninit and zeroed() - Creating invalid bool, char, or enum values via transmute - Unaligned pointer reads/writes - copynonoverlapping with overlapping ranges Where it fits in the verification ladder: Recommendation: Add cargo +nightly careful test to CI as a fast safety check. It runs at near-native speed (unlike Miri) and catches real bugs that safe Rust abstractions mask. Troubleshooting Miri and Sanitizers | Symptom | Cause | Fix | |---------|-------|-----| | Miri does not support FFI | Miri is a Rust interpreter; it can't execute C code | Use Valgrind or ASan for FFI code instead | | error: unsupported operation: can't call foreign function | Miri hit an extern \"C\" call | Mock the FFI boundary or gate behind #[cfg(miri)] | | Stacked Borrows violation | Aliasing rule violation — even if code \"works\" | Miri is correct; refactor to avoid aliasing &mut with & | | Sanitizer says DEADLYSIGNAL | ASan detected buffer overflow | Check array indexing, slice operations, and pointer arithmetic | | LeakSanitizer: detected memory leaks | Box::leak(), forget(), or missing drop() | Intentional: suppress with lsandisable(); unintentional: fix the leak | | Miri is extremely slow | Miri interprets, doesn't compile — 10-100× slower | Run only on --lib tests or tag specific tests with #[cfgattr(miri, ignore)] for slow ones | | TSan: false positive with atomics | TSan doesn't understand Rust's atomic ordering model perfectly | Add TSANOPTIONS=suppressions=tsan.supp with specific suppressions | Try It Yourself 1. Trigger a Miri UB detection: Write an unsafe function that creates two &mut references to the same i32 (aliasing violation). Run cargo +nightly miri test and observe the \"Stacked Borrows\" error. Fix it with UnsafeCell or separate allocations. 2. Run ASan on a deliberate bug: Create a test that does unsafe out-of-bounds array access. Build with RUSTFLAGS=\"-Zsanitizer=address\" and observe ASan's report. Note how it pinpoints the exact line. 3. Benchmark Miri overhead: Time cargo test --lib vs cargo +nightly miri test --lib on the same test suite. Calculate the slowdown factor. Based on this, decide which tests to run under Miri in CI and which to skip with #[cfgattr(miri, ignore)]. Safety Verification Decision Tree 🏋️ Exercises 🟡 Exercise 1: Trigger a Miri UB Detection Write an unsafe function that creates two &mut references to the same i32 (aliasing violation). Run cargo +nightly miri test and observe the Stacked Borrows error. Fix it. Solution Fix: use separate allocations or UnsafeCell: 🔴 Exercise 2: ASan Out-of-Bounds Detection Create a test with unsafe out-of-bounds array access. Build with RUSTFLAGS=\"-Zsanitizer=address\" on nightly and observe ASan's report. Solution Key Takeaways - Miri is the tool for pure-Rust unsafe — it catches aliasing violations, use-after-free, and leaks that compile and pass tests - Valgrind is the tool for FFI/C interop — it works on the final binary without recompilation - Sanitizers (ASan, TSan, MSan) require nightly but run at near-native speed — ideal for large test suites - loom is purpose-built for verifying lock-free concurrent data structures - Run Miri in CI on every push; run sanitizers on a nightly schedule to avoid slowing the main pipeline ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "advanced",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://github.com/rust-lang/miri",
+    "https://valgrind.org/",
+    "https://github.com/RalfJung/cargo-careful"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "miri-valgrind-and-sanitizers--verifying-unsafe-code-",
+      "text": "Miri, Valgrind, and Sanitizers — Verifying Unsafe Code 🔴"
+    },
+    {
+      "depth": 3,
+      "slug": "miri--an-interpreter-for-unsafe-rust",
+      "text": "Miri — An Interpreter for Unsafe Rust"
+    },
+    {
+      "depth": 1,
+      "slug": "install-miri-nightly-only-component",
+      "text": "Install Miri (nightly-only component)"
+    },
+    {
+      "depth": 1,
+      "slug": "run-your-test-suite-under-miri",
+      "text": "Run your test suite under Miri"
+    },
+    {
+      "depth": 1,
+      "slug": "run-a-specific-binary-under-miri",
+      "text": "Run a specific binary under Miri"
+    },
+    {
+      "depth": 1,
+      "slug": "run-a-specific-test",
+      "text": "Run a specific test"
+    },
+    {
+      "depth": 3,
+      "slug": "what-miri-catches-and-what-it-cannot",
+      "text": "What Miri Catches (and What It Cannot)"
+    },
+    {
+      "depth": 3,
+      "slug": "running-miri-on-a-real-crate",
+      "text": "Running Miri on a Real Crate"
+    },
+    {
+      "depth": 1,
+      "slug": "step-1-run-all-tests-under-miri",
+      "text": "Step 1: Run all tests under Miri"
+    },
+    {
+      "depth": 1,
+      "slug": "step-2-if-miri-reports-errors-isolate-them",
+      "text": "Step 2: If Miri reports errors, isolate them"
+    },
+    {
+      "depth": 1,
+      "slug": "step-3-use-miris-backtrace-for-diagnosis",
+      "text": "Step 3: Use Miri's backtrace for diagnosis"
+    },
+    {
+      "depth": 1,
+      "slug": "step-4-choose-a-borrow-model",
+      "text": "Step 4: Choose a borrow model"
+    },
+    {
+      "depth": 1,
+      "slug": "stacked-borrows-default-stricter",
+      "text": "Stacked Borrows (default, stricter):"
+    },
+    {
+      "depth": 1,
+      "slug": "tree-borrows-experimental-more-permissive",
+      "text": "Tree Borrows (experimental, more permissive):"
+    },
+    {
+      "depth": 1,
+      "slug": "disable-isolation-allow-file-system-access-env-vars",
+      "text": "Disable isolation (allow file system access, env vars)"
+    },
+    {
+      "depth": 1,
+      "slug": "memory-leak-detection-is-on-by-default-in-miri",
+      "text": "Memory leak detection is ON by default in Miri."
+    },
+    {
+      "depth": 1,
+      "slug": "to-suppress-leak-errors-eg-for-intentional-leaks",
+      "text": "To suppress leak errors (e.g., for intentional leaks):"
+    },
+    {
+      "depth": 1,
+      "slug": "miriflags-zmiri-ignore-leaks-cargo-nightly-miri-test",
+      "text": "MIRIFLAGS=\"-Zmiri-ignore-leaks\" cargo +nightly miri test"
+    },
+    {
+      "depth": 1,
+      "slug": "seed-the-rng-for-reproducible-results-with-randomized-tests",
+      "text": "Seed the RNG for reproducible results with randomized tests"
+    },
+    {
+      "depth": 1,
+      "slug": "enable-strict-provenance-checking",
+      "text": "Enable strict provenance checking"
+    },
+    {
+      "depth": 1,
+      "slug": "multiple-flags",
+      "text": "Multiple flags"
+    },
+    {
+      "depth": 1,
+      "slug": "githubworkflowsmiriyml",
+      "text": ".github/workflows/miri.yml"
+    },
+    {
+      "depth": 3,
+      "slug": "valgrind-and-its-rust-integration",
+      "text": "Valgrind and Its Rust Integration"
+    },
+    {
+      "depth": 1,
+      "slug": "install-valgrind",
+      "text": "Install Valgrind"
+    },
+    {
+      "depth": 1,
+      "slug": "build-with-debug-info-valgrind-needs-symbols",
+      "text": "Build with debug info (Valgrind needs symbols)"
+    },
+    {
+      "depth": 1,
+      "slug": "or-for-release-with-debug-info",
+      "text": "or for release with debug info:"
+    },
+    {
+      "depth": 1,
+      "slug": "cargo-build---release",
+      "text": "cargo build --release"
+    },
+    {
+      "depth": 1,
+      "slug": "profilerelease",
+      "text": "[profile.release]"
+    },
+    {
+      "depth": 1,
+      "slug": "debug--true",
+      "text": "debug = true"
+    },
+    {
+      "depth": 1,
+      "slug": "run-a-specific-test-binary-under-valgrind",
+      "text": "Run a specific test binary under Valgrind"
+    },
+    {
+      "depth": 1,
+      "slug": "run-the-main-binary",
+      "text": "Run the main binary"
+    },
+    {
+      "depth": 1,
+      "slug": "record-instruction-counts-more-stable-than-wall-clock-time",
+      "text": "Record instruction counts (more stable than wall-clock time)"
+    },
+    {
+      "depth": 1,
+      "slug": "visualize-with-kcachegrind",
+      "text": "Visualize with KCachegrind"
+    },
+    {
+      "depth": 1,
+      "slug": "or-the-text-based-alternative",
+      "text": "or the text-based alternative:"
+    },
+    {
+      "depth": 3,
+      "slug": "addresssanitizer-memorysanitizer-threadsanitizer",
+      "text": "AddressSanitizer, MemorySanitizer, ThreadSanitizer"
+    },
+    {
+      "depth": 1,
+      "slug": "required-install-rust-source-for-rebuilding-std-with-sanitizer-instrumentation",
+      "text": "Required: install Rust source for rebuilding std with sanitizer instrumentation"
+    },
+    {
+      "depth": 1,
+      "slug": "addresssanitizer-asan--buffer-overflows-use-after-free-stack-overflows",
+      "text": "AddressSanitizer (ASan) — buffer overflows, use-after-free, stack overflows"
+    },
+    {
+      "depth": 1,
+      "slug": "memorysanitizer-msan--uninitialized-memory-reads",
+      "text": "MemorySanitizer (MSan) — uninitialized memory reads"
+    },
+    {
+      "depth": 1,
+      "slug": "threadsanitizer-tsan--data-races",
+      "text": "ThreadSanitizer (TSan) — data races"
+    },
+    {
+      "depth": 1,
+      "slug": "leaksanitizer-lsan--memory-leaks-included-in-asan-by-default",
+      "text": "LeakSanitizer (LSan) — memory leaks (included in ASan by default)"
+    },
+    {
+      "depth": 3,
+      "slug": "related-tools-fuzzing-and-concurrency-verification",
+      "text": "Related Tools: Fuzzing and Concurrency Verification"
+    },
+    {
+      "depth": 1,
+      "slug": "install",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "initialize-a-fuzz-target",
+      "text": "Initialize a fuzz target"
+    },
+    {
+      "depth": 1,
+      "slug": "run-the-fuzzer-runs-until-interrupted-or-crash-found",
+      "text": "Run the fuzzer (runs until interrupted or crash found)"
+    },
+    {
+      "depth": 1,
+      "slug": "minimize-a-crash",
+      "text": "Minimize a crash"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-which-tool",
+      "text": "When to Use Which Tool"
+    },
+    {
+      "depth": 1,
+      "slug": "run-all-tools-in-parallel-for-fast-feedback",
+      "text": "Run all tools in parallel for fast feedback"
+    },
+    {
+      "depth": 3,
+      "slug": "application-zero-unsafe--and-when-youll-need-it",
+      "text": "Application: Zero Unsafe — and When You'll Need It"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml--add-a-feature-flag-for-unsafe-optimizations",
+      "text": "Cargo.toml — add a feature flag for unsafe optimizations"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-careful--extra-ub-checks-on-stable",
+      "text": "cargo-careful — Extra UB Checks on Stable"
+    },
+    {
+      "depth": 1,
+      "slug": "install-requires-nightly-but-runs-your-code-at-near-native-speed",
+      "text": "Install (requires nightly, but runs your code at near-native speed)"
+    },
+    {
+      "depth": 1,
+      "slug": "run-tests-with-extra-ub-checks-catches-uninitialized-memory-invalid-values",
+      "text": "Run tests with extra UB checks (catches uninitialized memory, invalid values)"
+    },
+    {
+      "depth": 1,
+      "slug": "run-a-binary-with-extra-checks",
+      "text": "Run a binary with extra checks"
+    },
+    {
+      "depth": 3,
+      "slug": "troubleshooting-miri-and-sanitizers",
+      "text": "Troubleshooting Miri and Sanitizers"
+    },
+    {
+      "depth": 3,
+      "slug": "try-it-yourself",
+      "text": "Try It Yourself"
+    },
+    {
+      "depth": 3,
+      "slug": "safety-verification-decision-tree",
+      "text": "Safety Verification Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-trigger-a-miri-ub-detection",
+      "text": "🟡 Exercise 1: Trigger a Miri UB Detection"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-asan-out-of-bounds-detection",
+      "text": "🔴 Exercise 2: ASan Out-of-Bounds Detection"
+    },
+    {
+      "depth": 1,
+      "slug": "asan-report-stack-buffer-overflow-at-exact-address",
+      "text": "ASan report: stack-buffer-overflow at <exact address>"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/engineering-book/ch04-code-coverage-seeing-what-tests-miss",
+    "/books/engineering-book/ch09-no-std-and-feature-verification",
+    "/books/engineering-book/ch11-putting-it-all-together-a-production-cic"
+  ],
+  "mermaidCount": 1,
+  "order": 6,
+  "partTitle": "Part II — Measure & Verify",
+  "pathSlug": "engineering",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 8,
+  "rustBlockCount": 8,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "miri--an-interpreter-for-unsafe-rust",
+      "text": "Miri — An Interpreter for Unsafe Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "what-miri-catches-and-what-it-cannot",
+      "text": "What Miri Catches (and What It Cannot)"
+    },
+    {
+      "depth": 3,
+      "slug": "running-miri-on-a-real-crate",
+      "text": "Running Miri on a Real Crate"
+    },
+    {
+      "depth": 3,
+      "slug": "valgrind-and-its-rust-integration",
+      "text": "Valgrind and Its Rust Integration"
+    },
+    {
+      "depth": 3,
+      "slug": "addresssanitizer-memorysanitizer-threadsanitizer",
+      "text": "AddressSanitizer, MemorySanitizer, ThreadSanitizer"
+    },
+    {
+      "depth": 3,
+      "slug": "related-tools-fuzzing-and-concurrency-verification",
+      "text": "Related Tools: Fuzzing and Concurrency Verification"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-which-tool",
+      "text": "When to Use Which Tool"
+    },
+    {
+      "depth": 3,
+      "slug": "application-zero-unsafe--and-when-youll-need-it",
+      "text": "Application: Zero Unsafe — and When You'll Need It"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-careful--extra-ub-checks-on-stable",
+      "text": "cargo-careful — Extra UB Checks on Stable"
+    },
+    {
+      "depth": 3,
+      "slug": "troubleshooting-miri-and-sanitizers",
+      "text": "Troubleshooting Miri and Sanitizers"
+    },
+    {
+      "depth": 3,
+      "slug": "try-it-yourself",
+      "text": "Try It Yourself"
+    },
+    {
+      "depth": 3,
+      "slug": "safety-verification-decision-tree",
+      "text": "Safety Verification Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-trigger-a-miri-ub-detection",
+      "text": "🟡 Exercise 1: Trigger a Miri UB Detection"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-asan-out-of-bounds-detection",
+      "text": "🔴 Exercise 2: ASan Out-of-Bounds Detection"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "engineering-book/src/ch05-miri-valgrind-and-sanitizers-verifying-u.md",
+  "summaryLabel": "5. Miri, Valgrind, and Sanitizers — Verifying Unsafe Code",
+  "title": "Miri, Valgrind, and Sanitizers — Verifying Unsafe Code",
+  "titleRaw": "Miri, Valgrind, and Sanitizers — Verifying Unsafe Code 🔴",
+  "totalCodeBlockCount": 52,
+  "whatYouWillLearn": [
+    "Miri as a MIR interpreter — what it catches (aliasing, UB, leaks) and what it can't (FFI, syscalls)",
+    "Valgrind memcheck, Helgrind (data races), Callgrind (profiling), and Massif (heap)",
+    "LLVM sanitizers: ASan, MSan, TSan, LSan with nightly -Zbuild-std",
+    "cargo-fuzz for crash discovery and loom for concurrency model checking",
+    "A decision tree for choosing the right verification tool"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 1721
+}

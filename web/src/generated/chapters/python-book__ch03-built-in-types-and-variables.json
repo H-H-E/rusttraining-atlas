@@ -1,0 +1,366 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch03-built-in-types-and-variables",
+  "chapterSlug": "ch03-built-in-types-and-variables",
+  "codeLanguages": [
+    "python",
+    "rust",
+    "mermaid",
+    "text"
+  ],
+  "content": "## Variables and Mutability\n\n> **What you'll learn:** Immutable-by-default variables, explicit `mut`, primitive numeric types vs Python's arbitrary-precision `int`,\n> `String` vs `&str` (the hardest early concept), string formatting, and Rust's required type annotations.\n>\n> **Difficulty:** 🟢 Beginner\n\n### Python Variable Declaration\n```python\n# Python — everything is mutable, dynamically typed\ncount = 0          # Mutable, type inferred as int\ncount = 5          # ✅ Works\ncount = \"hello\"    # ✅ Works — type can change! (dynamic typing)\n\n# \"Constants\" are just convention:\nMAX_SIZE = 1024    # Nothing prevents MAX_SIZE = 999 later\n```\n\n### Rust Variable Declaration\n```rust\n// Rust — immutable by default, statically typed\nlet count = 0;           // Immutable, type inferred as i32\n// count = 5;            // ❌ Compile error: cannot assign twice to immutable variable\n// count = \"hello\";      // ❌ Compile error: expected integer, found &str\n\nlet mut count = 0;       // Explicitly mutable\ncount = 5;               // ✅ Works\n// count = \"hello\";      // ❌ Still can't change type\n\nconst MAX_SIZE: usize = 1024; // True constant — enforced by compiler\n```\n\n### Key Mental Shift for Python Developers\n```rust\n// Python: variables are labels that point to objects\n// Rust: variables are named storage locations that OWN their values\n\n// Variable shadowing — unique to Rust, very useful\nlet input = \"42\";              // &str\nlet input = input.parse::<i32>().unwrap();  // Now it's i32 — new variable, same name\nlet input = input * 2;         // Now it's 84 — another new variable\n\n// In Python, you'd just reassign and lose the old type:\n# input = \"42\"\n# input = int(input)   # Same name, different type — Python allows this too\n# But in Rust, each `let` creates a genuinely new binding. The old one is gone.\n```\n\n### Practical Example: Counter\n```python\n# Python version\nclass Counter:\n    def __init__(self):\n        self.value = 0\n    \n    def increment(self):\n        self.value += 1\n    \n    def get_value(self):\n        return self.value\n\nc = Counter()\nc.increment()\nprint(c.get_value())  # 1\n```\n\n```rust\n// Rust version\nstruct Counter {\n    value: i64,\n}\n\nimpl Counter {\n    fn new() -> Self {\n        Counter { value: 0 }\n    }\n\n    fn increment(&mut self) {     // &mut self = I will modify this\n        self.value += 1;\n    }\n\n    fn get_value(&self) -> i64 {  // &self = I only read this\n        self.value\n    }\n}\n\nfn main() {\n    let mut c = Counter::new();   // Must be `mut` to call increment()\n    c.increment();\n    println!(\"{}\", c.get_value()); // 1\n}\n```\n\n> **Key difference**: In Rust, `&mut self` in the method signature tells you (and the\n> compiler) that `increment` modifies the counter. In Python, any method can mutate\n> anything — you have to read the code to know.\n\n***\n\n## Primitive Types Comparison\n\n```mermaid\nflowchart LR\n    subgraph Python [\"Python Types\"]\n        PI[\"int\\n(arbitrary precision)\"] \n        PF[\"float\\n(64-bit only)\"]\n        PB[\"bool\"]\n        PS[\"str\\n(Unicode)\"]\n    end\n    subgraph Rust [\"Rust Types\"]\n        RI[\"i8 / i16 / i32 / i64 / i128\\nu8 / u16 / u32 / u64 / u128\"]\n        RF[\"f32 / f64\"]\n        RB[\"bool\"]\n        RS[\"String / &str\"]\n    end\n    PI -->|\"fixed-size\"| RI\n    PF -->|\"choose precision\"| RF\n    PB -->|\"same\"| RB\n    PS -->|\"owned vs borrowed\"| RS\n    style Python fill:#ffeeba\n    style Rust fill:#d4edda\n```\n\n### Numeric Types\n\n| Python | Rust | Notes |\n|--------|------|-------|\n| `int` (arbitrary precision) | `i8`, `i16`, `i32`, `i64`, `i128`, `isize` | Rust integers have fixed size |\n| `int` (unsigned: no separate type) | `u8`, `u16`, `u32`, `u64`, `u128`, `usize` | Explicit unsigned types |\n| `float` (64-bit IEEE 754) | `f32`, `f64` | Python only has 64-bit float |\n| `bool` | `bool` | Same concept |\n| `complex` | No built-in (use `num` crate) | Rare in systems code |\n\n```python\n# Python — one integer type, arbitrary precision\nx = 42                     # int — can grow to any size\nbig = 2 ** 1000            # Still works — thousands of digits\ny = 3.14                   # float — always 64-bit\n```\n\n```rust\n// Rust — explicit sizes, overflow is a compile/runtime error\nlet x: i32 = 42;           // 32-bit signed integer\nlet y: f64 = 3.14;         // 64-bit float (Python's float equivalent)\nlet big: i128 = 2_i128.pow(100); // 128-bit max — no arbitrary precision\n// For arbitrary precision: use the `num-bigint` crate\n\n// Underscores for readability (like Python's 1_000_000):\nlet million = 1_000_000;   // Same syntax as Python!\n\n// Type suffix syntax:\nlet a = 42u8;              // u8\nlet b = 3.14f32;           // f32\n```\n\n### Size Types (Important!)\n\n```rust\n// usize and isize — pointer-sized integers, used for indexing\nlet length: usize = vec![1, 2, 3].len();  // .len() returns usize\nlet index: usize = 0;                     // Array indices are always usize\n\n// In Python, len() returns int and indices are int — no distinction.\n// In Rust, mixing i32 and usize requires explicit conversion:\nlet i: i32 = 5;\n// let item = vec[i];    // ❌ Error: expected usize, found i32\nlet item = vec[i as usize]; // ✅ Explicit conversion\n```\n\n### Type Inference\n\n```rust\n// Rust infers types but they're FIXED — not dynamic\nlet x = 42;          // Compiler infers i32 (default integer type)\nlet y = 3.14;        // Compiler infers f64 (default float type)\nlet s = \"hello\";     // Compiler infers &str (string slice)\nlet v = vec![1, 2];  // Compiler infers Vec<i32>\n\n// You can always be explicit:\nlet x: i64 = 42;\nlet y: f32 = 3.14;\n\n// Unlike Python, the type can NEVER change after inference:\nlet x = 42;\n// x = \"hello\";      // ❌ Error: expected integer, found &str\n```\n\n***\n\n## String Types: String vs &str\n\nThis is one of the biggest surprises for Python developers. Rust has **two** main\nstring types where Python has one.\n\n### Python String Handling\n```python\n# Python — one string type, immutable, reference counted\nname = \"Alice\"          # str — immutable, heap allocated\ngreeting = f\"Hello, {name}!\"  # f-string formatting\nchars = list(name)      # Convert to list of characters\nupper = name.upper()    # Returns new string (immutable)\n```\n\n### Rust String Types\n```rust\n// Rust has TWO string types:\n\n// 1. &str (string slice) — borrowed, immutable, like a \"view\" into string data\nlet name: &str = \"Alice\";           // Points to string data in the binary\n                                     // Closest to Python's str, but it's a REFERENCE\n\n// 2. String (owned string) — heap-allocated, growable, owned\nlet mut greeting = String::from(\"Hello, \");  // Owned, can be modified\ngreeting.push_str(name);\ngreeting.push('!');\n// greeting is now \"Hello, Alice!\"\n```\n\n### When to Use Which?\n\n```rust\n// Think of it like this:\n// &str  = \"I'm looking at a string someone else owns\"  (read-only view)\n// String = \"I own this string and can modify it\"        (owned data)\n\n// Function parameters: prefer &str (accepts both types)\nfn greet(name: &str) -> String {          // accepts &str AND &String\n    format!(\"Hello, {}!\", name)           // format! creates a new String\n}\n\nlet s1 = \"world\";                         // &str literal\nlet s2 = String::from(\"Rust\");            // String\n\ngreet(s1);      // ✅ &str works directly\ngreet(&s2);     // ✅ &String auto-converts to &str (Deref coercion)\n```\n\n### Practical Examples\n\n```python\n# Python string operations\nname = \"alice\"\nupper = name.upper()               # \"ALICE\"\ncontains = \"lic\" in name           # True\nparts = \"a,b,c\".split(\",\")         # [\"a\", \"b\", \"c\"]\njoined = \"-\".join([\"a\", \"b\", \"c\"]) # \"a-b-c\"\nstripped = \"  hello  \".strip()     # \"hello\"\nreplaced = name.replace(\"a\", \"A\") # \"Alice\"\n```\n\n```rust\n// Rust equivalents\nlet name = \"alice\";\nlet upper = name.to_uppercase();           // String — new allocation\nlet contains = name.contains(\"lic\");       // bool\nlet parts: Vec<&str> = \"a,b,c\".split(',').collect();  // Vec<&str>\nlet joined = [\"a\", \"b\", \"c\"].join(\"-\");    // String\nlet stripped = \"  hello  \".trim();         // &str — no allocation!\nlet replaced = name.replace(\"a\", \"A\");     // String\n\n// Key insight: some operations return &str (no allocation), others return String.\n// .trim() returns a slice of the original — efficient!\n// .to_uppercase() must create a new String — allocation required.\n```\n\n### Python Developers: Think of it This Way\n\n```text\nPython str     ≈ Rust &str     (you usually read strings)\nPython str     ≈ Rust String   (when you need to own/modify)\n\nRule of thumb:\n- Function parameters → use &str (most flexible)\n- Struct fields       → use String (struct owns its data)\n- Return values       → use String (caller needs to own it)\n- String literals     → automatically &str\n```\n\n***\n\n## Printing and String Formatting\n\n### Basic Output\n```python\n# Python\nprint(\"Hello, World!\")\nprint(\"Name:\", name, \"Age:\", age)    # Space-separated\nprint(f\"Name: {name}, Age: {age}\")   # f-string\n```\n\n```rust\n// Rust\nprintln!(\"Hello, World!\");\nprintln!(\"Name: {} Age: {}\", name, age);    // Positional {}\nprintln!(\"Name: {name}, Age: {age}\");       // Inline variables (Rust 1.58+, like f-strings!)\n```\n\n### Format Specifiers\n```python\n# Python formatting\nprint(f\"{3.14159:.2f}\")          # \"3.14\" — 2 decimal places\nprint(f\"{42:05d}\")               # \"00042\" — zero-padded\nprint(f\"{255:#x}\")               # \"0xff\" — hex\nprint(f\"{42:>10}\")               # \"        42\" — right-aligned\nprint(f\"{'left':<10}|\")          # \"left      |\" — left-aligned\n```\n\n```rust\n// Rust formatting (very similar to Python!)\nprintln!(\"{:.2}\", 3.14159);         // \"3.14\" — 2 decimal places\nprintln!(\"{:05}\", 42);              // \"00042\" — zero-padded\nprintln!(\"{:#x}\", 255);             // \"0xff\" — hex\nprintln!(\"{:>10}\", 42);             // \"        42\" — right-aligned\nprintln!(\"{:<10}|\", \"left\");        // \"left      |\" — left-aligned\n```\n\n### Debug Printing\n```python\n# Python — repr() and pprint\nprint(repr([1, 2, 3]))             # \"[1, 2, 3]\"\nfrom pprint import pprint\npprint({\"key\": [1, 2, 3]})         # Pretty-printed\n```\n\n```rust\n// Rust — {:?} and {:#?}\nprintln!(\"{:?}\", vec![1, 2, 3]);       // \"[1, 2, 3]\" — Debug format\nprintln!(\"{:#?}\", vec![1, 2, 3]);      // Pretty-printed Debug format\n\n// To make your types printable, derive Debug:\n#[derive(Debug)]\nstruct Point { x: f64, y: f64 }\n\nlet p = Point { x: 1.0, y: 2.0 };\nprintln!(\"{:?}\", p);                   // \"Point { x: 1.0, y: 2.0 }\"\nprintln!(\"{p:?}\");                     // Same, with inline syntax\n```\n\n### Quick Reference\n\n| Python | Rust | Notes |\n|--------|------|-------|\n| `print(x)` | `println!(\"{}\", x)` or `println!(\"{x}\")` | Display format |\n| `print(repr(x))` | `println!(\"{:?}\", x)` | Debug format |\n| `f\"Hello {name}\"` | `format!(\"Hello {name}\")` | Returns String |\n| `print(x, end=\"\")` | `print!(\"{x}\")` | No newline (`print!` vs `println!`) |\n| `print(x, file=sys.stderr)` | `eprintln!(\"{x}\")` | Print to stderr |\n| `sys.stdout.write(s)` | `print!(\"{s}\")` | No newline |\n\n***\n\n## Type Annotations: Optional vs Required\n\n### Python Type Hints (Optional, Not Enforced)\n```python\n# Python — type hints are documentation, not enforcement\ndef add(a: int, b: int) -> int:\n    return a + b\n\nadd(1, 2)         # ✅\nadd(\"a\", \"b\")     # ✅ Python doesn't care — returns \"ab\"\nadd(1, \"2\")       # ✅ Until it crashes at runtime: TypeError\n\n# Union types, Optional\ndef find(key: str) -> int | None:\n    ...\n\n# Generic types\ndef first(items: list[int]) -> int | None:\n    return items[0] if items else None\n\n# Type aliases\nUserId = int\nMapping = dict[str, list[int]]\n```\n\n### Rust Type Declarations (Required, Compiler-Enforced)\n```rust\n// Rust — types are enforced. Always. No exceptions.\nfn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\nadd(1, 2);         // ✅\n// add(\"a\", \"b\");  // ❌ Compile error: expected i32, found &str\n\n// Optional values use Option<T>\nfn find(key: &str) -> Option<i32> {\n    // Returns Some(value) or None\n    Some(42)\n}\n\n// Generic types\nfn first(items: &[i32]) -> Option<i32> {\n    items.first().copied()\n}\n\n// Type aliases\ntype UserId = i64;\ntype Mapping = HashMap<String, Vec<i32>>;\n```\n\n> **Key insight**: In Python, type hints help your IDE and mypy but don't affect runtime.\n> In Rust, types ARE the program — the compiler uses them to guarantee memory safety,\n> prevent data races, and eliminate null pointer errors.\n>\n> 📌 **See also**: [Ch. 6 — Enums and Pattern Matching](ch06-enums-and-pattern-matching.md) shows how Rust's type system replaces Python's `Union` types and `isinstance()` checks.\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Temperature Converter</strong> (click to expand)</summary>\n\n**Challenge**: Write a function `celsius_to_fahrenheit(c: f64) -> f64` and a function `classify(temp_f: f64) -> &'static str` that returns \"cold\", \"mild\", or \"hot\" based on thresholds. Print the result for 0, 20, and 35 degrees Celsius. Use string formatting.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nfn celsius_to_fahrenheit(c: f64) -> f64 {\n    c * 9.0 / 5.0 + 32.0\n}\n\nfn classify(temp_f: f64) -> &'static str {\n    if temp_f < 50.0 { \"cold\" }\n    else if temp_f < 77.0 { \"mild\" }\n    else { \"hot\" }\n}\n\nfn main() {\n    for c in [0.0, 20.0, 35.0] {\n        let f = celsius_to_fahrenheit(c);\n        println!(\"{c:.1}°C = {f:.1}°F — {}\", classify(f));\n    }\n}\n```\n\n**Key takeaway**: Rust requires explicit `f64` (no implicit int→float), `for` iterates over arrays directly (no `range()`), and `if/else` blocks are expressions.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Variables and Mutability What you'll learn: Immutable-by-default variables, explicit mut, primitive numeric types vs Python's arbitrary-precision int, String vs &str (the hardest early concept), string formatting, and Rust's required type annotations. Difficulty: 🟢 Beginner Python Variable Declaration Rust Variable Declaration Key Mental Shift for Python Developers Practical Example: Counter Key difference: In Rust, &mut self in the method signature tells you (and the compiler) that increment modifies the counter. In Python, any method can mutate anything — you have to read the code to know. Primitive Types Comparison Numeric Types | Python | Rust | Notes | |--------|------|-------| | int (arbitrary precision) | i8, i16, i32, i64, i128, isize | Rust integers have fixed size | | int (unsigned: no separate type) | u8, u16, u32, u64, u128, usize | Explicit unsigned types | | float (64-bit IEEE 754) | f32, f64 | Python only has 64-bit float | | bool | bool | Same concept | | complex | No built-in (use num crate) | Rare in systems code | Size Types (Important!) Type Inference String Types: String vs &str This is one of the biggest surprises for Python developers. Rust has two main string types where Python has one. Python String Handling Rust String Types When to Use Which? Practical Examples Python Developers: Think of it This Way Printing and String Formatting Basic Output Format Specifiers Debug Printing Quick Reference | Python | Rust | Notes | |--------|------|-------| | print(x) | println!(\"{}\", x) or println!(\"{x}\") | Display format | | print(repr(x)) | println!(\"{:?}\", x) | Debug format | | f\"Hello {name}\" | format!(\"Hello {name}\") | Returns String | | print(x, end=\"\") | print!(\"{x}\") | No newline (print! vs println!) | | print(x, file=sys.stderr) | eprintln!(\"{x}\") | Print to stderr | | sys.stdout.write(s) | print!(\"{s}\") | No newline | Type Annotations: Optional vs Required Python Type Hints (Optional, Not Enforced) Rust Type Declarations (Required, Compiler-Enforced) Key insight: In Python, type hints help your IDE and mypy but don't affect runtime. In Rust, types ARE the program — the compiler uses them to guarantee memory safety, prevent data races, and eliminate null pointer errors. 📌 See also: Ch. 6 — Enums and Pattern Matching shows how Rust's type system replaces Python's Union types and isinstance() checks. --- Exercises 🏋️ Exercise: Temperature Converter (click to expand) Challenge: Write a function celsiustofahrenheit(c: f64) -> f64 and a function classify(tempf: f64) -> &'static str that returns \"cold\", \"mild\", or \"hot\" based on thresholds. Print the result for 0, 20, and 35 degrees Celsius. Use string formatting. 🔑 Solution Key takeaway: Rust requires explicit f64 (no implicit int→float), for iterates over arrays directly (no range()), and if/else blocks are expressions.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "variables-and-mutability",
+      "text": "Variables and Mutability"
+    },
+    {
+      "depth": 3,
+      "slug": "python-variable-declaration",
+      "text": "Python Variable Declaration"
+    },
+    {
+      "depth": 1,
+      "slug": "python--everything-is-mutable-dynamically-typed",
+      "text": "Python — everything is mutable, dynamically typed"
+    },
+    {
+      "depth": 1,
+      "slug": "constants-are-just-convention",
+      "text": "\"Constants\" are just convention:"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-variable-declaration",
+      "text": "Rust Variable Declaration"
+    },
+    {
+      "depth": 3,
+      "slug": "key-mental-shift-for-python-developers",
+      "text": "Key Mental Shift for Python Developers"
+    },
+    {
+      "depth": 1,
+      "slug": "input--42",
+      "text": "input = \"42\""
+    },
+    {
+      "depth": 1,
+      "slug": "input--intinput----same-name-different-type--python-allows-this-too",
+      "text": "input = int(input)   # Same name, different type — Python allows this too"
+    },
+    {
+      "depth": 1,
+      "slug": "but-in-rust-each-let-creates-a-genuinely-new-binding-the-old-one-is-gone",
+      "text": "But in Rust, each let creates a genuinely new binding. The old one is gone."
+    },
+    {
+      "depth": 3,
+      "slug": "practical-example-counter",
+      "text": "Practical Example: Counter"
+    },
+    {
+      "depth": 1,
+      "slug": "python-version",
+      "text": "Python version"
+    },
+    {
+      "depth": 2,
+      "slug": "primitive-types-comparison",
+      "text": "Primitive Types Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "numeric-types",
+      "text": "Numeric Types"
+    },
+    {
+      "depth": 1,
+      "slug": "python--one-integer-type-arbitrary-precision",
+      "text": "Python — one integer type, arbitrary precision"
+    },
+    {
+      "depth": 3,
+      "slug": "size-types-important",
+      "text": "Size Types (Important!)"
+    },
+    {
+      "depth": 3,
+      "slug": "type-inference",
+      "text": "Type Inference"
+    },
+    {
+      "depth": 2,
+      "slug": "string-types-string-vs-str",
+      "text": "String Types: String vs &str"
+    },
+    {
+      "depth": 3,
+      "slug": "python-string-handling",
+      "text": "Python String Handling"
+    },
+    {
+      "depth": 1,
+      "slug": "python--one-string-type-immutable-reference-counted",
+      "text": "Python — one string type, immutable, reference counted"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-string-types",
+      "text": "Rust String Types"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-which",
+      "text": "When to Use Which?"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-examples",
+      "text": "Practical Examples"
+    },
+    {
+      "depth": 1,
+      "slug": "python-string-operations",
+      "text": "Python string operations"
+    },
+    {
+      "depth": 3,
+      "slug": "python-developers-think-of-it-this-way",
+      "text": "Python Developers: Think of it This Way"
+    },
+    {
+      "depth": 2,
+      "slug": "printing-and-string-formatting",
+      "text": "Printing and String Formatting"
+    },
+    {
+      "depth": 3,
+      "slug": "basic-output",
+      "text": "Basic Output"
+    },
+    {
+      "depth": 1,
+      "slug": "python",
+      "text": "Python"
+    },
+    {
+      "depth": 3,
+      "slug": "format-specifiers",
+      "text": "Format Specifiers"
+    },
+    {
+      "depth": 1,
+      "slug": "python-formatting",
+      "text": "Python formatting"
+    },
+    {
+      "depth": 3,
+      "slug": "debug-printing",
+      "text": "Debug Printing"
+    },
+    {
+      "depth": 1,
+      "slug": "python--repr-and-pprint",
+      "text": "Python — repr() and pprint"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference",
+      "text": "Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "type-annotations-optional-vs-required",
+      "text": "Type Annotations: Optional vs Required"
+    },
+    {
+      "depth": 3,
+      "slug": "python-type-hints-optional-not-enforced",
+      "text": "Python Type Hints (Optional, Not Enforced)"
+    },
+    {
+      "depth": 1,
+      "slug": "python--type-hints-are-documentation-not-enforcement",
+      "text": "Python — type hints are documentation, not enforcement"
+    },
+    {
+      "depth": 1,
+      "slug": "union-types-optional",
+      "text": "Union types, Optional"
+    },
+    {
+      "depth": 1,
+      "slug": "generic-types",
+      "text": "Generic types"
+    },
+    {
+      "depth": 1,
+      "slug": "type-aliases",
+      "text": "Type aliases"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-type-declarations-required-compiler-enforced",
+      "text": "Rust Type Declarations (Required, Compiler-Enforced)"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [
+    "/books/python-book/ch06-enums-and-pattern-matching"
+  ],
+  "mermaidCount": 1,
+  "order": 4,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 14,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "variables-and-mutability",
+      "text": "Variables and Mutability"
+    },
+    {
+      "depth": 3,
+      "slug": "python-variable-declaration",
+      "text": "Python Variable Declaration"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-variable-declaration",
+      "text": "Rust Variable Declaration"
+    },
+    {
+      "depth": 3,
+      "slug": "key-mental-shift-for-python-developers",
+      "text": "Key Mental Shift for Python Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-example-counter",
+      "text": "Practical Example: Counter"
+    },
+    {
+      "depth": 2,
+      "slug": "primitive-types-comparison",
+      "text": "Primitive Types Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "numeric-types",
+      "text": "Numeric Types"
+    },
+    {
+      "depth": 3,
+      "slug": "size-types-important",
+      "text": "Size Types (Important!)"
+    },
+    {
+      "depth": 3,
+      "slug": "type-inference",
+      "text": "Type Inference"
+    },
+    {
+      "depth": 2,
+      "slug": "string-types-string-vs-str",
+      "text": "String Types: String vs &str"
+    },
+    {
+      "depth": 3,
+      "slug": "python-string-handling",
+      "text": "Python String Handling"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-string-types",
+      "text": "Rust String Types"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-which",
+      "text": "When to Use Which?"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-examples",
+      "text": "Practical Examples"
+    },
+    {
+      "depth": 3,
+      "slug": "python-developers-think-of-it-this-way",
+      "text": "Python Developers: Think of it This Way"
+    },
+    {
+      "depth": 2,
+      "slug": "printing-and-string-formatting",
+      "text": "Printing and String Formatting"
+    },
+    {
+      "depth": 3,
+      "slug": "basic-output",
+      "text": "Basic Output"
+    },
+    {
+      "depth": 3,
+      "slug": "format-specifiers",
+      "text": "Format Specifiers"
+    },
+    {
+      "depth": 3,
+      "slug": "debug-printing",
+      "text": "Debug Printing"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference",
+      "text": "Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "type-annotations-optional-vs-required",
+      "text": "Type Annotations: Optional vs Required"
+    },
+    {
+      "depth": 3,
+      "slug": "python-type-hints-optional-not-enforced",
+      "text": "Python Type Hints (Optional, Not Enforced)"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-type-declarations-required-compiler-enforced",
+      "text": "Rust Type Declarations (Required, Compiler-Enforced)"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch03-built-in-types-and-variables.md",
+  "summaryLabel": "3. Built-in Types and Variables",
+  "title": "Variables and Mutability",
+  "titleRaw": "Variables and Mutability",
+  "totalCodeBlockCount": 50,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 446
+}

@@ -1,0 +1,347 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch03-the-newtype-and-type-state-patterns",
+  "chapterSlug": "ch03-the-newtype-and-type-state-patterns",
+  "codeLanguages": [
+    "rust",
+    "text",
+    "mermaid"
+  ],
+  "content": "# 3. The Newtype and Type-State Patterns 🟡\n\n> **What you'll learn:**\n> - The newtype pattern for zero-cost compile-time type safety\n> - Type-state pattern: making illegal state transitions unrepresentable\n> - Builder pattern with type states for compile-time–enforced construction\n> - Config trait pattern for taming generic parameter explosion\n\n## Newtype: Zero-Cost Type Safety\n\nThe newtype pattern wraps an existing type in a single-field tuple struct to create a distinct type with zero runtime overhead:\n\n```rust\n// Without newtypes — easy to mix up:\nfn create_user(name: String, email: String, age: u32, employee_id: u32) { }\n// create_user(name, email, age, id);  — but what if we swap age and id?\n// create_user(name, email, id, age);  — COMPILES FINE, BUG\n\n// With newtypes — the compiler catches mistakes:\nstruct UserName(String);\nstruct Email(String);\nstruct Age(u32);\nstruct EmployeeId(u32);\n\nfn create_user(name: UserName, email: Email, age: Age, id: EmployeeId) { }\n// create_user(name, email, EmployeeId(42), Age(30));\n// ❌ Compile error: expected Age, got EmployeeId\n```\n\n### `impl Deref` for Newtypes — Power and Pitfalls\n\nImplementing `Deref` on a newtype lets it auto-coerce to the inner type's\nreference, giving you all of the inner type's methods \"for free\":\n\n```rust\nuse std::ops::Deref;\n\nstruct Email(String);\n\nimpl Email {\n    fn new(raw: &str) -> Result<Self, &'static str> {\n        if raw.contains('@') {\n            Ok(Email(raw.to_string()))\n        } else {\n            Err(\"invalid email: missing @\")\n        }\n    }\n}\n\nimpl Deref for Email {\n    type Target = str;\n    fn deref(&self) -> &str { &self.0 }\n}\n\n// Now Email auto-derefs to &str:\nlet email = Email::new(\"user@example.com\").unwrap();\nprintln!(\"Length: {}\", email.len()); // Uses str::len via Deref\n```\n\nThis is convenient — but it effectively **punches a hole** through your\nnewtype's abstraction boundary because *every* method on the target type\nbecomes callable on your wrapper.\n\n#### When `Deref` IS appropriate\n\n| Scenario | Example | Why it's fine |\n|----------|---------|---------------|\n| Smart-pointer wrappers | `Box<T>`, `Arc<T>`, `MutexGuard<T>` | The wrapper's whole purpose is to behave like `T` |\n| Transparent \"thin\" wrappers | `String` → `str`, `PathBuf` → `Path`, `Vec<T>` → `[T]` | The wrapper IS-A superset of the target |\n| Your newtype genuinely IS the inner type | `struct Hostname(String)` where you always want full string ops | Restricting the API would add no value |\n\n#### When `Deref` is an anti-pattern\n\n| Scenario | Problem |\n|----------|---------|\n| **Domain types with invariants** | `Email` derefs to `&str`, so callers can call `.split_at()`, `.trim()`, etc. — none of which preserve the \"must contain @\" invariant. If someone stores the trimmed `&str` and reconstructs, the invariant is lost. |\n| **Types where you want a restricted API** | `struct Password(String)` with `Deref<Target = str>` leaks `.as_bytes()`, `.chars()`, `Debug` output — exactly what you're trying to hide. |\n| **Fake inheritance** | Using `Deref` to make `ManagerWidget` auto-deref to `Widget` simulates OOP inheritance. This is explicitly discouraged — see the Rust API Guidelines (C-DEREF). |\n\n> **Rule of thumb**: If your newtype exists to *add type safety* or *restrict\n> the API*, don't implement `Deref`. If it exists to *add capabilities* while\n> keeping the inner type's full surface (like a smart pointer), `Deref` is\n> the right choice.\n\n#### `DerefMut` — doubles the risk\n\nIf you also implement `DerefMut`, callers can *mutate* the inner value\ndirectly, bypassing any validation in your constructors:\n\n```rust\nuse std::ops::{Deref, DerefMut};\n\nstruct PortNumber(u16);\n\nimpl Deref for PortNumber {\n    type Target = u16;\n    fn deref(&self) -> &u16 { &self.0 }\n}\n\nimpl DerefMut for PortNumber {\n    fn deref_mut(&mut self) -> &mut u16 { &mut self.0 }\n}\n\nlet mut port = PortNumber(443);\n*port = 0; // Bypasses any validation — now an invalid port\n```\n\nOnly implement `DerefMut` when the inner type has no invariants to protect.\n\n#### Prefer explicit delegation instead\n\nWhen you want only *some* of the inner type's methods, delegate explicitly:\n\n```rust\nstruct Email(String);\n\nimpl Email {\n    fn new(raw: &str) -> Result<Self, &'static str> {\n        if raw.contains('@') { Ok(Email(raw.to_string())) }\n        else { Err(\"missing @\") }\n    }\n\n    // Expose only what makes sense:\n    pub fn as_str(&self) -> &str { &self.0 }\n    pub fn len(&self) -> usize { self.0.len() }\n    pub fn domain(&self) -> &str {\n        self.0.split('@').nth(1).unwrap_or(\"\")\n    }\n    // .split_at(), .trim(), .replace() — NOT exposed\n}\n```\n\n#### Clippy and the ecosystem\n\n- **`clippy::wrong_self_convention`** can fire when `Deref` coercion\n  makes method resolution surprising (e.g., `is_empty()` resolving to the\n  inner type's version instead of one you intended to shadow).\n- The **Rust API Guidelines** (C-DEREF) state: *\"only smart pointers\n  should implement `Deref`.\"* Treat this as a strong default; deviate\n  only with clear justification.\n- If you need trait compatibility (e.g., passing `Email` to functions\n  expecting `&str`), consider implementing `AsRef<str>` and `Borrow<str>`\n  instead — they're explicit conversions without auto-coercion surprises.\n\n#### Decision matrix\n\n```text\nDo you want ALL methods of the inner type to be callable?\n  ├─ YES → Does your type enforce invariants or restrict the API?\n  │    ├─ NO  → impl Deref ✅  (smart-pointer / transparent wrapper)\n  │    └─ YES → Don't impl Deref ❌ (invariant leaks)\n  └─ NO  → Don't impl Deref ❌  (use AsRef / explicit delegation)\n```\n\n### Type-State: Compile-Time Protocol Enforcement\n\nThe type-state pattern uses the type system to enforce that operations happen in the correct order. Invalid states become **unrepresentable**.\n\n```mermaid\nstateDiagram-v2\n    [*] --> Disconnected: new()\n    Disconnected --> Connected: connect()\n    Connected --> Authenticated: authenticate()\n    Authenticated --> Authenticated: request()\n    Authenticated --> [*]: drop\n\n    Disconnected --> Disconnected: ❌ request() won't compile\n    Connected --> Connected: ❌ request() won't compile\n```\n\n> Each transition *consumes* `self` and returns a new type — the compiler enforces valid ordering.\n\n```rust\n// Problem: A network connection that must be:\n// 1. Created\n// 2. Connected\n// 3. Authenticated\n// 4. Then used for requests\n// Calling request() before authenticate() should be a COMPILE error.\n\n// --- Type-state markers (zero-sized types) ---\nstruct Disconnected;\nstruct Connected;\nstruct Authenticated;\n\n// --- Connection parameterized by state ---\nstruct Connection<State> {\n    address: String,\n    _state: std::marker::PhantomData<State>,\n}\n\n// Only Disconnected connections can connect:\nimpl Connection<Disconnected> {\n    fn new(address: &str) -> Self {\n        Connection {\n            address: address.to_string(),\n            _state: std::marker::PhantomData,\n        }\n    }\n\n    fn connect(self) -> Connection<Connected> {\n        println!(\"Connecting to {}...\", self.address);\n        Connection {\n            address: self.address,\n            _state: std::marker::PhantomData,\n        }\n    }\n}\n\n// Only Connected connections can authenticate:\nimpl Connection<Connected> {\n    fn authenticate(self, _token: &str) -> Connection<Authenticated> {\n        println!(\"Authenticating...\");\n        Connection {\n            address: self.address,\n            _state: std::marker::PhantomData,\n        }\n    }\n}\n\n// Only Authenticated connections can make requests:\nimpl Connection<Authenticated> {\n    fn request(&self, path: &str) -> String {\n        format!(\"GET {} from {}\", path, self.address)\n    }\n}\n\nfn main() {\n    let conn = Connection::new(\"api.example.com\");\n    // conn.request(\"/data\"); // ❌ Compile error: no method `request` on Connection<Disconnected>\n\n    let conn = conn.connect();\n    // conn.request(\"/data\"); // ❌ Compile error: no method `request` on Connection<Connected>\n\n    let conn = conn.authenticate(\"secret-token\");\n    let response = conn.request(\"/data\"); // ✅ Only works after authentication\n    println!(\"{response}\");\n}\n```\n\n> **Key insight**: Each state transition *consumes* `self` and returns a new type.\n> You can't use the old state after transitioning — the compiler enforces it.\n> Zero runtime cost — `PhantomData` is zero-sized, states are erased at compile time.\n\n**Comparison with C++/C#**: In C++ or C#, you'd enforce this with runtime checks (`if (!authenticated) throw ...`). The Rust type-state pattern moves these checks to compile time — invalid states are literally unrepresentable in the type system.\n\n### Builder Pattern with Type States\n\nA practical application — a builder that enforces required fields:\n\n```rust\nuse std::marker::PhantomData;\n\n// Marker types for required fields\nstruct NeedsName;\nstruct NeedsPort;\nstruct Ready;\n\nstruct ServerConfig<State> {\n    name: Option<String>,\n    port: Option<u16>,\n    max_connections: usize, // Optional, has default\n    _state: PhantomData<State>,\n}\n\nimpl ServerConfig<NeedsName> {\n    fn new() -> Self {\n        ServerConfig {\n            name: None,\n            port: None,\n            max_connections: 100,\n            _state: PhantomData,\n        }\n    }\n\n    fn name(self, name: &str) -> ServerConfig<NeedsPort> {\n        ServerConfig {\n            name: Some(name.to_string()),\n            port: self.port,\n            max_connections: self.max_connections,\n            _state: PhantomData,\n        }\n    }\n}\n\nimpl ServerConfig<NeedsPort> {\n    fn port(self, port: u16) -> ServerConfig<Ready> {\n        ServerConfig {\n            name: self.name,\n            port: Some(port),\n            max_connections: self.max_connections,\n            _state: PhantomData,\n        }\n    }\n}\n\nimpl ServerConfig<Ready> {\n    fn max_connections(mut self, n: usize) -> Self {\n        self.max_connections = n;\n        self\n    }\n\n    fn build(self) -> Server {\n        Server {\n            name: self.name.unwrap(),\n            port: self.port.unwrap(),\n            max_connections: self.max_connections,\n        }\n    }\n}\n\nstruct Server {\n    name: String,\n    port: u16,\n    max_connections: usize,\n}\n\nfn main() {\n    // Must provide name, then port, then can build:\n    let server = ServerConfig::new()\n        .name(\"my-server\")\n        .port(8080)\n        .max_connections(500)\n        .build();\n\n    // ServerConfig::new().port(8080); // ❌ Compile error: no method `port` on NeedsName\n    // ServerConfig::new().name(\"x\").build(); // ❌ Compile error: no method `build` on NeedsPort\n}\n```\n\n***\n\n## Case Study: Type-Safe Connection Pool\n\nReal-world systems need connection pools where connections move through well-defined states. Here's how the typestate pattern enforces correctness in a production pool:\n\n```mermaid\nstateDiagram-v2\n    [*] --> Idle: pool.acquire()\n    Idle --> Active: conn.begin_transaction()\n    Active --> Active: conn.execute(query)\n    Active --> Idle: conn.commit() / conn.rollback()\n    Idle --> [*]: pool.release(conn)\n\n    Active --> [*]: ❌ cannot release mid-transaction\n```\n\n```rust\nuse std::marker::PhantomData;\n\n// States\nstruct Idle;\nstruct InTransaction;\n\nstruct PooledConnection<State> {\n    id: u32,\n    _state: PhantomData<State>,\n}\n\nstruct Pool {\n    next_id: u32,\n}\n\nimpl Pool {\n    fn new() -> Self { Pool { next_id: 0 } }\n\n    fn acquire(&mut self) -> PooledConnection<Idle> {\n        self.next_id += 1;\n        println!(\"[pool] Acquired connection #{}\", self.next_id);\n        PooledConnection { id: self.next_id, _state: PhantomData }\n    }\n\n    // Only idle connections can be released — prevents mid-transaction leaks\n    fn release(&self, conn: PooledConnection<Idle>) {\n        println!(\"[pool] Released connection #{}\", conn.id);\n    }\n}\n\nimpl PooledConnection<Idle> {\n    fn begin_transaction(self) -> PooledConnection<InTransaction> {\n        println!(\"[conn #{}] BEGIN\", self.id);\n        PooledConnection { id: self.id, _state: PhantomData }\n    }\n}\n\nimpl PooledConnection<InTransaction> {\n    fn execute(&self, query: &str) {\n        println!(\"[conn #{}] EXEC: {}\", self.id, query);\n    }\n\n    fn commit(self) -> PooledConnection<Idle> {\n        println!(\"[conn #{}] COMMIT\", self.id);\n        PooledConnection { id: self.id, _state: PhantomData }\n    }\n\n    fn rollback(self) -> PooledConnection<Idle> {\n        println!(\"[conn #{}] ROLLBACK\", self.id);\n        PooledConnection { id: self.id, _state: PhantomData }\n    }\n}\n\nfn main() {\n    let mut pool = Pool::new();\n\n    let conn = pool.acquire();\n    let conn = conn.begin_transaction();\n    conn.execute(\"INSERT INTO users VALUES ('Alice')\");\n    conn.execute(\"INSERT INTO orders VALUES (1, 42)\");\n    let conn = conn.commit(); // Back to Idle\n    pool.release(conn);       // ✅ Only works on Idle connections\n\n    // pool.release(conn_active); // ❌ Compile error: can't release InTransaction\n}\n```\n\n**Why this matters in production**: A connection leaked mid-transaction holds database\nlocks indefinitely. The typestate pattern makes this impossible — you literally cannot\nreturn a connection to the pool until the transaction is committed or rolled back.\n\n***\n\n## Config Trait Pattern — Taming Generic Parameter Explosion\n\n### The Problem\n\nAs a struct takes on more responsibilities, each backed by a trait-constrained generic,\nthe type signature grows unwieldy:\n\n```rust\ntrait SpiBus   { fn spi_transfer(&self, tx: &[u8], rx: &mut [u8]) -> Result<(), BusError>; }\ntrait ComPort  { fn com_send(&self, data: &[u8]) -> Result<usize, BusError>; }\ntrait I3cBus   { fn i3c_read(&self, addr: u8, buf: &mut [u8]) -> Result<(), BusError>; }\ntrait SmBus    { fn smbus_read_byte(&self, addr: u8, cmd: u8) -> Result<u8, BusError>; }\ntrait GpioBus  { fn gpio_set(&self, pin: u32, high: bool); }\n\n// ❌ Every new bus trait adds another generic parameter\nstruct DiagController<S: SpiBus, C: ComPort, I: I3cBus, M: SmBus, G: GpioBus> {\n    spi: S,\n    com: C,\n    i3c: I,\n    smbus: M,\n    gpio: G,\n}\n// impl blocks, function signatures, and callers all repeat the full list.\n// Adding a 6th bus means editing every mention of DiagController<S, C, I, M, G>.\n```\n\nThis is often called **\"generic parameter explosion.\"** It compounds across `impl` blocks,\nfunction parameters, and downstream consumers — each of which must repeat the full\nparameter list.\n\n### The Solution: A Config Trait\n\nBundle all associated types into a single trait. The struct then has **one** generic\nparameter regardless of how many component types it contains:\n\n```rust\n#[derive(Debug)]\nenum BusError {\n    Timeout,\n    NakReceived,\n    HardwareFault(String),\n}\n\n// --- Bus traits (unchanged) ---\ntrait SpiBus {\n    fn spi_transfer(&self, tx: &[u8], rx: &mut [u8]) -> Result<(), BusError>;\n    fn spi_write(&self, data: &[u8]) -> Result<(), BusError>;\n}\n\ntrait ComPort {\n    fn com_send(&self, data: &[u8]) -> Result<usize, BusError>;\n    fn com_recv(&self, buf: &mut [u8], timeout_ms: u32) -> Result<usize, BusError>;\n}\n\ntrait I3cBus {\n    fn i3c_read(&self, addr: u8, buf: &mut [u8]) -> Result<(), BusError>;\n    fn i3c_write(&self, addr: u8, data: &[u8]) -> Result<(), BusError>;\n}\n\n// --- The Config trait: one associated type per component ---\ntrait BoardConfig {\n    type Spi: SpiBus;\n    type Com: ComPort;\n    type I3c: I3cBus;\n}\n\n// --- DiagController has exactly ONE generic parameter ---\nstruct DiagController<Cfg: BoardConfig> {\n    spi: Cfg::Spi,\n    com: Cfg::Com,\n    i3c: Cfg::I3c,\n}\n```\n\n`DiagController<Cfg>` will never gain another generic parameter.\nAdding a 4th bus means adding one associated type to `BoardConfig` and one field\nto `DiagController` — no downstream signature changes.\n\n### Implementing the Controller\n\n```rust\nimpl<Cfg: BoardConfig> DiagController<Cfg> {\n    fn new(spi: Cfg::Spi, com: Cfg::Com, i3c: Cfg::I3c) -> Self {\n        DiagController { spi, com, i3c }\n    }\n\n    fn read_flash_id(&self) -> Result<u32, BusError> {\n        let cmd = [0x9F]; // JEDEC Read ID\n        let mut id = [0u8; 4];\n        self.spi.spi_transfer(&cmd, &mut id)?;\n        Ok(u32::from_be_bytes(id))\n    }\n\n    fn send_bmc_command(&self, cmd: &[u8]) -> Result<Vec<u8>, BusError> {\n        self.com.com_send(cmd)?;\n        let mut resp = vec![0u8; 256];\n        let n = self.com.com_recv(&mut resp, 1000)?;\n        resp.truncate(n);\n        Ok(resp)\n    }\n\n    fn read_sensor_temp(&self, sensor_addr: u8) -> Result<i16, BusError> {\n        let mut buf = [0u8; 2];\n        self.i3c.i3c_read(sensor_addr, &mut buf)?;\n        Ok(i16::from_be_bytes(buf))\n    }\n\n    fn run_full_diag(&self) -> Result<DiagReport, BusError> {\n        let flash_id = self.read_flash_id()?;\n        let bmc_resp = self.send_bmc_command(b\"VERSION\\n\")?;\n        let cpu_temp = self.read_sensor_temp(0x48)?;\n        let gpu_temp = self.read_sensor_temp(0x49)?;\n\n        Ok(DiagReport {\n            flash_id,\n            bmc_version: String::from_utf8_lossy(&bmc_resp).to_string(),\n            cpu_temp_c: cpu_temp,\n            gpu_temp_c: gpu_temp,\n        })\n    }\n}\n\n#[derive(Debug)]\nstruct DiagReport {\n    flash_id: u32,\n    bmc_version: String,\n    cpu_temp_c: i16,\n    gpu_temp_c: i16,\n}\n```\n\n### Production Wiring\n\nOne `impl BoardConfig` selects the concrete hardware drivers:\n\n```rust\nstruct PlatformSpi  { dev: String, speed_hz: u32 }\nstruct UartCom      { dev: String, baud: u32 }\nstruct LinuxI3c     { dev: String }\n\nimpl SpiBus for PlatformSpi {\n    fn spi_transfer(&self, tx: &[u8], rx: &mut [u8]) -> Result<(), BusError> {\n        // ioctl(SPI_IOC_MESSAGE) in production\n        rx[0..4].copy_from_slice(&[0xEF, 0x40, 0x18, 0x00]);\n        Ok(())\n    }\n    fn spi_write(&self, _data: &[u8]) -> Result<(), BusError> { Ok(()) }\n}\n\nimpl ComPort for UartCom {\n    fn com_send(&self, _data: &[u8]) -> Result<usize, BusError> { Ok(0) }\n    fn com_recv(&self, buf: &mut [u8], _timeout: u32) -> Result<usize, BusError> {\n        let resp = b\"BMC v2.4.1\\n\";\n        buf[..resp.len()].copy_from_slice(resp);\n        Ok(resp.len())\n    }\n}\n\nimpl I3cBus for LinuxI3c {\n    fn i3c_read(&self, _addr: u8, buf: &mut [u8]) -> Result<(), BusError> {\n        buf[0] = 0x00; buf[1] = 0x2D; // 45°C\n        Ok(())\n    }\n    fn i3c_write(&self, _addr: u8, _data: &[u8]) -> Result<(), BusError> { Ok(()) }\n}\n\n// ✅ One struct, one impl — all concrete types resolved here\nstruct ProductionBoard;\nimpl BoardConfig for ProductionBoard {\n    type Spi = PlatformSpi;\n    type Com = UartCom;\n    type I3c = LinuxI3c;\n}\n\nfn main() {\n    let ctrl = DiagController::<ProductionBoard>::new(\n        PlatformSpi { dev: \"/dev/spidev0.0\".into(), speed_hz: 10_000_000 },\n        UartCom     { dev: \"/dev/ttyS0\".into(),     baud: 115200 },\n        LinuxI3c    { dev: \"/dev/i3c-0\".into() },\n    );\n    let report = ctrl.run_full_diag().unwrap();\n    println!(\"{report:#?}\");\n}\n```\n\n### Test Wiring with Mocks\n\nSwap the entire hardware layer by defining a different `BoardConfig`:\n\n```rust\nstruct MockSpi  { flash_id: [u8; 4] }\nstruct MockCom  { response: Vec<u8> }\nstruct MockI3c  { temps: std::collections::HashMap<u8, i16> }\n\nimpl SpiBus for MockSpi {\n    fn spi_transfer(&self, _tx: &[u8], rx: &mut [u8]) -> Result<(), BusError> {\n        rx[..4].copy_from_slice(&self.flash_id);\n        Ok(())\n    }\n    fn spi_write(&self, _data: &[u8]) -> Result<(), BusError> { Ok(()) }\n}\n\nimpl ComPort for MockCom {\n    fn com_send(&self, _data: &[u8]) -> Result<usize, BusError> { Ok(0) }\n    fn com_recv(&self, buf: &mut [u8], _timeout: u32) -> Result<usize, BusError> {\n        let n = self.response.len().min(buf.len());\n        buf[..n].copy_from_slice(&self.response[..n]);\n        Ok(n)\n    }\n}\n\nimpl I3cBus for MockI3c {\n    fn i3c_read(&self, addr: u8, buf: &mut [u8]) -> Result<(), BusError> {\n        let temp = self.temps.get(&addr).copied().unwrap_or(0);\n        buf[..2].copy_from_slice(&temp.to_be_bytes());\n        Ok(())\n    }\n    fn i3c_write(&self, _addr: u8, _data: &[u8]) -> Result<(), BusError> { Ok(()) }\n}\n\nstruct TestBoard;\nimpl BoardConfig for TestBoard {\n    type Spi = MockSpi;\n    type Com = MockCom;\n    type I3c = MockI3c;\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    fn make_test_controller() -> DiagController<TestBoard> {\n        let mut temps = std::collections::HashMap::new();\n        temps.insert(0x48, 45i16);\n        temps.insert(0x49, 72i16);\n\n        DiagController::<TestBoard>::new(\n            MockSpi  { flash_id: [0xEF, 0x40, 0x18, 0x00] },\n            MockCom  { response: b\"BMC v2.4.1\\n\".to_vec() },\n            MockI3c  { temps },\n        )\n    }\n\n    #[test]\n    fn test_flash_id() {\n        let ctrl = make_test_controller();\n        assert_eq!(ctrl.read_flash_id().unwrap(), 0xEF401800);\n    }\n\n    #[test]\n    fn test_sensor_temps() {\n        let ctrl = make_test_controller();\n        assert_eq!(ctrl.read_sensor_temp(0x48).unwrap(), 45);\n        assert_eq!(ctrl.read_sensor_temp(0x49).unwrap(), 72);\n    }\n\n    #[test]\n    fn test_full_diag() {\n        let ctrl = make_test_controller();\n        let report = ctrl.run_full_diag().unwrap();\n        assert_eq!(report.flash_id, 0xEF401800);\n        assert_eq!(report.cpu_temp_c, 45);\n        assert_eq!(report.gpu_temp_c, 72);\n        assert!(report.bmc_version.contains(\"2.4.1\"));\n    }\n}\n```\n\n### Adding a New Bus Later\n\nWhen you need a 4th bus, only two things change — `BoardConfig` and `DiagController`.\n**No downstream signature changes.** The generic parameter count stays at one:\n\n```rust\ntrait SmBus {\n    fn smbus_read_byte(&self, addr: u8, cmd: u8) -> Result<u8, BusError>;\n}\n\n// 1. Add one associated type:\ntrait BoardConfig {\n    type Spi: SpiBus;\n    type Com: ComPort;\n    type I3c: I3cBus;\n    type Smb: SmBus;     // ← new\n}\n\n// 2. Add one field:\nstruct DiagController<Cfg: BoardConfig> {\n    spi: Cfg::Spi,\n    com: Cfg::Com,\n    i3c: Cfg::I3c,\n    smb: Cfg::Smb,       // ← new\n}\n\n// 3. Provide the concrete type in each config impl:\nimpl BoardConfig for ProductionBoard {\n    type Spi = PlatformSpi;\n    type Com = UartCom;\n    type I3c = LinuxI3c;\n    type Smb = LinuxSmbus; // ← new\n}\n```\n\n### When to Use This Pattern\n\n| Situation | Use Config Trait? | Alternative |\n|-----------|:-:|---|\n| 3+ trait-constrained generics on a struct | ✅ Yes | — |\n| Need to swap entire hardware/platform layer | ✅ Yes | — |\n| Only 1-2 generics | ❌ Overkill | Direct generics |\n| Need runtime polymorphism | ❌ | `dyn Trait` objects |\n| Open-ended plugin system | ❌ | Type-map / `Any` |\n| Component traits form a natural group (board, platform) | ✅ Yes | — |\n\n### Key Properties\n\n- **One generic parameter forever** — `DiagController<Cfg>` never gains more `<A, B, C, ...>`\n- **Fully static dispatch** — no vtables, no `dyn`, no heap allocation for trait objects\n- **Clean test swapping** — define `TestBoard` with mock impls, zero conditional compilation\n- **Compile-time safety** — forget an associated type → compile error, not runtime crash\n- **Battle-tested** — this is the pattern used by Substrate/Polkadot's frame system\n  to manage 20+ associated types through a single `Config` trait\n\n> **Key Takeaways — Newtype & Type-State**\n> - Newtypes give compile-time type safety at zero runtime cost\n> - Type-state makes illegal state transitions a compile error, not a runtime bug\n> - Config traits tame generic parameter explosion in large systems\n\n> **See also:** [Ch 4 — PhantomData](ch04-phantomdata-types-that-carry-no-data.md) for the zero-sized markers that power type-state. [Ch 2 — Traits In Depth](ch02-traits-in-depth.md) for associated types used in the config trait pattern.\n\n---\n\n## Case Study: Dual-Axis Typestate — Vendor × Protocol State\n\nThe patterns above handle one axis at a time: typestate enforces *protocol order*,\nand trait abstraction handles *multiple vendors*. Real systems often need **both\nsimultaneously**: a wrapper `Handle<Vendor, State>` where available methods depend\non *which vendor* is plugged in **and** *which state* the handle is in.\n\nThis section shows the **dual-axis conditional `impl`** pattern — where `impl`\nblocks are gated on both a vendor trait bound and a state marker trait.\n\n### The Two-Dimensional Problem\n\nConsider a debug probe interface (JTAG/SWD). Multiple vendors make probes, and\nevery probe must be unlocked before registers become accessible. Some vendors\nadditionally support direct memory reads — but only after an *extended unlock*\nthat configures the memory access port:\n\n```mermaid\ngraph LR\n    subgraph \"All vendors\"\n        L[\"🔒 Locked\"] -- \"unlock()\" --> U[\"🔓 Unlocked\"]\n    end\n    subgraph \"Memory-capable vendors only\"\n        U -- \"extended_unlock()\" --> E[\"🔓🧠 ExtendedUnlocked\"]\n    end\n\n    U -. \"read_reg() / write_reg()\" .-> U\n    E -. \"read_reg() / write_reg()\" .-> E\n    E -. \"read_memory() / write_memory()\" .-> E\n\n    style L fill:#fee,stroke:#c33\n    style U fill:#efe,stroke:#3a3\n    style E fill:#eef,stroke:#33c\n```\n\nThe **capability matrix** — which methods exist for which (vendor, state)\ncombination — is two-dimensional:\n\n```mermaid\nblock-beta\n    columns 4\n    space header1[\"Locked\"] header2[\"Unlocked\"] header3[\"ExtendedUnlocked\"]\n    basic[\"Basic Vendor\"]:1 b1[\"unlock()\"] b2[\"read_reg()\\nwrite_reg()\"] b3[\"— unreachable —\"]\n    memory[\"Memory Vendor\"]:1 m1[\"unlock()\"] m2[\"read_reg()\\nwrite_reg()\\nextended_unlock()\"] m3[\"read_reg()\\nwrite_reg()\\nread_memory()\\nwrite_memory()\"]\n\n    style b1 fill:#ffd,stroke:#aa0\n    style b2 fill:#efe,stroke:#3a3\n    style b3 fill:#eee,stroke:#999,stroke-dasharray: 5 5\n    style m1 fill:#ffd,stroke:#aa0\n    style m2 fill:#efe,stroke:#3a3\n    style m3 fill:#eef,stroke:#33c\n```\n\nThe challenge: express this matrix **entirely at compile time**, with static\ndispatch, so that calling `extended_unlock()` on a basic probe or\n`read_memory()` on an unlocked-but-not-extended handle is a compile error.\n\n### The Solution: `Jtag<V, S>` with Marker Traits\n\n**Step 1 — State tokens and capability markers:**\n\n```rust,ignore\nuse std::marker::PhantomData;\n\n// Zero-sized state tokens — no runtime cost\nstruct Locked;\nstruct Unlocked;\nstruct ExtendedUnlocked;\n\n// Marker traits express which capabilities each state has\ntrait HasRegAccess {}\nimpl HasRegAccess for Unlocked {}\nimpl HasRegAccess for ExtendedUnlocked {}\n\ntrait HasMemAccess {}\nimpl HasMemAccess for ExtendedUnlocked {}\n```\n\n> **Why marker traits, not just concrete states?**\n> Writing `impl<V, S: HasRegAccess> Jtag<V, S>` means `read_reg()` works in\n> *any* state with register access — today that's `Unlocked` and `ExtendedUnlocked`,\n> but if you add `DebugHalted` tomorrow, you just add one line:\n> `impl HasRegAccess for DebugHalted {}`. Every register function works with\n> it automatically — zero code changes.\n\n**Step 2 — Vendor traits (raw operations):**\n\n```rust,ignore\n// Every probe vendor implements these\ntrait JtagVendor {\n    fn raw_unlock(&mut self);\n    fn raw_read_reg(&self, addr: u32) -> u32;\n    fn raw_write_reg(&mut self, addr: u32, val: u32);\n}\n\n// Vendors with memory access also implement this super-trait\ntrait JtagMemoryVendor: JtagVendor {\n    fn raw_extended_unlock(&mut self);\n    fn raw_read_memory(&self, addr: u64, buf: &mut [u8]);\n    fn raw_write_memory(&mut self, addr: u64, data: &[u8]);\n}\n```\n\n**Step 3 — The wrapper with conditional `impl` blocks:**\n\n```rust,ignore\nstruct Jtag<V, S = Locked> {\n    vendor: V,\n    _state: PhantomData<S>,\n}\n\n// Construction — always starts Locked\nimpl<V: JtagVendor> Jtag<V, Locked> {\n    fn new(vendor: V) -> Self {\n        Jtag { vendor, _state: PhantomData }\n    }\n\n    fn unlock(mut self) -> Jtag<V, Unlocked> {\n        self.vendor.raw_unlock();\n        Jtag { vendor: self.vendor, _state: PhantomData }\n    }\n}\n\n// Register I/O — any vendor, any state with HasRegAccess\nimpl<V: JtagVendor, S: HasRegAccess> Jtag<V, S> {\n    fn read_reg(&self, addr: u32) -> u32 {\n        self.vendor.raw_read_reg(addr)\n    }\n    fn write_reg(&mut self, addr: u32, val: u32) {\n        self.vendor.raw_write_reg(addr, val);\n    }\n}\n\n// Extended unlock — only memory-capable vendors, only from Unlocked\nimpl<V: JtagMemoryVendor> Jtag<V, Unlocked> {\n    fn extended_unlock(mut self) -> Jtag<V, ExtendedUnlocked> {\n        self.vendor.raw_extended_unlock();\n        Jtag { vendor: self.vendor, _state: PhantomData }\n    }\n}\n\n// Memory I/O — only memory-capable vendors, only ExtendedUnlocked\nimpl<V: JtagMemoryVendor, S: HasMemAccess> Jtag<V, S> {\n    fn read_memory(&self, addr: u64, buf: &mut [u8]) {\n        self.vendor.raw_read_memory(addr, buf);\n    }\n    fn write_memory(&mut self, addr: u64, data: &[u8]) {\n        self.vendor.raw_write_memory(addr, data);\n    }\n}\n```\n\nEach `impl` block encodes one cell (or row) of the capability matrix.\nThe compiler enforces the matrix — no runtime checks anywhere.\n\n### Vendor Implementations\n\nAdding a vendor means implementing raw methods on **one struct** — no\nper-state struct duplication, no delegation boilerplate:\n\n```rust,ignore\n// Vendor A: basic probe — register access only\nstruct BasicProbe { port: u16 }\n\nimpl JtagVendor for BasicProbe {\n    fn raw_unlock(&mut self)                    { /* TAP reset sequence */ }\n    fn raw_read_reg(&self, addr: u32) -> u32    { /* DR scan */  0 }\n    fn raw_write_reg(&mut self, addr: u32, val: u32) { /* DR scan */ }\n}\n// BasicProbe does NOT impl JtagMemoryVendor.\n// extended_unlock() will not compile on Jtag<BasicProbe, _>.\n\n// Vendor B: full-featured probe — registers + memory\nstruct DapProbe { serial: String }\n\nimpl JtagVendor for DapProbe {\n    fn raw_unlock(&mut self)                    { /* SWD switch, read DPIDR */ }\n    fn raw_read_reg(&self, addr: u32) -> u32    { /* AP register read */ 0 }\n    fn raw_write_reg(&mut self, addr: u32, val: u32) { /* AP register write */ }\n}\n\nimpl JtagMemoryVendor for DapProbe {\n    fn raw_extended_unlock(&mut self)           { /* select MEM-AP, power up */ }\n    fn raw_read_memory(&self, addr: u64, buf: &mut [u8])  { /* MEM-AP read */ }\n    fn raw_write_memory(&mut self, addr: u64, data: &[u8]) { /* MEM-AP write */ }\n}\n```\n\n### What the Compiler Prevents\n\n| Attempt | Error | Why |\n|---------|-------|-----|\n| `Jtag<_, Locked>::read_reg()` | no method `read_reg` | `Locked` doesn't impl `HasRegAccess` |\n| `Jtag<BasicProbe, _>::extended_unlock()` | no method `extended_unlock` | `BasicProbe` doesn't impl `JtagMemoryVendor` |\n| `Jtag<_, Unlocked>::read_memory()` | no method `read_memory` | `Unlocked` doesn't impl `HasMemAccess` |\n| Calling `unlock()` twice | value used after move | `unlock()` consumes `self` |\n\nAll four errors are caught **at compile time**. No panics, no `Option`, no runtime state enum.\n\n### Writing Generic Functions\n\nFunctions bind only the axes they care about:\n\n```rust,ignore\n/// Works with ANY vendor, ANY state that grants register access.\nfn read_idcode<V: JtagVendor, S: HasRegAccess>(jtag: &Jtag<V, S>) -> u32 {\n    jtag.read_reg(0x00)\n}\n\n/// Only compiles for memory-capable vendors in ExtendedUnlocked state.\nfn dump_firmware<V: JtagMemoryVendor, S: HasMemAccess>(jtag: &Jtag<V, S>) {\n    let mut buf = [0u8; 256];\n    jtag.read_memory(0x0800_0000, &mut buf);\n}\n```\n\n`read_idcode` doesn't care whether you're in `Unlocked` or `ExtendedUnlocked` —\nit only requires `HasRegAccess`. This is where marker traits pay off over\nhardcoding specific states in signatures.\n\n### Same Pattern, Different Domain: Storage Backends\n\nThe dual-axis technique isn't hardware-specific. Here's the same structure\nfor a storage layer where some backends support transactions:\n\n```rust,ignore\n// States\nstruct Closed;\nstruct Open;\nstruct InTransaction;\n\ntrait HasReadWrite {}\nimpl HasReadWrite for Open {}\nimpl HasReadWrite for InTransaction {}\n\n// Vendor traits\ntrait StorageBackend {\n    fn raw_open(&mut self);\n    fn raw_read(&self, key: &[u8]) -> Option<Vec<u8>>;\n    fn raw_write(&mut self, key: &[u8], value: &[u8]);\n}\n\ntrait TransactionalBackend: StorageBackend {\n    fn raw_begin(&mut self);\n    fn raw_commit(&mut self);\n    fn raw_rollback(&mut self);\n}\n\n// Wrapper\nstruct Store<B, S = Closed> { backend: B, _s: PhantomData<S> }\n\nimpl<B: StorageBackend> Store<B, Closed> {\n    fn open(mut self) -> Store<B, Open> { self.backend.raw_open(); /* ... */ todo!() }\n}\nimpl<B: StorageBackend, S: HasReadWrite> Store<B, S> {\n    fn read(&self, key: &[u8]) -> Option<Vec<u8>>  { self.backend.raw_read(key) }\n    fn write(&mut self, key: &[u8], val: &[u8])    { self.backend.raw_write(key, val) }\n}\nimpl<B: TransactionalBackend> Store<B, Open> {\n    fn begin(mut self) -> Store<B, InTransaction>   { /* ... */ todo!() }\n}\nimpl<B: TransactionalBackend> Store<B, InTransaction> {\n    fn commit(mut self) -> Store<B, Open>           { /* ... */ todo!() }\n    fn rollback(mut self) -> Store<B, Open>         { /* ... */ todo!() }\n}\n```\n\nA flat-file backend implements `StorageBackend` only — `begin()` won't\ncompile. A database backend adds `TransactionalBackend` — the full\n`Open → InTransaction → Open` cycle becomes available.\n\n### When to Reach for This Pattern\n\n| Signal | Why dual-axis fits |\n|--------|--------------------|\n| Two independent axes: \"who provides it\" and \"what state is it in\" | The `impl` block matrix directly encodes both |\n| Some providers have strictly more capabilities than others | Super-trait (`MemoryVendor: Vendor`) + conditional `impl` |\n| Misusing state or capability is a safety/correctness bug | Compile-time prevention > runtime checks |\n| You want static dispatch (no vtables) | `PhantomData` + generics = zero-cost |\n\n| Signal | Consider something simpler |\n|--------|---------------------------|\n| Only one axis varies (state OR vendor, not both) | Single-axis typestate or plain trait objects |\n| Three or more independent axes | Config Trait Pattern (above) bundles axes into associated types |\n| Runtime polymorphism is acceptable | `enum` state + `dyn` dispatch is simpler |\n\n> **When two axes become three or more:**\n> If you find yourself writing `Handle<V, S, D, T>` — vendor, state, debug\n> level, transport — the generic parameter list is telling you something.\n> Consider collapsing the *vendor* axis into an associated-type config trait\n> (the [Config Trait Pattern](#config-trait-pattern--taming-generic-parameter-explosion)\n> from earlier in this chapter), keeping only the *state* axis as a generic\n> parameter: `Handle<Cfg, S>`. The config trait bundles `type Vendor`, `type Transport`, etc.\n> into one parameter, and the state axis retains its compile-time transition guarantees.\n> This is a natural evolution, not a rewrite — you lift vendor-related types\n> into `Cfg` and leave the typestate machinery untouched.\n\n> **Key Takeaway:** The dual-axis pattern is the intersection of typestate and\n> trait-based abstraction. Each `impl` block maps to one cell of the\n> (vendor × state) matrix. The compiler enforces the entire matrix — no\n> runtime state checks, no impossible-state panics, no cost.\n\n---\n\n### Exercise: Type-Safe State Machine ★★ (~30 min)\n\nBuild a traffic light state machine using the type-state pattern. The light must transition `Red → Green → Yellow → Red` and no other order should be possible.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::marker::PhantomData;\n\nstruct Red;\nstruct Green;\nstruct Yellow;\n\nstruct TrafficLight<State> {\n    _state: PhantomData<State>,\n}\n\nimpl TrafficLight<Red> {\n    fn new() -> Self {\n        println!(\"🔴 Red — STOP\");\n        TrafficLight { _state: PhantomData }\n    }\n\n    fn go(self) -> TrafficLight<Green> {\n        println!(\"🟢 Green — GO\");\n        TrafficLight { _state: PhantomData }\n    }\n}\n\nimpl TrafficLight<Green> {\n    fn caution(self) -> TrafficLight<Yellow> {\n        println!(\"🟡 Yellow — CAUTION\");\n        TrafficLight { _state: PhantomData }\n    }\n}\n\nimpl TrafficLight<Yellow> {\n    fn stop(self) -> TrafficLight<Red> {\n        println!(\"🔴 Red — STOP\");\n        TrafficLight { _state: PhantomData }\n    }\n}\n\nfn main() {\n    let light = TrafficLight::new(); // Red\n    let light = light.go();          // Green\n    let light = light.caution();     // Yellow\n    let _light = light.stop();       // Red\n\n    // light.caution(); // ❌ Compile error: no method `caution` on Red\n    // TrafficLight::new().stop(); // ❌ Compile error: no method `stop` on Red\n}\n```\n\n**Key takeaway**: Invalid transitions are compile errors, not runtime panics.\n\n</details>\n\n***\n\n",
+  "contentPlain": "3. The Newtype and Type-State Patterns 🟡 What you'll learn: - The newtype pattern for zero-cost compile-time type safety - Type-state pattern: making illegal state transitions unrepresentable - Builder pattern with type states for compile-time–enforced construction - Config trait pattern for taming generic parameter explosion Newtype: Zero-Cost Type Safety The newtype pattern wraps an existing type in a single-field tuple struct to create a distinct type with zero runtime overhead: impl Deref for Newtypes — Power and Pitfalls Implementing Deref on a newtype lets it auto-coerce to the inner type's reference, giving you all of the inner type's methods \"for free\": This is convenient — but it effectively punches a hole through your newtype's abstraction boundary because every method on the target type becomes callable on your wrapper. When Deref IS appropriate | Scenario | Example | Why it's fine | |----------|---------|---------------| | Smart-pointer wrappers | Box , Arc , MutexGuard | The wrapper's whole purpose is to behave like T | | Transparent \"thin\" wrappers | String → str, PathBuf → Path, Vec → [T] | The wrapper IS-A superset of the target | | Your newtype genuinely IS the inner type | struct Hostname(String) where you always want full string ops | Restricting the API would add no value | When Deref is an anti-pattern | Scenario | Problem | |----------|---------| | Domain types with invariants | Email derefs to &str, so callers can call .splitat(), .trim(), etc. — none of which preserve the \"must contain @\" invariant. If someone stores the trimmed &str and reconstructs, the invariant is lost. | | Types where you want a restricted API | struct Password(String) with Deref leaks .asbytes(), .chars(), Debug output — exactly what you're trying to hide. | | Fake inheritance | Using Deref to make ManagerWidget auto-deref to Widget simulates OOP inheritance. This is explicitly discouraged — see the Rust API Guidelines (C-DEREF). | Rule of thumb: If your newtype exists to add type safety or restrict the API, don't implement Deref. If it exists to add capabilities while keeping the inner type's full surface (like a smart pointer), Deref is the right choice. DerefMut — doubles the risk If you also implement DerefMut, callers can mutate the inner value directly, bypassing any validation in your constructors: Only implement DerefMut when the inner type has no invariants to protect. Prefer explicit delegation instead When you want only some of the inner type's methods, delegate explicitly: Clippy and the ecosystem - clippy::wrongselfconvention can fire when Deref coercion makes method resolution surprising (e.g., isempty() resolving to the inner type's version instead of one you intended to shadow). - The Rust API Guidelines (C-DEREF) state: \"only smart pointers should implement Deref.\" Treat this as a strong default; deviate only with clear justification. - If you need trait compatibility (e.g., passing Email to functions expecting &str), consider implementing AsRef and Borrow instead — they're explicit conversions without auto-coercion surprises. Decision matrix Type-State: Compile-Time Protocol Enforcement The type-state pattern uses the type system to enforce that operations happen in the correct order. Invalid states become unrepresentable. Each transition consumes self and returns a new type — the compiler enforces valid ordering. Key insight: Each state transition consumes self and returns a new type. You can't use the old state after transitioning — the compiler enforces it. Zero runtime cost — PhantomData is zero-sized, states are erased at compile time. Comparison with C++/C#: In C++ or C#, you'd enforce this with runtime checks (if (!authenticated) throw ...). The Rust type-state pattern moves these checks to compile time — invalid states are literally unrepresentable in the type system. Builder Pattern with Type States A practical application — a builder that enforces required fields: Case Study: Type-Safe Connection Pool Real-world systems need connection pools where connections move through well-defined states. Here's how the typestate pattern enforces correctness in a production pool: Why this matters in production: A connection leaked mid-transaction holds database locks indefinitely. The typestate pattern makes this impossible — you literally cannot return a connection to the pool until the transaction is committed or rolled back. Config Trait Pattern — Taming Generic Parameter Explosion The Problem As a struct takes on more responsibilities, each backed by a trait-constrained generic, the type signature grows unwieldy: This is often called \"generic parameter explosion.\" It compounds across impl blocks, function parameters, and downstream consumers — each of which must repeat the full parameter list. The Solution: A Config Trait Bundle all associated types into a single trait. The struct then has one generic parameter regardless of how many component types it contains: DiagController will never gain another generic parameter. Adding a 4th bus means adding one associated type to BoardConfig and one field to DiagController — no downstream signature changes. Implementing the Controller Production Wiring One impl BoardConfig selects the concrete hardware drivers: Test Wiring with Mocks Swap the entire hardware layer by defining a different BoardConfig: Adding a New Bus Later When you need a 4th bus, only two things change — BoardConfig and DiagController. No downstream signature changes. The generic parameter count stays at one: When to Use This Pattern | Situation | Use Config Trait? | Alternative | |-----------|:-:|---| | 3+ trait-constrained generics on a struct | ✅ Yes | — | | Need to swap entire hardware/platform layer | ✅ Yes | — | | Only 1-2 generics | ❌ Overkill | Direct generics | | Need runtime polymorphism | ❌ | dyn Trait objects | | Open-ended plugin system | ❌ | Type-map / Any | | Component traits form a natural group (board, platform) | ✅ Yes | — | Key Properties - One generic parameter forever — DiagController never gains more - Fully static dispatch — no vtables, no dyn, no heap allocation for trait objects - Clean test swapping — define TestBoard with mock impls, zero conditional compilation - Compile-time safety — forget an associated type → compile error, not runtime crash - Battle-tested — this is the pattern used by Substrate/Polkadot's frame system to manage 20+ associated types through a single Config trait Key Takeaways — Newtype & Type-State - Newtypes give compile-time type safety at zero runtime cost - Type-state makes illegal state transitions a compile error, not a runtime bug - Config traits tame generic parameter explosion in large systems See also: Ch 4 — PhantomData for the zero-sized markers that power type-state. Ch 2 — Traits In Depth for associated types used in the config trait pattern. --- Case Study: Dual-Axis Typestate — Vendor × Protocol State The patterns above handle one axis at a time: typestate enforces protocol order, and trait abstraction handles multiple vendors. Real systems often need both simultaneously: a wrapper Handle where available methods depend on which vendor is plugged in and which state the handle is in. This section shows the dual-axis conditional impl pattern — where impl blocks are gated on both a vendor trait bound and a state marker trait. The Two-Dimensional Problem Consider a debug probe interface (JTAG/SWD). Multiple vendors make probes, and every probe must be unlocked before registers become accessible. Some vendors additionally support direct memory reads — but only after an extended unlock that configures the memory access port: The capability matrix — which methods exist for which (vendor, state) combination — is two-dimensional: The challenge: express this matrix entirely at compile time, with static dispatch, so that calling extendedunlock() on a basic probe or readmemory() on an unlocked-but-not-extended handle is a compile error. The Solution: Jtag with Marker Traits Step 1 — State tokens and capability markers: Why marker traits, not just concrete states? Writing impl Jtag means readreg() works in any state with register access — today that's Unlocked and ExtendedUnlocked, but if you add DebugHalted tomorrow, you just add one line: impl HasRegAccess for DebugHalted {}. Every register function works with it automatically — zero code changes. Step 2 — Vendor traits (raw operations): Step 3 — The wrapper with conditional impl blocks: Each impl block encodes one cell (or row) of the capability matrix. The compiler enforces the matrix — no runtime checks anywhere. Vendor Implementations Adding a vendor means implementing raw methods on one struct — no per-state struct duplication, no delegation boilerplate: What the Compiler Prevents | Attempt | Error | Why | |---------|-------|-----| | Jtag ::readreg() | no method readreg | Locked doesn't impl HasRegAccess | | Jtag ::extendedunlock() | no method extendedunlock | BasicProbe doesn't impl JtagMemoryVendor | | Jtag ::readmemory() | no method readmemory | Unlocked doesn't impl HasMemAccess | | Calling unlock() twice | value used after move | unlock() consumes self | All four errors are caught at compile time. No panics, no Option, no runtime state enum. Writing Generic Functions Functions bind only the axes they care about: readidcode doesn't care whether you're in Unlocked or ExtendedUnlocked — it only requires HasRegAccess. This is where marker traits pay off over hardcoding specific states in signatures. Same Pattern, Different Domain: Storage Backends The dual-axis technique isn't hardware-specific. Here's the same structure for a storage layer where some backends support transactions: A flat-file backend implements StorageBackend only — begin() won't compile. A database backend adds TransactionalBackend — the full Open → InTransaction → Open cycle becomes available. When to Reach for This Pattern | Signal | Why dual-axis fits | |--------|--------------------| | Two independent axes: \"who provides it\" and \"what state is it in\" | The impl block matrix directly encodes both | | Some providers have strictly more capabilities than others | Super-trait (MemoryVendor: Vendor) + conditional impl | | Misusing state or capability is a safety/correctness bug | Compile-time prevention > runtime checks | | You want static dispatch (no vtables) | PhantomData + generics = zero-cost | | Signal | Consider something simpler | |--------|---------------------------| | Only one axis varies (state OR vendor, not both) | Single-axis typestate or plain trait objects | | Three or more independent axes | Config Trait Pattern (above) bundles axes into associated types | | Runtime polymorphism is acceptable | enum state + dyn dispatch is simpler | When two axes become three or more: If you find yourself writing Handle — vendor, state, debug level, transport — the generic parameter list is telling you something. Consider collapsing the vendor axis into an associated-type config trait (the Config Trait Pattern from earlier in this chapter), keeping only the state axis as a generic parameter: Handle . The config trait bundles type Vendor, type Transport, etc. into one parameter, and the state axis retains its compile-time transition guarantees. This is a natural evolution, not a rewrite — you lift vendor-related types into Cfg and leave the typestate machinery untouched. Key Takeaway: The dual-axis pattern is the intersection of typestate and trait-based abstraction. Each impl block maps to one cell of the (vendor × state) matrix. The compiler enforces the entire matrix — no runtime state checks, no impossible-state panics, no cost. --- Exercise: Type-Safe State Machine ★★ (30 min) Build a traffic light state machine using the type-state pattern. The light must transition Red → Green → Yellow → Red and no other order should be possible. 🔑 Solution Key takeaway: Invalid transitions are compile errors, not runtime panics.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "The newtype pattern wraps an existing type in a single-field tuple struct to create a distinct type with zero runtime overhead:",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "3-the-newtype-and-type-state-patterns-",
+      "text": "3. The Newtype and Type-State Patterns 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "newtype-zero-cost-type-safety",
+      "text": "Newtype: Zero-Cost Type Safety"
+    },
+    {
+      "depth": 3,
+      "slug": "impl-deref-for-newtypes--power-and-pitfalls",
+      "text": "impl Deref for Newtypes — Power and Pitfalls"
+    },
+    {
+      "depth": 4,
+      "slug": "when-deref-is-appropriate",
+      "text": "When Deref IS appropriate"
+    },
+    {
+      "depth": 4,
+      "slug": "when-deref-is-an-anti-pattern",
+      "text": "When Deref is an anti-pattern"
+    },
+    {
+      "depth": 4,
+      "slug": "derefmut--doubles-the-risk",
+      "text": "DerefMut — doubles the risk"
+    },
+    {
+      "depth": 4,
+      "slug": "prefer-explicit-delegation-instead",
+      "text": "Prefer explicit delegation instead"
+    },
+    {
+      "depth": 4,
+      "slug": "clippy-and-the-ecosystem",
+      "text": "Clippy and the ecosystem"
+    },
+    {
+      "depth": 4,
+      "slug": "decision-matrix",
+      "text": "Decision matrix"
+    },
+    {
+      "depth": 3,
+      "slug": "type-state-compile-time-protocol-enforcement",
+      "text": "Type-State: Compile-Time Protocol Enforcement"
+    },
+    {
+      "depth": 3,
+      "slug": "builder-pattern-with-type-states",
+      "text": "Builder Pattern with Type States"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-type-safe-connection-pool",
+      "text": "Case Study: Type-Safe Connection Pool"
+    },
+    {
+      "depth": 2,
+      "slug": "config-trait-pattern--taming-generic-parameter-explosion",
+      "text": "Config Trait Pattern — Taming Generic Parameter Explosion"
+    },
+    {
+      "depth": 3,
+      "slug": "the-problem",
+      "text": "The Problem"
+    },
+    {
+      "depth": 3,
+      "slug": "the-solution-a-config-trait",
+      "text": "The Solution: A Config Trait"
+    },
+    {
+      "depth": 3,
+      "slug": "implementing-the-controller",
+      "text": "Implementing the Controller"
+    },
+    {
+      "depth": 3,
+      "slug": "production-wiring",
+      "text": "Production Wiring"
+    },
+    {
+      "depth": 3,
+      "slug": "test-wiring-with-mocks",
+      "text": "Test Wiring with Mocks"
+    },
+    {
+      "depth": 3,
+      "slug": "adding-a-new-bus-later",
+      "text": "Adding a New Bus Later"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-this-pattern",
+      "text": "When to Use This Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "key-properties",
+      "text": "Key Properties"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-dual-axis-typestate--vendor--protocol-state",
+      "text": "Case Study: Dual-Axis Typestate — Vendor × Protocol State"
+    },
+    {
+      "depth": 3,
+      "slug": "the-two-dimensional-problem",
+      "text": "The Two-Dimensional Problem"
+    },
+    {
+      "depth": 3,
+      "slug": "the-solution-jtagv-s-with-marker-traits",
+      "text": "The Solution: Jtag<V, S> with Marker Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "vendor-implementations",
+      "text": "Vendor Implementations"
+    },
+    {
+      "depth": 3,
+      "slug": "what-the-compiler-prevents",
+      "text": "What the Compiler Prevents"
+    },
+    {
+      "depth": 3,
+      "slug": "writing-generic-functions",
+      "text": "Writing Generic Functions"
+    },
+    {
+      "depth": 3,
+      "slug": "same-pattern-different-domain-storage-backends",
+      "text": "Same Pattern, Different Domain: Storage Backends"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-reach-for-this-pattern",
+      "text": "When to Reach for This Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-type-safe-state-machine--30-min",
+      "text": "Exercise: Type-Safe State Machine ★★ (~30 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch04-phantomdata-types-that-carry-no-data",
+    "/books/rust-patterns-book/ch02-traits-in-depth",
+    "/books/rust-patterns-book/ch03-the-newtype-and-type-state-patterns#config-trait-pattern--taming-generic-parameter-explosion"
+  ],
+  "mermaidCount": 4,
+  "order": 4,
+  "partTitle": "Part I: Type-Level Patterns",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 9,
+  "rustBlockCount": 14,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "newtype-zero-cost-type-safety",
+      "text": "Newtype: Zero-Cost Type Safety"
+    },
+    {
+      "depth": 3,
+      "slug": "impl-deref-for-newtypes--power-and-pitfalls",
+      "text": "impl Deref for Newtypes — Power and Pitfalls"
+    },
+    {
+      "depth": 4,
+      "slug": "when-deref-is-appropriate",
+      "text": "When Deref IS appropriate"
+    },
+    {
+      "depth": 4,
+      "slug": "when-deref-is-an-anti-pattern",
+      "text": "When Deref is an anti-pattern"
+    },
+    {
+      "depth": 4,
+      "slug": "derefmut--doubles-the-risk",
+      "text": "DerefMut — doubles the risk"
+    },
+    {
+      "depth": 4,
+      "slug": "prefer-explicit-delegation-instead",
+      "text": "Prefer explicit delegation instead"
+    },
+    {
+      "depth": 4,
+      "slug": "clippy-and-the-ecosystem",
+      "text": "Clippy and the ecosystem"
+    },
+    {
+      "depth": 4,
+      "slug": "decision-matrix",
+      "text": "Decision matrix"
+    },
+    {
+      "depth": 3,
+      "slug": "type-state-compile-time-protocol-enforcement",
+      "text": "Type-State: Compile-Time Protocol Enforcement"
+    },
+    {
+      "depth": 3,
+      "slug": "builder-pattern-with-type-states",
+      "text": "Builder Pattern with Type States"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-type-safe-connection-pool",
+      "text": "Case Study: Type-Safe Connection Pool"
+    },
+    {
+      "depth": 2,
+      "slug": "config-trait-pattern--taming-generic-parameter-explosion",
+      "text": "Config Trait Pattern — Taming Generic Parameter Explosion"
+    },
+    {
+      "depth": 3,
+      "slug": "the-problem",
+      "text": "The Problem"
+    },
+    {
+      "depth": 3,
+      "slug": "the-solution-a-config-trait",
+      "text": "The Solution: A Config Trait"
+    },
+    {
+      "depth": 3,
+      "slug": "implementing-the-controller",
+      "text": "Implementing the Controller"
+    },
+    {
+      "depth": 3,
+      "slug": "production-wiring",
+      "text": "Production Wiring"
+    },
+    {
+      "depth": 3,
+      "slug": "test-wiring-with-mocks",
+      "text": "Test Wiring with Mocks"
+    },
+    {
+      "depth": 3,
+      "slug": "adding-a-new-bus-later",
+      "text": "Adding a New Bus Later"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-this-pattern",
+      "text": "When to Use This Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "key-properties",
+      "text": "Key Properties"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-dual-axis-typestate--vendor--protocol-state",
+      "text": "Case Study: Dual-Axis Typestate — Vendor × Protocol State"
+    },
+    {
+      "depth": 3,
+      "slug": "the-two-dimensional-problem",
+      "text": "The Two-Dimensional Problem"
+    },
+    {
+      "depth": 3,
+      "slug": "the-solution-jtagv-s-with-marker-traits",
+      "text": "The Solution: Jtag<V, S> with Marker Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "vendor-implementations",
+      "text": "Vendor Implementations"
+    },
+    {
+      "depth": 3,
+      "slug": "what-the-compiler-prevents",
+      "text": "What the Compiler Prevents"
+    },
+    {
+      "depth": 3,
+      "slug": "writing-generic-functions",
+      "text": "Writing Generic Functions"
+    },
+    {
+      "depth": 3,
+      "slug": "same-pattern-different-domain-storage-backends",
+      "text": "Same Pattern, Different Domain: Storage Backends"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-reach-for-this-pattern",
+      "text": "When to Reach for This Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-type-safe-state-machine--30-min",
+      "text": "Exercise: Type-Safe State Machine ★★ (~30 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch03-the-newtype-and-type-state-patterns.md",
+  "summaryLabel": "3. The Newtype and Type-State Patterns",
+  "title": "The Newtype and Type-State Patterns",
+  "titleRaw": "3. The Newtype and Type-State Patterns 🟡",
+  "totalCodeBlockCount": 44,
+  "whatYouWillLearn": [
+    "The newtype pattern for zero-cost compile-time type safety",
+    "Type-state pattern: making illegal state transitions unrepresentable",
+    "Builder pattern with type states for compile-time–enforced construction",
+    "Config trait pattern for taming generic parameter explosion"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 1873
+}

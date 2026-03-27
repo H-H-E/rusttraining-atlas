@@ -1,0 +1,225 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch06-enums-and-pattern-matching",
+  "chapterSlug": "ch06-enums-and-pattern-matching",
+  "codeLanguages": [
+    "python",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Algebraic Data Types vs Union Types\n\n> **What you'll learn:** Rust enums with data vs Python `Union` types, exhaustive `match` vs `match/case`,\n> `Option<T>` as a compile-time replacement for `None`, and guard patterns.\n>\n> **Difficulty:** 🟡 Intermediate\n\nPython 3.10 introduced `match` statements and type unions. Rust's enums go further —\neach variant can carry different data, and the compiler ensures you handle every case.\n\n### Python Union Types and Match\n```python\n# Python 3.10+ — structural pattern matching\nfrom typing import Union\nfrom dataclasses import dataclass\n\n@dataclass\nclass Circle:\n    radius: float\n\n@dataclass\nclass Rectangle:\n    width: float\n    height: float\n\n@dataclass\nclass Triangle:\n    base: float\n    height: float\n\nShape = Union[Circle, Rectangle, Triangle]  # Type alias\n\ndef area(shape: Shape) -> float:\n    match shape:\n        case Circle(radius=r):\n            return 3.14159 * r * r\n        case Rectangle(width=w, height=h):\n            return w * h\n        case Triangle(base=b, height=h):\n            return 0.5 * b * h\n        # No compiler warning if you miss a case!\n        # Adding a new shape? grep the codebase and hope you find all match blocks.\n```\n\n### Rust Enums — Data-Carrying Variants\n```rust\n// Rust — enum variants carry data, compiler enforces exhaustive matching\nenum Shape {\n    Circle(f64),                // Circle carries radius\n    Rectangle(f64, f64),        // Rectangle carries width, height\n    Triangle { base: f64, height: f64 }, // Named fields also work\n}\n\nfn area(shape: &Shape) -> f64 {\n    match shape {\n        Shape::Circle(r) => std::f64::consts::PI * r * r,\n        Shape::Rectangle(w, h) => w * h,\n        Shape::Triangle { base, height } => 0.5 * base * height,\n        // ❌ If you add Shape::Pentagon and forget to handle it here,\n        //    the compiler refuses to build. No grep needed.\n    }\n}\n```\n\n> **Key insight**: Rust's `match` is **exhaustive** — the compiler verifies you handle\n> every variant. Add a new variant to an enum and the compiler tells you exactly which\n> `match` blocks need updating. Python's `match` has no such guarantee.\n\n### Enums Replace Multiple Python Patterns\n\n```python\n# Python — several patterns that Rust enums replace:\n\n# 1. String constants\nSTATUS_PENDING = \"pending\"\nSTATUS_ACTIVE = \"active\"\nSTATUS_CLOSED = \"closed\"\n\n# 2. Python Enum (no data)\nfrom enum import Enum\nclass Status(Enum):\n    PENDING = \"pending\"\n    ACTIVE = \"active\"\n    CLOSED = \"closed\"\n\n# 3. Tagged unions (class + type field)\nclass Message:\n    def __init__(self, kind, **data):\n        self.kind = kind\n        self.data = data\n# Message(kind=\"text\", content=\"hello\")\n# Message(kind=\"image\", url=\"...\", width=100)\n```\n\n```rust\n// Rust — one enum does all three and more\n\n// 1. Simple enum (like Python's Enum)\nenum Status {\n    Pending,\n    Active,\n    Closed,\n}\n\n// 2. Data-carrying enum (tagged union — type-safe!)\nenum Message {\n    Text(String),\n    Image { url: String, width: u32, height: u32 },\n    Quit,                    // No data\n    Move { x: i32, y: i32 },\n}\n```\n\n```mermaid\nflowchart TD\n    E[\"enum Message\"] --> T[\"Text(String)\\n🏷️ tag=0 + String data\"]\n    E --> I[\"Image { url, width, height }\\n🏷️ tag=1 + 3 fields\"]\n    E --> Q[\"Quit\\n🏷️ tag=2 + no data\"]\n    E --> M[\"Move { x, y }\\n🏷️ tag=3 + 2 fields\"]\n    style E fill:#d4edda,stroke:#28a745\n    style T fill:#fff3cd\n    style I fill:#fff3cd\n    style Q fill:#fff3cd\n    style M fill:#fff3cd\n```\n\n> **Memory insight**: Rust enums are \"tagged unions\" — the compiler stores a discriminant tag + enough space for the largest variant. Python's equivalent (`Union[str, dict, None]`) has no compact representation.\n>\n> 📌 **See also**: [Ch. 9 — Error Handling](ch09-error-handling.md) uses enums extensively — `Result<T, E>` and `Option<T>` are just enums with `match`.\n\n```rust\nfn process(msg: &Message) {\n    match msg {\n        Message::Text(content) => println!(\"Text: {content}\"),\n        Message::Image { url, width, height } => {\n            println!(\"Image: {url} ({width}x{height})\")\n        }\n        Message::Quit => println!(\"Quitting\"),\n        Message::Move { x, y } => println!(\"Moving to ({x}, {y})\"),\n    }\n}\n```\n\n***\n\n## Exhaustive Pattern Matching\n\n### Python's match — Not Exhaustive\n```python\n# Python — the wildcard case is optional, no compiler help\ndef describe(value):\n    match value:\n        case 0:\n            return \"zero\"\n        case 1:\n            return \"one\"\n        # If you forget the default, Python returns None silently.\n        # No warning, no error.\n\ndescribe(42)  # Returns None — a silent bug\n```\n\n### Rust's match — Compiler-Enforced\n```rust\n// Rust — MUST handle every possible case\nfn describe(value: i32) -> &'static str {\n    match value {\n        0 => \"zero\",\n        1 => \"one\",\n        // ❌ Compile error: non-exhaustive patterns: `i32::MIN..=-1_i32`\n        //    and `2_i32..=i32::MAX` not covered\n        _ => \"other\",   // _ = catch-all (required for open-ended types)\n    }\n}\n\n// For enums, NO catch-all needed — compiler knows all variants:\nenum Color { Red, Green, Blue }\n\nfn color_hex(c: Color) -> &'static str {\n    match c {\n        Color::Red => \"#ff0000\",\n        Color::Green => \"#00ff00\",\n        Color::Blue => \"#0000ff\",\n        // No _ needed — all variants covered\n        // Add Color::Yellow later → compiler error HERE\n    }\n}\n```\n\n### Pattern Matching Features\n```rust\n// Multiple values (like Python's case 1 | 2 | 3:)\nmatch value {\n    1 | 2 | 3 => println!(\"small\"),\n    4..=9 => println!(\"medium\"),    // Range patterns\n    _ => println!(\"large\"),\n}\n\n// Guards (like Python's case x if x > 0:)\nmatch temperature {\n    t if t > 100 => println!(\"boiling\"),\n    t if t < 0 => println!(\"freezing\"),\n    t => println!(\"normal: {t}°\"),\n}\n\n// Nested destructuring\nlet point = (3, (4, 5));\nmatch point {\n    (0, _) => println!(\"on y-axis\"),\n    (_, (0, _)) => println!(\"y=0\"),\n    (x, (y, z)) => println!(\"x={x}, y={y}, z={z}\"),\n}\n```\n\n***\n\n## Option for None Safety\n\n`Option<T>` is the most important Rust enum for Python developers. It replaces\n`None` with a type-safe alternative.\n\n### Python None\n\n```python\n# Python — None is a value that can appear anywhere\ndef find_user(user_id: int) -> dict | None:\n    users = {1: {\"name\": \"Alice\"}}\n    return users.get(user_id)\n\nuser = find_user(999)\n# user is None — but nothing forces you to check!\nprint(user[\"name\"])  # 💥 TypeError at runtime\n```\n\n### Rust Option\n\n```rust\n// Rust — Option<T> forces you to handle the None case\nfn find_user(user_id: i64) -> Option<User> {\n    let users = HashMap::from([(1, User { name: \"Alice\".into() })]);\n    users.get(&user_id).cloned()\n}\n\nlet user = find_user(999);\n// user is Option<User> — you CANNOT use it without handling None\n\n// Method 1: match\nmatch find_user(999) {\n    Some(user) => println!(\"Found: {}\", user.name),\n    None => println!(\"Not found\"),\n}\n\n// Method 2: if let (like Python's if (x := expr) is not None)\nif let Some(user) = find_user(1) {\n    println!(\"Found: {}\", user.name);\n}\n\n// Method 3: unwrap_or\nlet name = find_user(999)\n    .map(|u| u.name)\n    .unwrap_or_else(|| \"Unknown\".to_string());\n\n// Method 4: ? operator (in functions that return Option)\nfn get_user_name(id: i64) -> Option<String> {\n    let user = find_user(id)?;     // Returns None early if not found\n    Some(user.name)\n}\n```\n\n### Option Methods — Python Equivalents\n\n| Pattern | Python | Rust |\n|---------|--------|------|\n| Check if exists | `if x is not None:` | `if let Some(x) = opt {` |\n| Default value | `x or default` | `opt.unwrap_or(default)` |\n| Default factory | `x or compute()` | `opt.unwrap_or_else(\\|\\| compute())` |\n| Transform if exists | `f(x) if x else None` | `opt.map(f)` |\n| Chain lookups | `x and x.attr and x.attr.method()` | `opt.and_then(\\|x\\| x.method())` |\n| Crash if None | Not possible to prevent | `opt.unwrap()` (panic) or `opt.expect(\"msg\")` |\n| Get or raise | `x if x else raise` | `opt.ok_or(Error)?` |\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Shape Area Calculator</strong> (click to expand)</summary>\n\n**Challenge**: Define an enum `Shape` with variants `Circle(f64)` (radius), `Rectangle(f64, f64)` (width, height), and `Triangle(f64, f64)` (base, height). Implement a method `fn area(&self) -> f64` using `match`. Create one of each and print the area.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::f64::consts::PI;\n\nenum Shape {\n    Circle(f64),\n    Rectangle(f64, f64),\n    Triangle(f64, f64),\n}\n\nimpl Shape {\n    fn area(&self) -> f64 {\n        match self {\n            Shape::Circle(r) => PI * r * r,\n            Shape::Rectangle(w, h) => w * h,\n            Shape::Triangle(b, h) => 0.5 * b * h,\n        }\n    }\n}\n\nfn main() {\n    let shapes = [\n        Shape::Circle(5.0),\n        Shape::Rectangle(4.0, 6.0),\n        Shape::Triangle(3.0, 8.0),\n    ];\n    for shape in &shapes {\n        println!(\"Area: {:.2}\", shape.area());\n    }\n}\n```\n\n**Key takeaway**: Rust enums replace Python's `Union[Circle, Rectangle, Triangle]` + `isinstance()` checks. The compiler ensures you handle every variant — adding a new shape without updating `area()` is a compile error.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Algebraic Data Types vs Union Types What you'll learn: Rust enums with data vs Python Union types, exhaustive match vs match/case, Option as a compile-time replacement for None, and guard patterns. Difficulty: 🟡 Intermediate Python 3.10 introduced match statements and type unions. Rust's enums go further — each variant can carry different data, and the compiler ensures you handle every case. Python Union Types and Match Rust Enums — Data-Carrying Variants Key insight: Rust's match is exhaustive — the compiler verifies you handle every variant. Add a new variant to an enum and the compiler tells you exactly which match blocks need updating. Python's match has no such guarantee. Enums Replace Multiple Python Patterns Memory insight: Rust enums are \"tagged unions\" — the compiler stores a discriminant tag + enough space for the largest variant. Python's equivalent (Union[str, dict, None]) has no compact representation. 📌 See also: Ch. 9 — Error Handling uses enums extensively — Result and Option are just enums with match. Exhaustive Pattern Matching Python's match — Not Exhaustive Rust's match — Compiler-Enforced Pattern Matching Features Option for None Safety Option is the most important Rust enum for Python developers. It replaces None with a type-safe alternative. Python None Rust Option Option Methods — Python Equivalents | Pattern | Python | Rust | |---------|--------|------| | Check if exists | if x is not None: | if let Some(x) = opt { | | Default value | x or default | opt.unwrapor(default) | | Default factory | x or compute() | opt.unwraporelse(\\|\\| compute()) | | Transform if exists | f(x) if x else None | opt.map(f) | | Chain lookups | x and x.attr and x.attr.method() | opt.andthen(\\|x\\| x.method()) | | Crash if None | Not possible to prevent | opt.unwrap() (panic) or opt.expect(\"msg\") | | Get or raise | x if x else raise | opt.okor(Error)? | --- Exercises 🏋️ Exercise: Shape Area Calculator (click to expand) Challenge: Define an enum Shape with variants Circle(f64) (radius), Rectangle(f64, f64) (width, height), and Triangle(f64, f64) (base, height). Implement a method fn area(&self) -> f64 using match. Create one of each and print the area. 🔑 Solution Key takeaway: Rust enums replace Python's Union[Circle, Rectangle, Triangle] + isinstance() checks. The compiler ensures you handle every variant — adding a new shape without updating area() is a compile error.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "algebraic-data-types-vs-union-types",
+      "text": "Algebraic Data Types vs Union Types"
+    },
+    {
+      "depth": 3,
+      "slug": "python-union-types-and-match",
+      "text": "Python Union Types and Match"
+    },
+    {
+      "depth": 1,
+      "slug": "python-310--structural-pattern-matching",
+      "text": "Python 3.10+ — structural pattern matching"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-enums--data-carrying-variants",
+      "text": "Rust Enums — Data-Carrying Variants"
+    },
+    {
+      "depth": 3,
+      "slug": "enums-replace-multiple-python-patterns",
+      "text": "Enums Replace Multiple Python Patterns"
+    },
+    {
+      "depth": 1,
+      "slug": "python--several-patterns-that-rust-enums-replace",
+      "text": "Python — several patterns that Rust enums replace:"
+    },
+    {
+      "depth": 1,
+      "slug": "1-string-constants",
+      "text": "1. String constants"
+    },
+    {
+      "depth": 1,
+      "slug": "2-python-enum-no-data",
+      "text": "2. Python Enum (no data)"
+    },
+    {
+      "depth": 1,
+      "slug": "3-tagged-unions-class--type-field",
+      "text": "3. Tagged unions (class + type field)"
+    },
+    {
+      "depth": 1,
+      "slug": "messagekindtext-contenthello",
+      "text": "Message(kind=\"text\", content=\"hello\")"
+    },
+    {
+      "depth": 1,
+      "slug": "messagekindimage-url-width100",
+      "text": "Message(kind=\"image\", url=\"...\", width=100)"
+    },
+    {
+      "depth": 2,
+      "slug": "exhaustive-pattern-matching",
+      "text": "Exhaustive Pattern Matching"
+    },
+    {
+      "depth": 3,
+      "slug": "pythons-match--not-exhaustive",
+      "text": "Python's match — Not Exhaustive"
+    },
+    {
+      "depth": 1,
+      "slug": "python--the-wildcard-case-is-optional-no-compiler-help",
+      "text": "Python — the wildcard case is optional, no compiler help"
+    },
+    {
+      "depth": 3,
+      "slug": "rusts-match--compiler-enforced",
+      "text": "Rust's match — Compiler-Enforced"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-matching-features",
+      "text": "Pattern Matching Features"
+    },
+    {
+      "depth": 2,
+      "slug": "option-for-none-safety",
+      "text": "Option for None Safety"
+    },
+    {
+      "depth": 3,
+      "slug": "python-none",
+      "text": "Python None"
+    },
+    {
+      "depth": 1,
+      "slug": "python--none-is-a-value-that-can-appear-anywhere",
+      "text": "Python — None is a value that can appear anywhere"
+    },
+    {
+      "depth": 1,
+      "slug": "user-is-none--but-nothing-forces-you-to-check",
+      "text": "user is None — but nothing forces you to check!"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-option",
+      "text": "Rust Option"
+    },
+    {
+      "depth": 3,
+      "slug": "option-methods--python-equivalents",
+      "text": "Option Methods — Python Equivalents"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [
+    "/books/python-book/ch09-error-handling"
+  ],
+  "mermaidCount": 1,
+  "order": 7,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 7,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "algebraic-data-types-vs-union-types",
+      "text": "Algebraic Data Types vs Union Types"
+    },
+    {
+      "depth": 3,
+      "slug": "python-union-types-and-match",
+      "text": "Python Union Types and Match"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-enums--data-carrying-variants",
+      "text": "Rust Enums — Data-Carrying Variants"
+    },
+    {
+      "depth": 3,
+      "slug": "enums-replace-multiple-python-patterns",
+      "text": "Enums Replace Multiple Python Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "exhaustive-pattern-matching",
+      "text": "Exhaustive Pattern Matching"
+    },
+    {
+      "depth": 3,
+      "slug": "pythons-match--not-exhaustive",
+      "text": "Python's match — Not Exhaustive"
+    },
+    {
+      "depth": 3,
+      "slug": "rusts-match--compiler-enforced",
+      "text": "Rust's match — Compiler-Enforced"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-matching-features",
+      "text": "Pattern Matching Features"
+    },
+    {
+      "depth": 2,
+      "slug": "option-for-none-safety",
+      "text": "Option for None Safety"
+    },
+    {
+      "depth": 3,
+      "slug": "python-none",
+      "text": "Python None"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-option",
+      "text": "Rust Option"
+    },
+    {
+      "depth": 3,
+      "slug": "option-methods--python-equivalents",
+      "text": "Option Methods — Python Equivalents"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch06-enums-and-pattern-matching.md",
+  "summaryLabel": "6. Enums and Pattern Matching",
+  "title": "Algebraic Data Types vs Union Types",
+  "titleRaw": "Algebraic Data Types vs Union Types",
+  "totalCodeBlockCount": 24,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 388
+}

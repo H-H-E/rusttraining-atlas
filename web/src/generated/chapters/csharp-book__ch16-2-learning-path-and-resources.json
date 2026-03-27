@@ -1,0 +1,273 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch16-2-learning-path-and-resources",
+  "chapterSlug": "ch16-2-learning-path-and-resources",
+  "codeLanguages": [
+    "rust",
+    "toml",
+    "csharp",
+    "bash"
+  ],
+  "content": "## Learning Path and Next Steps\n\n> **What you'll learn:** A structured learning roadmap (weeks 1–2, months 1–3+), recommended books and resources,\n> common pitfalls for C# developers (ownership confusion, fighting the borrow checker),\n> and structured observability with `tracing` vs `ILogger`.\n>\n> **Difficulty:** 🟢 Beginner\n\n### Immediate Next Steps (Week 1-2)\n1. **Set up your environment**\n   - Install Rust via [rustup.rs](https://rustup.rs/)\n   - Configure VS Code with rust-analyzer extension\n   - Create your first `cargo new hello_world` project\n\n2. **Master the basics**\n   - Practice ownership with simple exercises\n   - Write functions with different parameter types (`&str`, `String`, `&mut`)\n   - Implement basic structs and methods\n\n3. **Error handling practice**\n   - Convert C# try-catch code to Result-based patterns\n   - Practice with `?` operator and `match` statements\n   - Implement custom error types\n\n### Intermediate Goals (Month 1-2)\n1. **Collections and iterators**\n   - Master `Vec<T>`, `HashMap<K,V>`, and `HashSet<T>`\n   - Learn iterator methods: `map`, `filter`, `collect`, `fold`\n   - Practice with `for` loops vs iterator chains\n\n2. **Traits and generics**\n   - Implement common traits: `Debug`, `Clone`, `PartialEq`\n   - Write generic functions and structs\n   - Understand trait bounds and where clauses\n\n3. **Project structure**\n   - Organize code into modules\n   - Understand `pub` visibility\n   - Work with external crates from crates.io\n\n### Advanced Topics (Month 3+)\n1. **Concurrency**\n   - Learn about `Send` and `Sync` traits\n   - Use `std::thread` for basic parallelism\n   - Explore `tokio` for async programming\n\n2. **Memory management**\n   - Understand `Rc<T>` and `Arc<T>` for shared ownership\n   - Learn when to use `Box<T>` for heap allocation\n   - Master lifetimes for complex scenarios\n\n3. **Real-world projects**\n   - Build a CLI tool with `clap`\n   - Create a web API with `axum` or `warp`\n   - Write a library and publish to crates.io\n\n### Recommended Learning Resources\n\n#### Books\n- **\"The Rust Programming Language\"** (free online) - The official book\n- **\"Rust by Example\"** (free online) - Hands-on examples\n- **\"Programming Rust\"** by Jim Blandy - Deep technical coverage\n\n#### Online Resources\n- [Rust Playground](https://play.rust-lang.org/) - Try code in browser\n- [Rustlings](https://github.com/rust-lang/rustlings) - Interactive exercises\n- [Rust by Example](https://doc.rust-lang.org/rust-by-example/) - Practical examples\n\n#### Practice Projects\n1. **Command-line calculator** - Practice with enums and pattern matching\n2. **File organizer** - Work with filesystem and error handling\n3. **JSON processor** - Learn serde and data transformation\n4. **HTTP server** - Understand async programming and networking\n5. **Database library** - Master traits, generics, and error handling\n\n### Common Pitfalls for C# Developers\n\n#### Ownership Confusion\n```rust\n// DON'T: Trying to use moved values\nfn wrong_way() {\n    let s = String::from(\"hello\");\n    takes_ownership(s);\n    // println!(\"{}\", s); // ERROR: s was moved\n}\n\n// DO: Use references or clone when needed\nfn right_way() {\n    let s = String::from(\"hello\");\n    borrows_string(&s);\n    println!(\"{}\", s); // OK: s is still owned here\n}\n\nfn takes_ownership(s: String) { /* s is moved here */ }\nfn borrows_string(s: &str) { /* s is borrowed here */ }\n```\n\n#### Fighting the Borrow Checker\n```rust\n// DON'T: Multiple mutable references\nfn wrong_borrowing() {\n    let mut v = vec![1, 2, 3];\n    let r1 = &mut v;\n    // let r2 = &mut v; // ERROR: cannot borrow as mutable more than once\n}\n\n// DO: Limit scope of mutable borrows\nfn right_borrowing() {\n    let mut v = vec![1, 2, 3];\n    {\n        let r1 = &mut v;\n        r1.push(4);\n    } // r1 goes out of scope here\n    \n    let r2 = &mut v; // OK: no other mutable borrows exist\n    r2.push(5);\n}\n```\n\n#### Expecting Null Values\n```rust\n// DON'T: Expecting null-like behavior\nfn no_null_in_rust() {\n    // let s: String = null; // NO null in Rust!\n}\n\n// DO: Use Option<T> explicitly\nfn use_option_instead() {\n    let maybe_string: Option<String> = None;\n    \n    match maybe_string {\n        Some(s) => println!(\"Got string: {}\", s),\n        None => println!(\"No string available\"),\n    }\n}\n```\n\n### Final Tips\n\n1. **Embrace the compiler** - Rust's compiler errors are helpful, not hostile\n2. **Start small** - Begin with simple programs and gradually add complexity\n3. **Read other people's code** - Study popular crates on GitHub\n4. **Ask for help** - The Rust community is welcoming and helpful\n5. **Practice regularly** - Rust's concepts become natural with practice\n\nRemember: Rust has a learning curve, but it pays off with memory safety, performance, and fearless concurrency. The ownership system that seems restrictive at first becomes a powerful tool for writing correct, efficient programs.\n\n---\n\n**Congratulations!** You now have a solid foundation for transitioning from C# to Rust. Start with simple projects, be patient with the learning process, and gradually work your way up to more complex applications. The safety and performance benefits of Rust make the initial learning investment worthwhile.\n\n\n<!-- ch16.2a: Structured Observability with tracing -->\n## Structured Observability: `tracing` vs ILogger and Serilog\n\nC# developers are accustomed to **structured logging** via `ILogger`, **Serilog**, or **NLog** — where log messages carry typed key-value properties. Rust's `log` crate provides basic leveled logging, but **`tracing`** is the production standard for structured observability with spans, async awareness, and distributed tracing support.\n\n### Why `tracing` Over `log`\n\n| Feature | `log` crate | `tracing` crate | C# Equivalent |\n|---------|------------|-----------------|----------------|\n| Leveled messages | ✅ `info!()`, `error!()` | ✅ `info!()`, `error!()` | `ILogger.LogInformation()` |\n| Structured fields | ❌ String interpolation only | ✅ Typed key-value fields | Serilog `Log.Information(\"{User}\", user)` |\n| Spans (scoped context) | ❌ | ✅ `#[instrument]`, `span!()` | `ILogger.BeginScope()` |\n| Async-aware | ❌ Loses context across `.await` | ✅ Spans follow across `.await` | `Activity` / `DiagnosticSource` |\n| Distributed tracing | ❌ | ✅ OpenTelemetry integration | `System.Diagnostics.Activity` |\n| Multiple output formats | Basic | JSON, pretty, compact, OTLP | Serilog sinks |\n\n### Getting Started\n```toml\n# Cargo.toml\n[dependencies]\ntracing = \"0.1\"\ntracing-subscriber = { version = \"0.3\", features = [\"env-filter\", \"json\"] }\n```\n\n### Basic Usage: Structured Logging\n```csharp\n// C# Serilog\nLog.Information(\"Processing order {OrderId} for {Customer}, total {Total:C}\",\n    orderId, customer.Name, order.Total);\n// Output: Processing order 12345 for Alice, total $99.95\n// JSON:  {\"OrderId\": 12345, \"Customer\": \"Alice\", \"Total\": 99.95, ...}\n```\n\n```rust\nuse tracing::{info, warn, error, debug, instrument};\n\n// Structured fields — typed, not string-interpolated\ninfo!(order_id = 12345, customer = \"Alice\", total = 99.95,\n      \"Processing order\");\n// Output: INFO Processing order order_id=12345 customer=\"Alice\" total=99.95\n// JSON:  {\"order_id\": 12345, \"customer\": \"Alice\", \"total\": 99.95, ...}\n\n// Dynamic values\nlet order_id = 12345;\ninfo!(order_id, \"Order received\");  // field name = variable name shorthand\n\n// Conditional fields\nif let Some(promo) = promo_code {\n    info!(order_id, promo_code = %promo, \"Promo applied\");\n    //                        ^ % means use Display formatting\n    //                        ? would use Debug formatting\n}\n```\n\n### Spans: The Killer Feature for Async Code\n\nSpans are scoped contexts that carry fields across function calls and `.await` points — like `ILogger.BeginScope()` but async-safe.\n\n```csharp\n// C# — Activity / BeginScope\nusing var activity = new Activity(\"ProcessOrder\").Start();\nactivity.SetTag(\"order_id\", orderId);\n\nusing (_logger.BeginScope(new Dictionary<string, object> { [\"OrderId\"] = orderId }))\n{\n    _logger.LogInformation(\"Starting processing\");\n    await ProcessPaymentAsync();\n    _logger.LogInformation(\"Payment complete\");  // OrderId still in scope\n}\n```\n\n```rust\nuse tracing::{info, instrument, Instrument};\n\n// #[instrument] automatically creates a span with function args as fields\n#[instrument(skip(db), fields(customer_name))]\nasync fn process_order(order_id: u64, db: &Database) -> Result<(), AppError> {\n    let order = db.get_order(order_id).await?;\n    \n    // Add a field to the current span dynamically\n    tracing::Span::current().record(\"customer_name\", &order.customer_name.as_str());\n    \n    info!(\"Starting processing\");\n    process_payment(&order).await?;        // span context preserved across .await!\n    info!(items = order.items.len(), \"Payment complete\");\n    Ok(())\n}\n// Every log message inside this function automatically includes:\n//   order_id=12345 customer_name=\"Alice\"\n// Even in nested async calls!\n\n// Manual span creation (like BeginScope)\nasync fn batch_process(orders: Vec<u64>, db: &Database) {\n    for order_id in orders {\n        let span = tracing::info_span!(\"process_order\", order_id);\n        \n        // .instrument(span) attaches the span to the future\n        process_order(order_id, db)\n            .instrument(span)\n            .await\n            .unwrap_or_else(|e| error!(\"Failed: {e}\"));\n    }\n}\n```\n\n### Subscriber Configuration (Like Serilog Sinks)\n\n```rust\nuse tracing_subscriber::{fmt, EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};\n\nfn init_tracing() {\n    // Development: human-readable, colored output\n    tracing_subscriber::registry()\n        .with(EnvFilter::try_from_default_env()\n            .unwrap_or_else(|_| \"my_app=debug,tower_http=info\".into()))\n        .with(fmt::layer().pretty())  // Colored, indented spans\n        .init();\n}\n\nfn init_tracing_production() {\n    // Production: JSON output for log aggregation (like Serilog JSON sink)\n    tracing_subscriber::registry()\n        .with(EnvFilter::new(\"my_app=info\"))\n        .with(fmt::layer().json())  // Structured JSON\n        .init();\n    // Output: {\"timestamp\":\"...\",\"level\":\"INFO\",\"fields\":{\"order_id\":123},...}\n}\n```\n\n```bash\n# Control log levels via environment variable (like Serilog MinimumLevel)\nRUST_LOG=my_app=debug,hyper=warn cargo run\nRUST_LOG=trace cargo run  # everything\n```\n\n### Serilog → tracing Migration Cheat Sheet\n\n| Serilog / ILogger | tracing | Notes |\n|-------------------|---------|-------|\n| `Log.Information(\"{Key}\", val)` | `info!(key = val, \"message\")` | Fields are typed, not interpolated |\n| `Log.ForContext(\"Key\", val)` | `span.record(\"key\", val)` | Add fields to current span |\n| `using BeginScope(...)` | `#[instrument]` or `info_span!()` | Automatic with `#[instrument]` |\n| `.WriteTo.Console()` | `fmt::layer()` | Human-readable |\n| `.WriteTo.Seq()` / `.File()` | `fmt::layer().json()` + file redirect | Or use `tracing-appender` |\n| `.Enrich.WithProperty()` | `span!(Level::INFO, \"name\", key = val)` | Span fields |\n| `LogEventLevel.Debug` | `tracing::Level::DEBUG` | Same concept |\n| `{@Object}` destructuring | `field = ?value` (Debug) or `%value` (Display) | `?` = Debug, `%` = Display |\n\n### OpenTelemetry Integration\n```toml\n# For distributed tracing (like System.Diagnostics + OTLP exporter)\n[dependencies]\ntracing-opentelemetry = \"0.22\"\nopentelemetry = \"0.21\"\nopentelemetry-otlp = \"0.14\"\n```\n\n```rust\n// Add OpenTelemetry layer alongside console output\nuse tracing_opentelemetry::OpenTelemetryLayer;\n\nfn init_otel() {\n    let tracer = opentelemetry_otlp::new_pipeline()\n        .tracing()\n        .with_exporter(opentelemetry_otlp::new_exporter().tonic())\n        .install_batch(opentelemetry_sdk::runtime::Tokio)\n        .expect(\"Failed to create OTLP tracer\");\n\n    tracing_subscriber::registry()\n        .with(OpenTelemetryLayer::new(tracer))  // Send spans to Jaeger/Tempo\n        .with(fmt::layer())                      // Also print to console\n        .init();\n}\n// Now #[instrument] spans automatically become distributed traces!\n```\n\n***\n\n\n",
+  "contentPlain": "Learning Path and Next Steps What you'll learn: A structured learning roadmap (weeks 1–2, months 1–3+), recommended books and resources, common pitfalls for C# developers (ownership confusion, fighting the borrow checker), and structured observability with tracing vs ILogger. Difficulty: 🟢 Beginner Immediate Next Steps (Week 1-2) 1. Set up your environment - Install Rust via rustup.rs - Configure VS Code with rust-analyzer extension - Create your first cargo new helloworld project 2. Master the basics - Practice ownership with simple exercises - Write functions with different parameter types (&str, String, &mut) - Implement basic structs and methods 3. Error handling practice - Convert C# try-catch code to Result-based patterns - Practice with ? operator and match statements - Implement custom error types Intermediate Goals (Month 1-2) 1. Collections and iterators - Master Vec , HashMap , and HashSet - Learn iterator methods: map, filter, collect, fold - Practice with for loops vs iterator chains 2. Traits and generics - Implement common traits: Debug, Clone, PartialEq - Write generic functions and structs - Understand trait bounds and where clauses 3. Project structure - Organize code into modules - Understand pub visibility - Work with external crates from crates.io Advanced Topics (Month 3+) 1. Concurrency - Learn about Send and Sync traits - Use std::thread for basic parallelism - Explore tokio for async programming 2. Memory management - Understand Rc and Arc for shared ownership - Learn when to use Box for heap allocation - Master lifetimes for complex scenarios 3. Real-world projects - Build a CLI tool with clap - Create a web API with axum or warp - Write a library and publish to crates.io Recommended Learning Resources Books - \"The Rust Programming Language\" (free online) - The official book - \"Rust by Example\" (free online) - Hands-on examples - \"Programming Rust\" by Jim Blandy - Deep technical coverage Online Resources - Rust Playground - Try code in browser - Rustlings - Interactive exercises - Rust by Example - Practical examples Practice Projects 1. Command-line calculator - Practice with enums and pattern matching 2. File organizer - Work with filesystem and error handling 3. JSON processor - Learn serde and data transformation 4. HTTP server - Understand async programming and networking 5. Database library - Master traits, generics, and error handling Common Pitfalls for C# Developers Ownership Confusion Fighting the Borrow Checker Expecting Null Values Final Tips 1. Embrace the compiler - Rust's compiler errors are helpful, not hostile 2. Start small - Begin with simple programs and gradually add complexity 3. Read other people's code - Study popular crates on GitHub 4. Ask for help - The Rust community is welcoming and helpful 5. Practice regularly - Rust's concepts become natural with practice Remember: Rust has a learning curve, but it pays off with memory safety, performance, and fearless concurrency. The ownership system that seems restrictive at first becomes a powerful tool for writing correct, efficient programs. --- Congratulations! You now have a solid foundation for transitioning from C# to Rust. Start with simple projects, be patient with the learning process, and gradually work your way up to more complex applications. The safety and performance benefits of Rust make the initial learning investment worthwhile. Structured Observability: tracing vs ILogger and Serilog C# developers are accustomed to structured logging via ILogger, Serilog, or NLog — where log messages carry typed key-value properties. Rust's log crate provides basic leveled logging, but tracing is the production standard for structured observability with spans, async awareness, and distributed tracing support. Why tracing Over log | Feature | log crate | tracing crate | C# Equivalent | |---------|------------|-----------------|----------------| | Leveled messages | ✅ info!(), error!() | ✅ info!(), error!() | ILogger.LogInformation() | | Structured fields | ❌ String interpolation only | ✅ Typed key-value fields | Serilog Log.Information(\"{User}\", user) | | Spans (scoped context) | ❌ | ✅ #[instrument], span!() | ILogger.BeginScope() | | Async-aware | ❌ Loses context across .await | ✅ Spans follow across .await | Activity / DiagnosticSource | | Distributed tracing | ❌ | ✅ OpenTelemetry integration | System.Diagnostics.Activity | | Multiple output formats | Basic | JSON, pretty, compact, OTLP | Serilog sinks | Getting Started Basic Usage: Structured Logging Spans: The Killer Feature for Async Code Spans are scoped contexts that carry fields across function calls and .await points — like ILogger.BeginScope() but async-safe. Subscriber Configuration (Like Serilog Sinks) Serilog → tracing Migration Cheat Sheet | Serilog / ILogger | tracing | Notes | |-------------------|---------|-------| | Log.Information(\"{Key}\", val) | info!(key = val, \"message\") | Fields are typed, not interpolated | | Log.ForContext(\"Key\", val) | span.record(\"key\", val) | Add fields to current span | | using BeginScope(...) | #[instrument] or infospan!() | Automatic with #[instrument] | | .WriteTo.Console() | fmt::layer() | Human-readable | | .WriteTo.Seq() / .File() | fmt::layer().json() + file redirect | Or use tracing-appender | | .Enrich.WithProperty() | span!(Level::INFO, \"name\", key = val) | Span fields | | LogEventLevel.Debug | tracing::Level::DEBUG | Same concept | | {@Object} destructuring | field = ?value (Debug) or %value (Display) | ? = Debug, % = Display | OpenTelemetry Integration",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://rustup.rs/",
+    "https://github.com/rust-lang/rustlings",
+    "https://doc.rust-lang.org/rust-by-example/"
+  ],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "learning-path-and-next-steps",
+      "text": "Learning Path and Next Steps"
+    },
+    {
+      "depth": 3,
+      "slug": "immediate-next-steps-week-1-2",
+      "text": "Immediate Next Steps (Week 1-2)"
+    },
+    {
+      "depth": 3,
+      "slug": "intermediate-goals-month-1-2",
+      "text": "Intermediate Goals (Month 1-2)"
+    },
+    {
+      "depth": 3,
+      "slug": "advanced-topics-month-3",
+      "text": "Advanced Topics (Month 3+)"
+    },
+    {
+      "depth": 3,
+      "slug": "recommended-learning-resources",
+      "text": "Recommended Learning Resources"
+    },
+    {
+      "depth": 4,
+      "slug": "books",
+      "text": "Books"
+    },
+    {
+      "depth": 4,
+      "slug": "online-resources",
+      "text": "Online Resources"
+    },
+    {
+      "depth": 4,
+      "slug": "practice-projects",
+      "text": "Practice Projects"
+    },
+    {
+      "depth": 3,
+      "slug": "common-pitfalls-for-c-developers",
+      "text": "Common Pitfalls for C# Developers"
+    },
+    {
+      "depth": 4,
+      "slug": "ownership-confusion",
+      "text": "Ownership Confusion"
+    },
+    {
+      "depth": 4,
+      "slug": "fighting-the-borrow-checker",
+      "text": "Fighting the Borrow Checker"
+    },
+    {
+      "depth": 4,
+      "slug": "expecting-null-values",
+      "text": "Expecting Null Values"
+    },
+    {
+      "depth": 3,
+      "slug": "final-tips",
+      "text": "Final Tips"
+    },
+    {
+      "depth": 2,
+      "slug": "structured-observability-tracing-vs-ilogger-and-serilog",
+      "text": "Structured Observability: tracing vs ILogger and Serilog"
+    },
+    {
+      "depth": 3,
+      "slug": "why-tracing-over-log",
+      "text": "Why tracing Over log"
+    },
+    {
+      "depth": 3,
+      "slug": "getting-started",
+      "text": "Getting Started"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "basic-usage-structured-logging",
+      "text": "Basic Usage: Structured Logging"
+    },
+    {
+      "depth": 3,
+      "slug": "spans-the-killer-feature-for-async-code",
+      "text": "Spans: The Killer Feature for Async Code"
+    },
+    {
+      "depth": 3,
+      "slug": "subscriber-configuration-like-serilog-sinks",
+      "text": "Subscriber Configuration (Like Serilog Sinks)"
+    },
+    {
+      "depth": 1,
+      "slug": "control-log-levels-via-environment-variable-like-serilog-minimumlevel",
+      "text": "Control log levels via environment variable (like Serilog MinimumLevel)"
+    },
+    {
+      "depth": 3,
+      "slug": "serilog--tracing-migration-cheat-sheet",
+      "text": "Serilog → tracing Migration Cheat Sheet"
+    },
+    {
+      "depth": 3,
+      "slug": "opentelemetry-integration",
+      "text": "OpenTelemetry Integration"
+    },
+    {
+      "depth": 1,
+      "slug": "for-distributed-tracing-like-systemdiagnostics--otlp-exporter",
+      "text": "For distributed tracing (like System.Diagnostics + OTLP exporter)"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 36,
+  "partTitle": "Part III — Migration & Best Practices",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 4,
+  "rustBlockCount": 7,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "learning-path-and-next-steps",
+      "text": "Learning Path and Next Steps"
+    },
+    {
+      "depth": 3,
+      "slug": "immediate-next-steps-week-1-2",
+      "text": "Immediate Next Steps (Week 1-2)"
+    },
+    {
+      "depth": 3,
+      "slug": "intermediate-goals-month-1-2",
+      "text": "Intermediate Goals (Month 1-2)"
+    },
+    {
+      "depth": 3,
+      "slug": "advanced-topics-month-3",
+      "text": "Advanced Topics (Month 3+)"
+    },
+    {
+      "depth": 3,
+      "slug": "recommended-learning-resources",
+      "text": "Recommended Learning Resources"
+    },
+    {
+      "depth": 4,
+      "slug": "books",
+      "text": "Books"
+    },
+    {
+      "depth": 4,
+      "slug": "online-resources",
+      "text": "Online Resources"
+    },
+    {
+      "depth": 4,
+      "slug": "practice-projects",
+      "text": "Practice Projects"
+    },
+    {
+      "depth": 3,
+      "slug": "common-pitfalls-for-c-developers",
+      "text": "Common Pitfalls for C# Developers"
+    },
+    {
+      "depth": 4,
+      "slug": "ownership-confusion",
+      "text": "Ownership Confusion"
+    },
+    {
+      "depth": 4,
+      "slug": "fighting-the-borrow-checker",
+      "text": "Fighting the Borrow Checker"
+    },
+    {
+      "depth": 4,
+      "slug": "expecting-null-values",
+      "text": "Expecting Null Values"
+    },
+    {
+      "depth": 3,
+      "slug": "final-tips",
+      "text": "Final Tips"
+    },
+    {
+      "depth": 2,
+      "slug": "structured-observability-tracing-vs-ilogger-and-serilog",
+      "text": "Structured Observability: tracing vs ILogger and Serilog"
+    },
+    {
+      "depth": 3,
+      "slug": "why-tracing-over-log",
+      "text": "Why tracing Over log"
+    },
+    {
+      "depth": 3,
+      "slug": "getting-started",
+      "text": "Getting Started"
+    },
+    {
+      "depth": 3,
+      "slug": "basic-usage-structured-logging",
+      "text": "Basic Usage: Structured Logging"
+    },
+    {
+      "depth": 3,
+      "slug": "spans-the-killer-feature-for-async-code",
+      "text": "Spans: The Killer Feature for Async Code"
+    },
+    {
+      "depth": 3,
+      "slug": "subscriber-configuration-like-serilog-sinks",
+      "text": "Subscriber Configuration (Like Serilog Sinks)"
+    },
+    {
+      "depth": 3,
+      "slug": "serilog--tracing-migration-cheat-sheet",
+      "text": "Serilog → tracing Migration Cheat Sheet"
+    },
+    {
+      "depth": 3,
+      "slug": "opentelemetry-integration",
+      "text": "OpenTelemetry Integration"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "csharp-book/src/ch16-2-learning-path-and-resources.md",
+  "summaryLabel": "Learning Path and Resources",
+  "title": "Learning Path and Next Steps",
+  "titleRaw": "Learning Path and Next Steps",
+  "totalCodeBlockCount": 24,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 848
+}

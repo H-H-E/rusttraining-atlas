@@ -1,0 +1,76 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch11-from-and-into-traits",
+  "chapterSlug": "ch11-from-and-into-traits",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "# Rust From and Into traits\n\n> **What you'll learn:** Rust's type conversion traits — `From<T>` and `Into<T>` for infallible conversions, `TryFrom` and `TryInto` for fallible ones. Implement `From` and get `Into` for free. Replaces C++ conversion operators and constructors.\n\n- ```From``` and ```Into``` are complementary traits to facilitate type conversion\n- Types normally implement on the ```From``` trait. the ```String::from()``` converts from \"&str\" to ```String```, and compiler can automatically derive ```&str.into```\n```rust\nstruct Point {x: u32, y: u32}\n// Construct a Point from a tuple\nimpl From<(u32, u32)> for Point {\n    fn from(xy : (u32, u32)) -> Self {\n        Point {x : xy.0, y: xy.1}       // Construct Point using the tuple elements\n    }\n}\nfn main() {\n    let s = String::from(\"Rust\");\n    let x = u32::from(true);\n    let p = Point::from((40, 42));\n    // let p : Point = (40.42)::into(); // Alternate form of the above\n    println!(\"s: {s} x:{x} p.x:{} p.y {}\", p.x, p.y);   \n}\n```\n\n# Exercise: From and Into\n- Implement a ```From``` trait for ```Point``` to convert into a type called ```TransposePoint```. ```TransposePoint``` swaps the ```x``` and ```y``` elements of ```Point```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nstruct Point { x: u32, y: u32 }\nstruct TransposePoint { x: u32, y: u32 }\n\nimpl From<Point> for TransposePoint {\n    fn from(p: Point) -> Self {\n        TransposePoint { x: p.y, y: p.x }\n    }\n}\n\nfn main() {\n    let p = Point { x: 10, y: 20 };\n    let tp = TransposePoint::from(p);\n    println!(\"Transposed: x={}, y={}\", tp.x, tp.y);  // x=20, y=10\n\n    // Using .into() — works automatically when From is implemented\n    let p2 = Point { x: 3, y: 7 };\n    let tp2: TransposePoint = p2.into();\n    println!(\"Transposed: x={}, y={}\", tp2.x, tp2.y);  // x=7, y=3\n}\n// Output:\n// Transposed: x=20, y=10\n// Transposed: x=7, y=3\n```\n\n</details>\n\n# Rust Default trait\n- ```Default``` can be used to implement default values for a type\n    - Types can use the ```Derive``` macro with ```Default``` or provide a custom implementation\n```rust\n#[derive(Default, Debug)]\nstruct Point {x: u32, y: u32}\n#[derive(Debug)]\nstruct CustomPoint {x: u32, y: u32}\nimpl Default for CustomPoint {\n    fn default() -> Self {\n        CustomPoint {x: 42, y: 42}\n    }\n}\nfn main() {\n    let x = Point::default();   // Creates a Point{0, 0}\n    println!(\"{x:?}\");\n    let y = CustomPoint::default();\n    println!(\"{y:?}\");\n}\n```\n\n### Rust Default trait\n- ```Default``` trait has several use cases including\n    - Performing a partial copy and using default initialization for rest\n    - Default alternative for ```Option``` types in methods like ```unwrap_or_default()```\n```rust\n#[derive(Debug)]\nstruct CustomPoint {x: u32, y: u32}\nimpl Default for CustomPoint {\n    fn default() -> Self {\n        CustomPoint {x: 42, y: 42}\n    }\n}\nfn main() {\n    let x = CustomPoint::default();\n    // Override y, but leave rest of elements as the default\n    let y = CustomPoint {y: 43, ..CustomPoint::default()};\n    println!(\"{x:?} {y:?}\");\n    let z : Option<CustomPoint> = None;\n    // Try changing the unwrap_or_default() to unwrap()\n    println!(\"{:?}\", z.unwrap_or_default());\n}\n```\n\n### Other Rust type conversions\n- Rust doesn't support implicit type conversions and ```as``` can be used for ```explicit``` conversions\n- ```as``` should be sparingly used because it's subject to loss of data by narrowing and so forth. In general, it's preferable to use ```into()``` or ```from()``` where possible\n```rust\nfn main() {\n    let f = 42u8;\n    // let g : u32 = f;    // Will not compile\n    let g = f as u32;      // Ok, but not preferred. Subject to rules around narrowing\n    let g : u32 = f.into(); // Most preferred form; infallible and checked by the compiler\n    //let k : u8 = f.into();  // Fails to compile; narrowing can result in loss of data\n    \n    // Attempting a narrowing operation requires use of try_into\n    if let Ok(k) = TryInto::<u8>::try_into(g) {\n        println!(\"{k}\");\n    }\n}\n```\n\n\n",
+  "contentPlain": "Rust From and Into traits What you'll learn: Rust's type conversion traits — From and Into for infallible conversions, TryFrom and TryInto for fallible ones. Implement From and get Into for free. Replaces C++ conversion operators and constructors. - and are complementary traits to facilitate type conversion - Types normally implement on the trait. the converts from \"&str\" to , and compiler can automatically derive Exercise: From and Into - Implement a trait for to convert into a type called . swaps the and elements of Solution (click to expand) Rust Default trait - can be used to implement default values for a type - Types can use the macro with or provide a custom implementation Rust Default trait - trait has several use cases including - Performing a partial copy and using default initialization for rest - Default alternative for types in methods like Other Rust type conversions - Rust doesn't support implicit type conversions and can be used for conversions - should be sparingly used because it's subject to loss of data by narrowing and so forth. In general, it's preferable to use or where possible",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "struct Point {x: u32, y: u32}",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-from-and-into-traits",
+      "text": "Rust From and Into traits"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-from-and-into",
+      "text": "Exercise: From and Into"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-default-trait",
+      "text": "Rust Default trait"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-default-trait-1",
+      "text": "Rust Default trait"
+    },
+    {
+      "depth": 3,
+      "slug": "other-rust-type-conversions",
+      "text": "Other Rust type conversions"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 18,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 5,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "rust-default-trait-1",
+      "text": "Rust Default trait"
+    },
+    {
+      "depth": 3,
+      "slug": "other-rust-type-conversions",
+      "text": "Other Rust type conversions"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "c-cpp-book/src/ch11-from-and-into-traits.md",
+  "summaryLabel": "11. From and Into Traits",
+  "title": "Rust From and Into traits",
+  "titleRaw": "Rust From and Into traits",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 188
+}

@@ -1,0 +1,353 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch03-built-in-types-and-variables",
+  "chapterSlug": "ch03-built-in-types-and-variables",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "bash"
+  ],
+  "content": "## Variables and Mutability\n\n> **What you'll learn:** Rust's variable declaration and mutability model vs C#'s `var`/`const`,\n> primitive type mappings, the critical `String` vs `&str` distinction, type inference,\n> and how Rust handles casting and conversions differently from C#.\n>\n> **Difficulty:** 🟢 Beginner\n\n### C# Variable Declaration\n```csharp\n// C# - Variables are mutable by default\nint count = 0;           // Mutable\ncount = 5;               // ✅ Works\n\n// readonly fields (class-level only, not for local variables)\n// readonly int maxSize = 100;  // Immutable after initialization\n\nconst int BUFFER_SIZE = 1024; // Compile-time constant (works as local or field)\n```\n\n### Rust Variable Declaration\n```rust\n// Rust - Variables are immutable by default\nlet count = 0;           // Immutable by default\n// count = 5;            // ❌ Compile error: cannot assign twice to immutable variable\n\nlet mut count = 0;       // Explicitly mutable\ncount = 5;               // ✅ Works\n\nconst BUFFER_SIZE: usize = 1024; // Compile-time constant\n```\n\n### Key Mental Shift for C# Developers\n```rust\n// Think of 'let' as C#'s readonly field semantics applied to all variables\nlet name = \"John\";       // Like a readonly field: once set, cannot change\nlet mut age = 30;        // Like: int age = 30;\n\n// Variable shadowing (unique to Rust)\nlet spaces = \"   \";      // String\nlet spaces = spaces.len(); // Now it's a number (usize)\n// This is different from mutation - we're creating a new variable\n```\n\n### Practical Example: Counter\n```csharp\n// C# version\npublic class Counter\n{\n    private int value = 0;\n    \n    public void Increment()\n    {\n        value++;  // Mutation\n    }\n    \n    public int GetValue() => value;\n}\n```\n\n```rust\n// Rust version\npub struct Counter {\n    value: i32,  // Private by default\n}\n\nimpl Counter {\n    pub fn new() -> Counter {\n        Counter { value: 0 }\n    }\n    \n    pub fn increment(&mut self) {  // &mut needed for mutation\n        self.value += 1;\n    }\n    \n    pub fn get_value(&self) -> i32 {\n        self.value\n    }\n}\n```\n\n***\n\n## Data Types Comparison\n\n### Primitive Types\n\n| C# Type | Rust Type | Size | Range |\n|---------|-----------|------|-------|\n| `byte` | `u8` | 8 bits | 0 to 255 |\n| `sbyte` | `i8` | 8 bits | -128 to 127 |\n| `short` | `i16` | 16 bits | -32,768 to 32,767 |\n| `ushort` | `u16` | 16 bits | 0 to 65,535 |\n| `int` | `i32` | 32 bits | -2³¹ to 2³¹-1 |\n| `uint` | `u32` | 32 bits | 0 to 2³²-1 |\n| `long` | `i64` | 64 bits | -2⁶³ to 2⁶³-1 |\n| `ulong` | `u64` | 64 bits | 0 to 2⁶⁴-1 |\n| `float` | `f32` | 32 bits | IEEE 754 |\n| `double` | `f64` | 64 bits | IEEE 754 |\n| `bool` | `bool` | 1 bit | true/false |\n| `char` | `char` | 32 bits | Unicode scalar |\n\n### Size Types (Important!)\n```csharp\n// C# - int is always 32-bit\nint arrayIndex = 0;\nlong fileSize = file.Length;\n```\n\n```rust\n// Rust - size types match pointer size (32-bit or 64-bit)\nlet array_index: usize = 0;    // Like size_t in C\nlet file_size: u64 = file.len(); // Explicit 64-bit\n```\n\n### Type Inference\n```csharp\n// C# - var keyword\nvar name = \"John\";        // string\nvar count = 42;           // int\nvar price = 29.99;        // double\n```\n\n```rust\n// Rust - automatic type inference\nlet name = \"John\";        // &str (string slice)\nlet count = 42;           // i32 (default integer)\nlet price = 29.99;        // f64 (default float)\n\n// Explicit type annotations\nlet count: u32 = 42;\nlet price: f32 = 29.99;\n```\n\n### Arrays and Collections Overview\n```csharp\n// C# - reference types, heap allocated\nint[] numbers = new int[5];        // Fixed size\nList<int> list = new List<int>();  // Dynamic size\n```\n\n```rust\n// Rust - multiple options\nlet numbers: [i32; 5] = [1, 2, 3, 4, 5];  // Stack array, fixed size\nlet mut list: Vec<i32> = Vec::new();       // Heap vector, dynamic size\n```\n\n***\n\n## String Types: String vs &str\n\nThis is one of the most confusing concepts for C# developers, so let's break it down carefully.\n\n### C# String Handling\n```csharp\n// C# - Simple string model\nstring name = \"John\";           // String literal\nstring greeting = \"Hello, \" + name;  // String concatenation\nstring upper = name.ToUpper();  // Method call\n```\n\n### Rust String Types\n```rust\n// Rust - Two main string types\n\n// 1. &str (string slice) - like ReadOnlySpan<char> in C#\nlet name: &str = \"John\";        // String literal (immutable, borrowed)\n\n// 2. String - like StringBuilder or mutable string\nlet mut greeting = String::new();       // Empty string\ngreeting.push_str(\"Hello, \");          // Append\ngreeting.push_str(name);               // Append\n\n// Or create directly\nlet greeting = String::from(\"Hello, John\");\nlet greeting = \"Hello, John\".to_string();  // Convert &str to String\n```\n\n### When to Use Which?\n\n| Scenario | Use | C# Equivalent |\n|----------|-----|---------------|\n| String literals | `&str` | `string` literal |\n| Function parameters (read-only) | `&str` | `string` or `ReadOnlySpan<char>` |\n| Owned, mutable strings | `String` | `StringBuilder` |\n| Return owned strings | `String` | `string` |\n\n### Practical Examples\n```rust\n// Function that accepts any string type\nfn greet(name: &str) {  // Accepts both String and &str\n    println!(\"Hello, {}!\", name);\n}\n\nfn main() {\n    let literal = \"John\";                    // &str\n    let owned = String::from(\"Jane\");        // String\n    \n    greet(literal);                          // Works\n    greet(&owned);                           // Works (borrow String as &str)\n    greet(\"Bob\");                            // Works\n}\n\n// Function that returns owned string\nfn create_greeting(name: &str) -> String {\n    format!(\"Hello, {}!\", name)  // format! macro returns String\n}\n```\n\n### C# Developers: Think of it This Way\n```rust\n// &str is like ReadOnlySpan<char> - a view into string data\n// String is like a char[] that you own and can modify\n\nlet borrowed: &str = \"I don't own this data\";\nlet owned: String = String::from(\"I own this data\");\n\n// Convert between them\nlet owned_copy: String = borrowed.to_string();  // Copy to owned\nlet borrowed_view: &str = &owned;               // Borrow from owned\n```\n\n***\n\n## Printing and String Formatting\n\nC# developers rely heavily on `Console.WriteLine` and string interpolation (`$\"\"`). Rust's formatting system is equally powerful but uses macros and format specifiers instead.\n\n### Basic Output\n```csharp\n// C# output\nConsole.Write(\"no newline\");\nConsole.WriteLine(\"with newline\");\nConsole.Error.WriteLine(\"to stderr\");\n\n// String interpolation (C# 6+)\nstring name = \"Alice\";\nint age = 30;\nConsole.WriteLine($\"{name} is {age} years old\");\n```\n\n```rust\n// Rust output — all macros (note the !)\nprint!(\"no newline\");              // → stdout, no newline\nprintln!(\"with newline\");           // → stdout + newline\neprint!(\"to stderr\");              // → stderr, no newline  \neprintln!(\"to stderr with newline\"); // → stderr + newline\n\n// String formatting (like $\"\" interpolation)\nlet name = \"Alice\";\nlet age = 30;\nprintln!(\"{name} is {age} years old\");     // Inline variable capture (Rust 1.58+)\nprintln!(\"{} is {} years old\", name, age); // Positional arguments\n\n// format! returns a String instead of printing\nlet msg = format!(\"{name} is {age} years old\");\n```\n\n### Format Specifiers\n```csharp\n// C# format specifiers\nConsole.WriteLine($\"{price:F2}\");         // Fixed decimal:  29.99\nConsole.WriteLine($\"{count:D5}\");         // Padded integer: 00042\nConsole.WriteLine($\"{value,10}\");         // Right-aligned, width 10\nConsole.WriteLine($\"{value,-10}\");        // Left-aligned, width 10\nConsole.WriteLine($\"{hex:X}\");            // Hexadecimal:    FF\nConsole.WriteLine($\"{ratio:P1}\");         // Percentage:     85.0%\n```\n\n```rust\n// Rust format specifiers\nprintln!(\"{price:.2}\");          // 2 decimal places:  29.99\nprintln!(\"{count:05}\");          // Zero-padded, width 5: 00042\nprintln!(\"{value:>10}\");         // Right-aligned, width 10\nprintln!(\"{value:<10}\");         // Left-aligned, width 10\nprintln!(\"{value:^10}\");         // Center-aligned, width 10\nprintln!(\"{hex:#X}\");            // Hex with prefix: 0xFF\nprintln!(\"{hex:08X}\");           // Hex zero-padded: 000000FF\nprintln!(\"{bits:#010b}\");        // Binary with prefix: 0b00001010\nprintln!(\"{big}\", big = 1_000_000); // Named parameter\n```\n\n### Debug vs Display Printing\n```rust\n// {:?}  — Debug trait (for developers, auto-derived)\n// {:#?} — Pretty-printed Debug (indented, multi-line)\n// {}    — Display trait (for users, must implement manually)\n\n#[derive(Debug)] // Auto-generates Debug output\nstruct Point { x: f64, y: f64 }\n\nlet p = Point { x: 1.5, y: 2.7 };\n\nprintln!(\"{:?}\", p);   // Point { x: 1.5, y: 2.7 }   — compact debug\nprintln!(\"{:#?}\", p);  // Point {                     — pretty debug\n                        //     x: 1.5,\n                        //     y: 2.7,\n                        // }\n// println!(\"{}\", p);  // ❌ ERROR: Point doesn't implement Display\n\n// Implement Display for user-facing output:\nuse std::fmt;\n\nimpl fmt::Display for Point {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"({}, {})\", self.x, self.y)\n    }\n}\nprintln!(\"{}\", p);    // (1.5, 2.7)  — user-friendly\n```\n\n```csharp\n// C# equivalent:\n// {:?}  ≈ object.GetType().ToString() or reflection dump\n// {}    ≈ object.ToString()\n// In C# you override ToString(); in Rust you implement Display\n```\n\n### Quick Reference\n\n| C# | Rust | Output |\n|----|------|--------|\n| `Console.WriteLine(x)` | `println!(\"{x}\")` | Display formatting |\n| `$\"{x}\"` (interpolation) | `format!(\"{x}\")` | Returns `String` |\n| `x.ToString()` | `x.to_string()` | Requires `Display` trait |\n| Override `ToString()` | `impl Display` | User-facing output |\n| Debugger view | `{:?}` or `dbg!(x)` | Developer output |\n| `String.Format(\"{0:F2}\", x)` | `format!(\"{x:.2}\")` | Formatted `String` |\n| `Console.Error.WriteLine` | `eprintln!()` | Write to stderr |\n\n***\n\n## Type Casting and Conversions\n\nC# has implicit conversions, explicit casts `(int)x`, and `Convert.To*()`. Rust is stricter — there are no implicit numeric conversions.\n\n### Numeric Conversions\n```csharp\n// C# — implicit and explicit conversions\nint small = 42;\nlong big = small;              // Implicit widening: OK\ndouble d = small;              // Implicit widening: OK\nint truncated = (int)3.14;     // Explicit narrowing: 3\nbyte b = (byte)300;            // Silent overflow: 44\n\n// Safe conversion\nif (int.TryParse(\"42\", out int parsed)) { /* ... */ }\n```\n\n```rust\n// Rust — ALL numeric conversions are explicit\nlet small: i32 = 42;\nlet big: i64 = small as i64;       // Widening: explicit with 'as'\nlet d: f64 = small as f64;         // Int to float: explicit\nlet truncated: i32 = 3.14_f64 as i32; // Narrowing: 3 (truncates)\nlet b: u8 = 300_u16 as u8;        // Overflow: wraps to 44 (like C# unchecked)\n\n// Safe conversion with TryFrom\nuse std::convert::TryFrom;\nlet safe: Result<u8, _> = u8::try_from(300_u16); // Err — out of range\nlet ok: Result<u8, _>   = u8::try_from(42_u16);  // Ok(42)\n\n// String parsing — returns Result, not bool + out param\nlet parsed: Result<i32, _> = \"42\".parse::<i32>();   // Ok(42)\nlet bad: Result<i32, _>    = \"abc\".parse::<i32>();  // Err(ParseIntError)\n\n// With turbofish syntax:\nlet n = \"42\".parse::<f64>().unwrap(); // 42.0\n```\n\n### String Conversions\n```csharp\n// C#\nint n = 42;\nstring s = n.ToString();          // \"42\"\nstring formatted = $\"{n:X}\";\nint back = int.Parse(s);          // 42 or throws\nbool ok = int.TryParse(s, out int result);\n```\n\n```rust\n// Rust — to_string() via Display, parse() via FromStr\nlet n: i32 = 42;\nlet s: String = n.to_string();            // \"42\" (uses Display trait)\nlet formatted = format!(\"{n:X}\");         // \"2A\"\nlet back: i32 = s.parse().unwrap();       // 42 or panics\nlet result: Result<i32, _> = s.parse();   // Ok(42) — safe version\n\n// &str ↔ String conversions (most common conversion in Rust)\nlet owned: String = \"hello\".to_string();    // &str → String\nlet owned2: String = String::from(\"hello\"); // &str → String (equivalent)\nlet borrowed: &str = &owned;               // String → &str (free, just a borrow)\n```\n\n### Reference Conversions (No Inheritance Casting!)\n```csharp\n// C# — upcasting and downcasting\nAnimal a = new Dog();              // Upcast (implicit)\nDog d = (Dog)a;                    // Downcast (explicit, can throw)\nif (a is Dog dog) { /* ... */ }    // Safe downcast with pattern match\n```\n\n```rust\n// Rust — No inheritance, no upcasting/downcasting\n// Use trait objects for polymorphism:\nlet animal: Box<dyn Animal> = Box::new(Dog);\n\n// \"Downcasting\" requires the Any trait (rarely needed):\nuse std::any::Any;\nif let Some(dog) = animal_any.downcast_ref::<Dog>() {\n    // Use dog\n}\n// In practice, use enums instead of downcasting:\nenum Animal {\n    Dog(Dog),\n    Cat(Cat),\n}\nmatch animal {\n    Animal::Dog(d) => { /* use d */ }\n    Animal::Cat(c) => { /* use c */ }\n}\n```\n\n### Quick Reference\n\n| C# | Rust | Notes |\n|----|------|-------|\n| `(int)x` | `x as i32` | Truncating/wrapping cast |\n| Implicit widening | Must use `as` | No implicit numeric conversion |\n| `Convert.ToInt32(x)` | `i32::try_from(x)` | Safe, returns `Result` |\n| `int.Parse(s)` | `s.parse::<i32>().unwrap()` | Panics on failure |\n| `int.TryParse(s, out n)` | `s.parse::<i32>()` | Returns `Result<i32, _>` |\n| `(Dog)animal` | Not available | Use enums or `Any` |\n| `as Dog` / `is Dog` | `downcast_ref::<Dog>()` | Via `Any` trait; prefer enums |\n\n***\n\n## Comments and Documentation\n\n### Regular Comments\n```csharp\n// C# comments\n// Single line comment\n/* Multi-line\n   comment */\n\n/// <summary>\n/// XML documentation comment\n/// </summary>\n/// <param name=\"name\">The user's name</param>\n/// <returns>A greeting string</returns>\npublic string Greet(string name)\n{\n    return $\"Hello, {name}!\";\n}\n```\n\n```rust\n// Rust comments\n// Single line comment\n/* Multi-line\n   comment */\n\n/// Documentation comment (like C# ///)\n/// This function greets a user by name.\n/// \n/// # Arguments\n/// \n/// * `name` - The user's name as a string slice\n/// \n/// # Returns\n/// \n/// A `String` containing the greeting\n/// \n/// # Examples\n/// \n/// ```\n/// let greeting = greet(\"Alice\");\n/// assert_eq!(greeting, \"Hello, Alice!\");\n/// ```\npub fn greet(name: &str) -> String {\n    format!(\"Hello, {}!\", name)\n}\n```\n\n### Documentation Generation\n```bash\n# Generate documentation (like XML docs in C#)\ncargo doc --open\n\n# Run documentation tests\ncargo test --doc\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Type-Safe Temperature</strong> (click to expand)</summary>\n\nCreate a Rust program that:\n1. Declares a `const` for absolute zero in Celsius (`-273.15`)\n2. Declares a `static` counter for how many conversions have been performed (use `AtomicU32`)\n3. Writes a function `celsius_to_fahrenheit(c: f64) -> f64` that rejects temperatures below absolute zero by returning `f64::NAN`\n4. Demonstrates shadowing by parsing a string `\"98.6\"` into an `f64`, then converting it\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::sync::atomic::{AtomicU32, Ordering};\n\nconst ABSOLUTE_ZERO_C: f64 = -273.15;\nstatic CONVERSION_COUNT: AtomicU32 = AtomicU32::new(0);\n\nfn celsius_to_fahrenheit(c: f64) -> f64 {\n    if c < ABSOLUTE_ZERO_C {\n        return f64::NAN;\n    }\n    CONVERSION_COUNT.fetch_add(1, Ordering::Relaxed);\n    c * 9.0 / 5.0 + 32.0\n}\n\nfn main() {\n    let temp = \"98.6\";           // &str\n    let temp: f64 = temp.parse().unwrap(); // shadow as f64\n    let temp = celsius_to_fahrenheit(temp); // shadow as Fahrenheit\n    println!(\"{temp:.1}°F\");\n    println!(\"Conversions: {}\", CONVERSION_COUNT.load(Ordering::Relaxed));\n}\n```\n\n</details>\n</details>\n\n***\n\n",
+  "contentPlain": "Variables and Mutability What you'll learn: Rust's variable declaration and mutability model vs C#'s var/const, primitive type mappings, the critical String vs &str distinction, type inference, and how Rust handles casting and conversions differently from C#. Difficulty: 🟢 Beginner C# Variable Declaration Rust Variable Declaration Key Mental Shift for C# Developers Practical Example: Counter Data Types Comparison Primitive Types | C# Type | Rust Type | Size | Range | |---------|-----------|------|-------| | byte | u8 | 8 bits | 0 to 255 | | sbyte | i8 | 8 bits | -128 to 127 | | short | i16 | 16 bits | -32,768 to 32,767 | | ushort | u16 | 16 bits | 0 to 65,535 | | int | i32 | 32 bits | -2³¹ to 2³¹-1 | | uint | u32 | 32 bits | 0 to 2³²-1 | | long | i64 | 64 bits | -2⁶³ to 2⁶³-1 | | ulong | u64 | 64 bits | 0 to 2⁶⁴-1 | | float | f32 | 32 bits | IEEE 754 | | double | f64 | 64 bits | IEEE 754 | | bool | bool | 1 bit | true/false | | char | char | 32 bits | Unicode scalar | Size Types (Important!) Type Inference Arrays and Collections Overview String Types: String vs &str This is one of the most confusing concepts for C# developers, so let's break it down carefully. C# String Handling Rust String Types When to Use Which? | Scenario | Use | C# Equivalent | |----------|-----|---------------| | String literals | &str | string literal | | Function parameters (read-only) | &str | string or ReadOnlySpan | | Owned, mutable strings | String | StringBuilder | | Return owned strings | String | string | Practical Examples C# Developers: Think of it This Way Printing and String Formatting C# developers rely heavily on Console.WriteLine and string interpolation ($\"\"). Rust's formatting system is equally powerful but uses macros and format specifiers instead. Basic Output Format Specifiers Debug vs Display Printing Quick Reference | C# | Rust | Output | |----|------|--------| | Console.WriteLine(x) | println!(\"{x}\") | Display formatting | | $\"{x}\" (interpolation) | format!(\"{x}\") | Returns String | | x.ToString() | x.tostring() | Requires Display trait | | Override ToString() | impl Display | User-facing output | | Debugger view | {:?} or dbg!(x) | Developer output | | String.Format(\"{0:F2}\", x) | format!(\"{x:.2}\") | Formatted String | | Console.Error.WriteLine | eprintln!() | Write to stderr | Type Casting and Conversions C# has implicit conversions, explicit casts (int)x, and Convert.To(). Rust is stricter — there are no implicit numeric conversions. Numeric Conversions String Conversions Reference Conversions (No Inheritance Casting!) Quick Reference | C# | Rust | Notes | |----|------|-------| | (int)x | x as i32 | Truncating/wrapping cast | | Implicit widening | Must use as | No implicit numeric conversion | | Convert.ToInt32(x) | i32::tryfrom(x) | Safe, returns Result | | int.Parse(s) | s.parse:: ().unwrap() | Panics on failure | | int.TryParse(s, out n) | s.parse:: () | Returns Result | | (Dog)animal | Not available | Use enums or Any | | as Dog / is Dog | downcastref:: () | Via Any trait; prefer enums | Comments and Documentation Regular Comments /// let greeting = greet(\"Alice\"); /// asserteq!(greeting, \"Hello, Alice!\"); /// Documentation Generation --- Exercises 🏋️ Exercise: Type-Safe Temperature (click to expand) Create a Rust program that: 1. Declares a const for absolute zero in Celsius (-273.15) 2. Declares a static counter for how many conversions have been performed (use AtomicU32) 3. Writes a function celsiustofahrenheit(c: f64) -> f64 that rejects temperatures below absolute zero by returning f64::NAN 4. Demonstrates shadowing by parsing a string \"98.6\" into an f64, then converting it 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "variables-and-mutability",
+      "text": "Variables and Mutability"
+    },
+    {
+      "depth": 3,
+      "slug": "c-variable-declaration",
+      "text": "C# Variable Declaration"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-variable-declaration",
+      "text": "Rust Variable Declaration"
+    },
+    {
+      "depth": 3,
+      "slug": "key-mental-shift-for-c-developers",
+      "text": "Key Mental Shift for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-example-counter",
+      "text": "Practical Example: Counter"
+    },
+    {
+      "depth": 2,
+      "slug": "data-types-comparison",
+      "text": "Data Types Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "primitive-types",
+      "text": "Primitive Types"
+    },
+    {
+      "depth": 3,
+      "slug": "size-types-important",
+      "text": "Size Types (Important!)"
+    },
+    {
+      "depth": 3,
+      "slug": "type-inference",
+      "text": "Type Inference"
+    },
+    {
+      "depth": 3,
+      "slug": "arrays-and-collections-overview",
+      "text": "Arrays and Collections Overview"
+    },
+    {
+      "depth": 2,
+      "slug": "string-types-string-vs-str",
+      "text": "String Types: String vs &str"
+    },
+    {
+      "depth": 3,
+      "slug": "c-string-handling",
+      "text": "C# String Handling"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-string-types",
+      "text": "Rust String Types"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-which",
+      "text": "When to Use Which?"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-examples",
+      "text": "Practical Examples"
+    },
+    {
+      "depth": 3,
+      "slug": "c-developers-think-of-it-this-way",
+      "text": "C# Developers: Think of it This Way"
+    },
+    {
+      "depth": 2,
+      "slug": "printing-and-string-formatting",
+      "text": "Printing and String Formatting"
+    },
+    {
+      "depth": 3,
+      "slug": "basic-output",
+      "text": "Basic Output"
+    },
+    {
+      "depth": 3,
+      "slug": "format-specifiers",
+      "text": "Format Specifiers"
+    },
+    {
+      "depth": 3,
+      "slug": "debug-vs-display-printing",
+      "text": "Debug vs Display Printing"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference",
+      "text": "Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "type-casting-and-conversions",
+      "text": "Type Casting and Conversions"
+    },
+    {
+      "depth": 3,
+      "slug": "numeric-conversions",
+      "text": "Numeric Conversions"
+    },
+    {
+      "depth": 3,
+      "slug": "string-conversions",
+      "text": "String Conversions"
+    },
+    {
+      "depth": 3,
+      "slug": "reference-conversions-no-inheritance-casting",
+      "text": "Reference Conversions (No Inheritance Casting!)"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-1",
+      "text": "Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "comments-and-documentation",
+      "text": "Comments and Documentation"
+    },
+    {
+      "depth": 3,
+      "slug": "regular-comments",
+      "text": "Regular Comments"
+    },
+    {
+      "depth": 3,
+      "slug": "documentation-generation",
+      "text": "Documentation Generation"
+    },
+    {
+      "depth": 1,
+      "slug": "generate-documentation-like-xml-docs-in-c",
+      "text": "Generate documentation (like XML docs in C#)"
+    },
+    {
+      "depth": 1,
+      "slug": "run-documentation-tests",
+      "text": "Run documentation tests"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 5,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 17,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "variables-and-mutability",
+      "text": "Variables and Mutability"
+    },
+    {
+      "depth": 3,
+      "slug": "c-variable-declaration",
+      "text": "C# Variable Declaration"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-variable-declaration",
+      "text": "Rust Variable Declaration"
+    },
+    {
+      "depth": 3,
+      "slug": "key-mental-shift-for-c-developers",
+      "text": "Key Mental Shift for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-example-counter",
+      "text": "Practical Example: Counter"
+    },
+    {
+      "depth": 2,
+      "slug": "data-types-comparison",
+      "text": "Data Types Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "primitive-types",
+      "text": "Primitive Types"
+    },
+    {
+      "depth": 3,
+      "slug": "size-types-important",
+      "text": "Size Types (Important!)"
+    },
+    {
+      "depth": 3,
+      "slug": "type-inference",
+      "text": "Type Inference"
+    },
+    {
+      "depth": 3,
+      "slug": "arrays-and-collections-overview",
+      "text": "Arrays and Collections Overview"
+    },
+    {
+      "depth": 2,
+      "slug": "string-types-string-vs-str",
+      "text": "String Types: String vs &str"
+    },
+    {
+      "depth": 3,
+      "slug": "c-string-handling",
+      "text": "C# String Handling"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-string-types",
+      "text": "Rust String Types"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-which",
+      "text": "When to Use Which?"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-examples",
+      "text": "Practical Examples"
+    },
+    {
+      "depth": 3,
+      "slug": "c-developers-think-of-it-this-way",
+      "text": "C# Developers: Think of it This Way"
+    },
+    {
+      "depth": 2,
+      "slug": "printing-and-string-formatting",
+      "text": "Printing and String Formatting"
+    },
+    {
+      "depth": 3,
+      "slug": "basic-output",
+      "text": "Basic Output"
+    },
+    {
+      "depth": 3,
+      "slug": "format-specifiers",
+      "text": "Format Specifiers"
+    },
+    {
+      "depth": 3,
+      "slug": "debug-vs-display-printing",
+      "text": "Debug vs Display Printing"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference",
+      "text": "Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "type-casting-and-conversions",
+      "text": "Type Casting and Conversions"
+    },
+    {
+      "depth": 3,
+      "slug": "numeric-conversions",
+      "text": "Numeric Conversions"
+    },
+    {
+      "depth": 3,
+      "slug": "string-conversions",
+      "text": "String Conversions"
+    },
+    {
+      "depth": 3,
+      "slug": "reference-conversions-no-inheritance-casting",
+      "text": "Reference Conversions (No Inheritance Casting!)"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-1",
+      "text": "Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "comments-and-documentation",
+      "text": "Comments and Documentation"
+    },
+    {
+      "depth": 3,
+      "slug": "regular-comments",
+      "text": "Regular Comments"
+    },
+    {
+      "depth": 3,
+      "slug": "documentation-generation",
+      "text": "Documentation Generation"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch03-built-in-types-and-variables.md",
+  "summaryLabel": "3. Built-in Types and Variables",
+  "title": "Variables and Mutability",
+  "titleRaw": "Variables and Mutability",
+  "totalCodeBlockCount": 62,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 627
+}

@@ -1,0 +1,325 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch05-data-structures-and-collections",
+  "chapterSlug": "ch05-data-structures-and-collections",
+  "codeLanguages": [
+    "python",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Tuples and Destructuring\n\n> **What you'll learn:** Rust tuples vs Python tuples, arrays and slices, structs (Rust's replacement for classes),\n> `Vec<T>` vs `list`, `HashMap<K,V>` vs `dict`, and the newtype pattern for domain modeling.\n>\n> **Difficulty:** 🟢 Beginner\n\n### Python Tuples\n```python\n# Python — tuples are immutable sequences\npoint = (3.0, 4.0)\nx, y = point                    # Unpacking\nprint(f\"x={x}, y={y}\")\n\n# Tuples can hold mixed types\nrecord = (\"Alice\", 30, True)\nname, age, active = record\n\n# Named tuples for clarity\nfrom typing import NamedTuple\n\nclass Point(NamedTuple):\n    x: float\n    y: float\n\np = Point(3.0, 4.0)\nprint(p.x)                      # Named access\n```\n\n### Rust Tuples\n```rust\n// Rust — tuples are fixed-size, typed, can hold mixed types\nlet point: (f64, f64) = (3.0, 4.0);\nlet (x, y) = point;              // Destructuring (same as Python unpacking)\nprintln!(\"x={x}, y={y}\");\n\n// Mixed types\nlet record: (&str, i32, bool) = (\"Alice\", 30, true);\nlet (name, age, active) = record;\n\n// Access by index (unlike Python, uses .0 .1 .2 syntax)\nlet first = record.0;            // \"Alice\"\nlet second = record.1;           // 30\n\n// Python: record[0]\n// Rust:   record.0      ← dot-index, not bracket-index\n```\n\n### When to Use Tuples vs Structs\n```rust\n// Tuples: quick grouping, function returns, temporary values\nfn min_max(data: &[i32]) -> (i32, i32) {\n    (*data.iter().min().unwrap(), *data.iter().max().unwrap())\n}\nlet (lo, hi) = min_max(&[3, 1, 4, 1, 5]);\n\n// Structs: named fields, clear intent, methods\nstruct Point { x: f64, y: f64 }\n\n// Rule of thumb:\n// - 2-3 same-type fields → tuple is fine\n// - Named fields needed  → use struct\n// - Methods needed       → use struct\n// (Same guidance as Python: tuple vs namedtuple vs dataclass)\n```\n\n***\n\n## Arrays and Slices\n\n### Python Lists vs Rust Arrays\n```python\n# Python — lists are dynamic, heterogeneous\nnumbers = [1, 2, 3, 4, 5]       # Can grow, shrink, hold mixed types\nnumbers.append(6)\nmixed = [1, \"two\", 3.0]         # Mixed types allowed\n```\n\n```rust\n// Rust has TWO fixed-size vs dynamic concepts:\n\n// 1. Array — fixed size, stack-allocated (no Python equivalent)\nlet numbers: [i32; 5] = [1, 2, 3, 4, 5]; // Size is part of the type!\n// numbers.push(6);  // ❌ Arrays can't grow\n\n// Initialize all elements to same value:\nlet zeros = [0; 10];            // [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]\n\n// 2. Slice — a view into an array or Vec (like Python slicing, but borrowed)\nlet slice: &[i32] = &numbers[1..4]; // [2, 3, 4] — a reference, not a copy!\n\n// Python: numbers[1:4] creates a NEW list (copy)\n// Rust:   &numbers[1..4] creates a VIEW (no copy, no allocation)\n```\n\n### Practical Comparison\n```python\n# Python slicing — creates copies\ndata = [10, 20, 30, 40, 50]\nfirst_three = data[:3]          # New list: [10, 20, 30]\nlast_two = data[-2:]            # New list: [40, 50]\nreversed_data = data[::-1]      # New list: [50, 40, 30, 20, 10]\n```\n\n```rust\n// Rust slicing — creates views (references)\nlet data = [10, 20, 30, 40, 50];\nlet first_three = &data[..3];         // &[i32], view: [10, 20, 30]\nlet last_two = &data[3..];            // &[i32], view: [40, 50]\n\n// No negative indexing — use .len()\nlet last_two = &data[data.len()-2..]; // &[i32], view: [40, 50]\n\n// Reverse: use an iterator\nlet reversed: Vec<i32> = data.iter().rev().copied().collect();\n```\n\n***\n\n## Structs vs Classes\n\n### Python Classes\n```python\n# Python — class with __init__, methods, properties\nfrom dataclasses import dataclass\n\n@dataclass\nclass Rectangle:\n    width: float\n    height: float\n\n    def area(self) -> float:\n        return self.width * self.height\n\n    def perimeter(self) -> float:\n        return 2.0 * (self.width + self.height)\n\n    def scale(self, factor: float) -> \"Rectangle\":\n        return Rectangle(self.width * factor, self.height * factor)\n\n    def __str__(self) -> str:\n        return f\"Rectangle({self.width} x {self.height})\"\n\nr = Rectangle(10.0, 5.0)\nprint(r.area())         # 50.0\nprint(r)                # Rectangle(10.0 x 5.0)\n```\n\n### Rust Structs\n```rust\n// Rust — struct + impl blocks (no inheritance!)\n#[derive(Debug, Clone)]\nstruct Rectangle {\n    width: f64,\n    height: f64,\n}\n\nimpl Rectangle {\n    // \"Constructor\" — associated function (no self)\n    fn new(width: f64, height: f64) -> Self {\n        Rectangle { width, height }   // Field shorthand when names match\n    }\n\n    fn area(&self) -> f64 {\n        self.width * self.height\n    }\n\n    fn perimeter(&self) -> f64 {\n        2.0 * (self.width + self.height)\n    }\n\n    fn scale(&self, factor: f64) -> Rectangle {\n        Rectangle::new(self.width * factor, self.height * factor)\n    }\n}\n\n// Display trait = Python's __str__\nimpl std::fmt::Display for Rectangle {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        write!(f, \"Rectangle({} x {})\", self.width, self.height)\n    }\n}\n\nfn main() {\n    let r = Rectangle::new(10.0, 5.0);\n    println!(\"{}\", r.area());    // 50.0\n    println!(\"{}\", r);           // Rectangle(10 x 5)\n}\n```\n\n```mermaid\nflowchart LR\n    subgraph Python [\"Python Object (Heap)\"]\n        PH[\"PyObject Header\\n(refcount + type ptr)\"] --> PW[\"width: float obj\"]\n        PH --> PHT[\"height: float obj\"]\n        PH --> PD[\"__dict__\"]\n    end\n    subgraph Rust [\"Rust Struct (Stack)\"]\n        RW[\"width: f64\\n(8 bytes)\"] --- RH[\"height: f64\\n(8 bytes)\"]\n    end\n    style Python fill:#ffeeba\n    style Rust fill:#d4edda\n```\n\n> **Memory insight**: A Python `Rectangle` object has a 56-byte header + separate heap-allocated float objects. A Rust `Rectangle` is exactly 16 bytes on the stack — no indirection, no GC pressure.\n>\n> 📌 **See also**: [Ch. 10 — Traits and Generics](ch10-traits-and-generics.md) covers implementing traits like `Display`, `Debug`, and operator overloading for your structs.\n\n### Key Mapping: Python Dunder Methods → Rust Traits\n\n| Python | Rust | Purpose |\n|--------|------|---------|\n| `__str__` | `impl Display` | Human-readable string |\n| `__repr__` | `#[derive(Debug)]` | Debug representation |\n| `__eq__` | `#[derive(PartialEq)]` | Equality comparison |\n| `__hash__` | `#[derive(Hash)]` | Hashable (for dict keys / HashSet) |\n| `__lt__`, `__le__`, etc. | `#[derive(PartialOrd, Ord)]` | Ordering |\n| `__add__` | `impl Add` | `+` operator |\n| `__iter__` | `impl Iterator` | Iteration |\n| `__len__` | `.len()` method | Length |\n| `__enter__`/`__exit__` | `impl Drop` | Cleanup (automatic in Rust) |\n| `__init__` | `fn new()` (convention) | Constructor |\n| `__getitem__` | `impl Index` | Indexing with `[]` |\n| `__contains__` | `.contains()` method | `in` operator |\n\n### No Inheritance — Composition Instead\n```python\n# Python — inheritance\nclass Animal:\n    def __init__(self, name: str):\n        self.name = name\n    def speak(self) -> str:\n        raise NotImplementedError\n\nclass Dog(Animal):\n    def speak(self) -> str:\n        return f\"{self.name} says Woof!\"\n\nclass Cat(Animal):\n    def speak(self) -> str:\n        return f\"{self.name} says Meow!\"\n```\n\n```rust\n// Rust — traits + composition (no inheritance)\ntrait Animal {\n    fn name(&self) -> &str;\n    fn speak(&self) -> String;\n}\n\nstruct Dog { name: String }\nstruct Cat { name: String }\n\nimpl Animal for Dog {\n    fn name(&self) -> &str { &self.name }\n    fn speak(&self) -> String {\n        format!(\"{} says Woof!\", self.name)\n    }\n}\n\nimpl Animal for Cat {\n    fn name(&self) -> &str { &self.name }\n    fn speak(&self) -> String {\n        format!(\"{} says Meow!\", self.name)\n    }\n}\n\n// Use trait objects for polymorphism (like Python's duck typing):\nfn animal_roll_call(animals: &[&dyn Animal]) {\n    for a in animals {\n        println!(\"{}\", a.speak());\n    }\n}\n```\n\n> **Mental model**: Python says \"inherit behavior\". Rust says \"implement contracts\".\n> The result is similar, but Rust avoids the diamond problem and fragile base class issues.\n\n***\n\n## Vec vs list\n\n`Vec<T>` is Rust's growable, heap-allocated array — the closest equivalent to Python's `list`.\n\n### Creating Vectors\n```python\n# Python\nnumbers = [1, 2, 3]\nempty = []\nrepeated = [0] * 10\nfrom_range = list(range(1, 6))\n```\n\n```rust\n// Rust\nlet numbers = vec![1, 2, 3];            // vec! macro (like a list literal)\nlet empty: Vec<i32> = Vec::new();        // Empty vec (type annotation needed)\nlet repeated = vec![0; 10];              // [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]\nlet from_range: Vec<i32> = (1..6).collect(); // [1, 2, 3, 4, 5]\n```\n\n### Common Operations\n```python\n# Python list operations\nnums = [1, 2, 3]\nnums.append(4)                   # [1, 2, 3, 4]\nnums.extend([5, 6])             # [1, 2, 3, 4, 5, 6]\nnums.insert(0, 0)               # [0, 1, 2, 3, 4, 5, 6]\nlast = nums.pop()               # 6, nums = [0, 1, 2, 3, 4, 5]\nlength = len(nums)              # 6\nnums.sort()                     # In-place sort\nsorted_copy = sorted(nums)     # New sorted list\nnums.reverse()                  # In-place reverse\ncontains = 3 in nums           # True\nindex = nums.index(3)          # Index of first 3\n```\n\n```rust\n// Rust Vec operations\nlet mut nums = vec![1, 2, 3];\nnums.push(4);                          // [1, 2, 3, 4]\nnums.extend([5, 6]);                   // [1, 2, 3, 4, 5, 6]\nnums.insert(0, 0);                     // [0, 1, 2, 3, 4, 5, 6]\nlet last = nums.pop();                 // Some(6), nums = [0, 1, 2, 3, 4, 5]\nlet length = nums.len();               // 6\nnums.sort();                           // In-place sort\nlet mut sorted_copy = nums.clone();\nsorted_copy.sort();                    // Sort a clone\nnums.reverse();                        // In-place reverse\nlet contains = nums.contains(&3);      // true\nlet index = nums.iter().position(|&x| x == 3); // Some(index) or None\n```\n\n### Quick Reference\n\n| Python | Rust | Notes |\n|--------|------|-------|\n| `lst.append(x)` | `vec.push(x)` | |\n| `lst.extend(other)` | `vec.extend(other)` | |\n| `lst.pop()` | `vec.pop()` | Returns `Option<T>` |\n| `lst.insert(i, x)` | `vec.insert(i, x)` | |\n| `lst.remove(x)` | `vec.retain(\\|v\\| v != &x)` | |\n| `del lst[i]` | `vec.remove(i)` | Returns the removed element |\n| `len(lst)` | `vec.len()` | |\n| `x in lst` | `vec.contains(&x)` | |\n| `lst.sort()` | `vec.sort()` | |\n| `sorted(lst)` | Clone + sort, or iterator | |\n| `lst[i]` | `vec[i]` | Panics if out of bounds |\n| `lst.get(i, default)` | `vec.get(i)` | Returns `Option<&T>` |\n| `lst[1:3]` | `&vec[1..3]` | Returns a slice (no copy) |\n\n***\n\n## HashMap vs dict\n\n`HashMap<K, V>` is Rust's hash map — equivalent to Python's `dict`.\n\n### Creating HashMaps\n```python\n# Python\nscores = {\"Alice\": 100, \"Bob\": 85}\nempty = {}\nfrom_pairs = dict([(\"x\", 1), (\"y\", 2)])\ncomprehension = {k: v for k, v in zip(keys, values)}\n```\n\n```rust\n// Rust\nuse std::collections::HashMap;\n\nlet scores = HashMap::from([(\"Alice\", 100), (\"Bob\", 85)]);\nlet empty: HashMap<String, i32> = HashMap::new();\nlet from_pairs: HashMap<&str, i32> = [(\"x\", 1), (\"y\", 2)].into_iter().collect();\nlet comprehension: HashMap<_, _> = keys.iter().zip(values.iter()).collect();\n```\n\n### Common Operations\n```python\n# Python dict operations\nd = {\"a\": 1, \"b\": 2}\nd[\"c\"] = 3                      # Insert\nval = d[\"a\"]                     # 1 (KeyError if missing)\nval = d.get(\"z\", 0)             # 0 (default if missing)\ndel d[\"b\"]                       # Remove\nexists = \"a\" in d               # True\nkeys = list(d.keys())           # [\"a\", \"c\"]\nvalues = list(d.values())       # [1, 3]\nitems = list(d.items())         # [(\"a\", 1), (\"c\", 3)]\nlength = len(d)                 # 2\n\n# setdefault / defaultdict\nfrom collections import defaultdict\nword_count = defaultdict(int)\nfor word in words:\n    word_count[word] += 1\n```\n\n```rust\n// Rust HashMap operations\nuse std::collections::HashMap;\n\nlet mut d = HashMap::new();\nd.insert(\"a\", 1);\nd.insert(\"b\", 2);\nd.insert(\"c\", 3);                       // Insert or overwrite\n\nlet val = d[\"a\"];                        // 1 (panics if missing)\nlet val = d.get(\"z\").copied().unwrap_or(0); // 0 (safe access)\nd.remove(\"b\");                          // Remove\nlet exists = d.contains_key(\"a\");       // true\nlet keys: Vec<_> = d.keys().collect();\nlet values: Vec<_> = d.values().collect();\nlet length = d.len();\n\n// entry API = Python's setdefault / defaultdict pattern\nlet mut word_count: HashMap<&str, i32> = HashMap::new();\nfor word in words {\n    *word_count.entry(word).or_insert(0) += 1;\n}\n```\n\n### Quick Reference\n\n| Python | Rust | Notes |\n|--------|------|-------|\n| `d[key] = val` | `d.insert(key, val)` | Returns `Option<V>` (old value) |\n| `d[key]` | `d[&key]` | Panics if missing |\n| `d.get(key)` | `d.get(&key)` | Returns `Option<&V>` |\n| `d.get(key, default)` | `d.get(&key).unwrap_or(&default)` | |\n| `key in d` | `d.contains_key(&key)` | |\n| `del d[key]` | `d.remove(&key)` | Returns `Option<V>` |\n| `d.keys()` | `d.keys()` | Iterator |\n| `d.values()` | `d.values()` | Iterator |\n| `d.items()` | `d.iter()` | Iterator of `(&K, &V)` |\n| `len(d)` | `d.len()` | |\n| `d.update(other)` | `d.extend(other)` | |\n| `defaultdict(int)` | `.entry().or_insert(0)` | Entry API |\n| `d.setdefault(k, v)` | `d.entry(k).or_insert(v)` | Entry API |\n\n***\n\n### Other Collections\n\n| Python | Rust | Notes |\n|--------|------|-------|\n| `set()` | `HashSet<T>` | `use std::collections::HashSet;` |\n| `collections.deque` | `VecDeque<T>` | `use std::collections::VecDeque;` |\n| `heapq` | `BinaryHeap<T>` | Max-heap by default |\n| `collections.OrderedDict` | `IndexMap` (crate) | HashMap doesn't preserve order |\n| `sortedcontainers.SortedList` | `BTreeSet<T>` / `BTreeMap<K,V>` | Tree-based, sorted |\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Word Frequency Counter</strong> (click to expand)</summary>\n\n**Challenge**: Write a function that takes a `&str` sentence and returns a `HashMap<String, usize>` of word frequencies (case-insensitive). In Python this is `Counter(s.lower().split())`. Translate it to Rust.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::collections::HashMap;\n\nfn word_frequencies(text: &str) -> HashMap<String, usize> {\n    let mut counts = HashMap::new();\n    for word in text.split_whitespace() {\n        let key = word.to_lowercase();\n        *counts.entry(key).or_insert(0) += 1;\n    }\n    counts\n}\n\nfn main() {\n    let text = \"the quick brown fox jumps over the lazy fox\";\n    let freq = word_frequencies(text);\n    for (word, count) in &freq {\n        println!(\"{word}: {count}\");\n    }\n}\n```\n\n**Key takeaway**: `HashMap::entry().or_insert()` is Rust's equivalent of Python's `defaultdict` or `Counter`. The `*` dereference is needed because `or_insert` returns `&mut usize`.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Tuples and Destructuring What you'll learn: Rust tuples vs Python tuples, arrays and slices, structs (Rust's replacement for classes), Vec vs list, HashMap vs dict, and the newtype pattern for domain modeling. Difficulty: 🟢 Beginner Python Tuples Rust Tuples When to Use Tuples vs Structs Arrays and Slices Python Lists vs Rust Arrays Practical Comparison Structs vs Classes Python Classes Rust Structs Memory insight: A Python Rectangle object has a 56-byte header + separate heap-allocated float objects. A Rust Rectangle is exactly 16 bytes on the stack — no indirection, no GC pressure. 📌 See also: Ch. 10 — Traits and Generics covers implementing traits like Display, Debug, and operator overloading for your structs. Key Mapping: Python Dunder Methods → Rust Traits | Python | Rust | Purpose | |--------|------|---------| | str | impl Display | Human-readable string | | repr | #[derive(Debug)] | Debug representation | | eq | #[derive(PartialEq)] | Equality comparison | | hash | #[derive(Hash)] | Hashable (for dict keys / HashSet) | | lt, le, etc. | #[derive(PartialOrd, Ord)] | Ordering | | add | impl Add | + operator | | iter | impl Iterator | Iteration | | len | .len() method | Length | | enter/exit | impl Drop | Cleanup (automatic in Rust) | | init | fn new() (convention) | Constructor | | getitem | impl Index | Indexing with [] | | contains | .contains() method | in operator | No Inheritance — Composition Instead Mental model: Python says \"inherit behavior\". Rust says \"implement contracts\". The result is similar, but Rust avoids the diamond problem and fragile base class issues. Vec vs list Vec is Rust's growable, heap-allocated array — the closest equivalent to Python's list. Creating Vectors Common Operations Quick Reference | Python | Rust | Notes | |--------|------|-------| | lst.append(x) | vec.push(x) | | | lst.extend(other) | vec.extend(other) | | | lst.pop() | vec.pop() | Returns Option | | lst.insert(i, x) | vec.insert(i, x) | | | lst.remove(x) | vec.retain(\\|v\\| v != &x) | | | del lst[i] | vec.remove(i) | Returns the removed element | | len(lst) | vec.len() | | | x in lst | vec.contains(&x) | | | lst.sort() | vec.sort() | | | sorted(lst) | Clone + sort, or iterator | | | lst[i] | vec[i] | Panics if out of bounds | | lst.get(i, default) | vec.get(i) | Returns Option | | lst[1:3] | &vec[1..3] | Returns a slice (no copy) | HashMap vs dict HashMap is Rust's hash map — equivalent to Python's dict. Creating HashMaps Common Operations Quick Reference | Python | Rust | Notes | |--------|------|-------| | d[key] = val | d.insert(key, val) | Returns Option (old value) | | d[key] | d[&key] | Panics if missing | | d.get(key) | d.get(&key) | Returns Option | | d.get(key, default) | d.get(&key).unwrapor(&default) | | | key in d | d.containskey(&key) | | | del d[key] | d.remove(&key) | Returns Option | | d.keys() | d.keys() | Iterator | | d.values() | d.values() | Iterator | | d.items() | d.iter() | Iterator of (&K, &V) | | len(d) | d.len() | | | d.update(other) | d.extend(other) | | | defaultdict(int) | .entry().orinsert(0) | Entry API | | d.setdefault(k, v) | d.entry(k).orinsert(v) | Entry API | Other Collections | Python | Rust | Notes | |--------|------|-------| | set() | HashSet | use std::collections::HashSet; | | collections.deque | VecDeque | use std::collections::VecDeque; | | heapq | BinaryHeap | Max-heap by default | | collections.OrderedDict | IndexMap (crate) | HashMap doesn't preserve order | | sortedcontainers.SortedList | BTreeSet / BTreeMap | Tree-based, sorted | --- Exercises 🏋️ Exercise: Word Frequency Counter (click to expand) Challenge: Write a function that takes a &str sentence and returns a HashMap of word frequencies (case-insensitive). In Python this is Counter(s.lower().split()). Translate it to Rust. 🔑 Solution Key takeaway: HashMap::entry().orinsert() is Rust's equivalent of Python's defaultdict or Counter. The dereference is needed because orinsert returns &mut usize.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "tuples-and-destructuring",
+      "text": "Tuples and Destructuring"
+    },
+    {
+      "depth": 3,
+      "slug": "python-tuples",
+      "text": "Python Tuples"
+    },
+    {
+      "depth": 1,
+      "slug": "python--tuples-are-immutable-sequences",
+      "text": "Python — tuples are immutable sequences"
+    },
+    {
+      "depth": 1,
+      "slug": "tuples-can-hold-mixed-types",
+      "text": "Tuples can hold mixed types"
+    },
+    {
+      "depth": 1,
+      "slug": "named-tuples-for-clarity",
+      "text": "Named tuples for clarity"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-tuples",
+      "text": "Rust Tuples"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-tuples-vs-structs",
+      "text": "When to Use Tuples vs Structs"
+    },
+    {
+      "depth": 2,
+      "slug": "arrays-and-slices",
+      "text": "Arrays and Slices"
+    },
+    {
+      "depth": 3,
+      "slug": "python-lists-vs-rust-arrays",
+      "text": "Python Lists vs Rust Arrays"
+    },
+    {
+      "depth": 1,
+      "slug": "python--lists-are-dynamic-heterogeneous",
+      "text": "Python — lists are dynamic, heterogeneous"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-comparison",
+      "text": "Practical Comparison"
+    },
+    {
+      "depth": 1,
+      "slug": "python-slicing--creates-copies",
+      "text": "Python slicing — creates copies"
+    },
+    {
+      "depth": 2,
+      "slug": "structs-vs-classes",
+      "text": "Structs vs Classes"
+    },
+    {
+      "depth": 3,
+      "slug": "python-classes",
+      "text": "Python Classes"
+    },
+    {
+      "depth": 1,
+      "slug": "python--class-with-__init__-methods-properties",
+      "text": "Python — class with __init__, methods, properties"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-structs",
+      "text": "Rust Structs"
+    },
+    {
+      "depth": 3,
+      "slug": "key-mapping-python-dunder-methods--rust-traits",
+      "text": "Key Mapping: Python Dunder Methods → Rust Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "no-inheritance--composition-instead",
+      "text": "No Inheritance — Composition Instead"
+    },
+    {
+      "depth": 1,
+      "slug": "python--inheritance",
+      "text": "Python — inheritance"
+    },
+    {
+      "depth": 2,
+      "slug": "vec-vs-list",
+      "text": "Vec vs list"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-vectors",
+      "text": "Creating Vectors"
+    },
+    {
+      "depth": 1,
+      "slug": "python",
+      "text": "Python"
+    },
+    {
+      "depth": 3,
+      "slug": "common-operations",
+      "text": "Common Operations"
+    },
+    {
+      "depth": 1,
+      "slug": "python-list-operations",
+      "text": "Python list operations"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference",
+      "text": "Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "hashmap-vs-dict",
+      "text": "HashMap vs dict"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-hashmaps",
+      "text": "Creating HashMaps"
+    },
+    {
+      "depth": 1,
+      "slug": "python-1",
+      "text": "Python"
+    },
+    {
+      "depth": 3,
+      "slug": "common-operations-1",
+      "text": "Common Operations"
+    },
+    {
+      "depth": 1,
+      "slug": "python-dict-operations",
+      "text": "Python dict operations"
+    },
+    {
+      "depth": 1,
+      "slug": "setdefault--defaultdict",
+      "text": "setdefault / defaultdict"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-1",
+      "text": "Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "other-collections",
+      "text": "Other Collections"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [
+    "/books/python-book/ch10-traits-and-generics"
+  ],
+  "mermaidCount": 1,
+  "order": 6,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 11,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "tuples-and-destructuring",
+      "text": "Tuples and Destructuring"
+    },
+    {
+      "depth": 3,
+      "slug": "python-tuples",
+      "text": "Python Tuples"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-tuples",
+      "text": "Rust Tuples"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-tuples-vs-structs",
+      "text": "When to Use Tuples vs Structs"
+    },
+    {
+      "depth": 2,
+      "slug": "arrays-and-slices",
+      "text": "Arrays and Slices"
+    },
+    {
+      "depth": 3,
+      "slug": "python-lists-vs-rust-arrays",
+      "text": "Python Lists vs Rust Arrays"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-comparison",
+      "text": "Practical Comparison"
+    },
+    {
+      "depth": 2,
+      "slug": "structs-vs-classes",
+      "text": "Structs vs Classes"
+    },
+    {
+      "depth": 3,
+      "slug": "python-classes",
+      "text": "Python Classes"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-structs",
+      "text": "Rust Structs"
+    },
+    {
+      "depth": 3,
+      "slug": "key-mapping-python-dunder-methods--rust-traits",
+      "text": "Key Mapping: Python Dunder Methods → Rust Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "no-inheritance--composition-instead",
+      "text": "No Inheritance — Composition Instead"
+    },
+    {
+      "depth": 2,
+      "slug": "vec-vs-list",
+      "text": "Vec vs list"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-vectors",
+      "text": "Creating Vectors"
+    },
+    {
+      "depth": 3,
+      "slug": "common-operations",
+      "text": "Common Operations"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference",
+      "text": "Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "hashmap-vs-dict",
+      "text": "HashMap vs dict"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-hashmaps",
+      "text": "Creating HashMaps"
+    },
+    {
+      "depth": 3,
+      "slug": "common-operations-1",
+      "text": "Common Operations"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-1",
+      "text": "Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "other-collections",
+      "text": "Other Collections"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch05-data-structures-and-collections.md",
+  "summaryLabel": "5. Data Structures and Collections",
+  "title": "Tuples and Destructuring",
+  "titleRaw": "Tuples and Destructuring",
+  "totalCodeBlockCount": 42,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 658
+}

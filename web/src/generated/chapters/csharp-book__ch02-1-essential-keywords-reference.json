@@ -1,0 +1,312 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch02-1-essential-keywords-reference",
+  "chapterSlug": "ch02-1-essential-keywords-reference",
+  "codeLanguages": [
+    "csharp",
+    "rust"
+  ],
+  "content": "## Essential Rust Keywords for C# Developers\n\n> **What you'll learn:** A quick-reference mapping of Rust keywords to their C# equivalents —\n> visibility modifiers, ownership keywords, control flow, type definitions, and pattern matching syntax.\n>\n> **Difficulty:** 🟢 Beginner\n\nUnderstanding Rust's keywords and their purposes helps C# developers navigate the language more effectively.\n\n### Visibility and Access Control Keywords\n\n#### C# Access Modifiers\n```csharp\npublic class Example\n{\n    public int PublicField;           // Accessible everywhere\n    private int privateField;        // Only within this class\n    protected int protectedField;    // This class and subclasses\n    internal int internalField;      // Within this assembly\n    protected internal int protectedInternalField; // Combination\n}\n```\n\n#### Rust Visibility Keywords\n```rust\n// pub - Makes items public (like C# public)\npub struct PublicStruct {\n    pub public_field: i32,           // Public field\n    private_field: i32,              // Private by default (no keyword)\n}\n\npub mod my_module {\n    pub(crate) fn crate_public() {}     // Public within current crate (like internal)\n    pub(super) fn parent_public() {}    // Public to parent module\n    pub(self) fn self_public() {}       // Public within current module (same as private)\n    \n    pub use super::PublicStruct;        // Re-export (like using alias)\n}\n\n// No direct equivalent to C# protected - use composition instead\n```\n\n### Memory and Ownership Keywords\n\n#### C# Memory Keywords\n```csharp\n// ref - Pass by reference\npublic void Method(ref int value) { value = 10; }\n\n// out - Output parameter\npublic bool TryParse(string input, out int result) { /* */ }\n\n// in - Readonly reference (C# 7.2+)\npublic void ReadOnly(in LargeStruct data) { /* Cannot modify data */ }\n```\n\n#### Rust Ownership Keywords\n```rust\n// & - Immutable reference (like C# in parameter)\nfn read_only(data: &Vec<i32>) {\n    println!(\"Length: {}\", data.len()); // Can read, cannot modify\n}\n\n// &mut - Mutable reference (like C# ref parameter)\nfn modify(data: &mut Vec<i32>) {\n    data.push(42); // Can modify\n}\n\n// move - Force move capture in closures\nlet data = vec![1, 2, 3];\nlet closure = move || {\n    println!(\"{:?}\", data); // data is moved into closure\n};\n// data is no longer accessible here\n\n// Box - Heap allocation (like C# new for reference types)\nlet boxed_data = Box::new(42); // Allocate on heap\n```\n\n### Control Flow Keywords\n\n#### C# Control Flow\n```csharp\n// return - Exit function with value\npublic int GetValue() { return 42; }\n\n// yield return - Iterator pattern\npublic IEnumerable<int> GetNumbers()\n{\n    yield return 1;\n    yield return 2;\n}\n\n// break/continue - Loop control\nforeach (var item in items)\n{\n    if (item == null) continue;\n    if (item.Stop) break;\n}\n```\n\n#### Rust Control Flow Keywords\n```rust\n// return - Explicit return (usually not needed)\nfn get_value() -> i32 {\n    return 42; // Explicit return\n    // OR just: 42 (implicit return)\n}\n\n// break/continue - Loop control with optional values\nfn find_value() -> Option<i32> {\n    loop {\n        let value = get_next();\n        if value < 0 { continue; }\n        if value > 100 { break None; }      // Break with value\n        if value == 42 { break Some(value); } // Break with success\n    }\n}\n\n// loop - Infinite loop (like while(true))\nloop {\n    if condition { break; }\n}\n\n// while - Conditional loop\nwhile condition {\n    // code\n}\n\n// for - Iterator loop\nfor item in collection {\n    // code\n}\n```\n\n### Type Definition Keywords\n\n#### C# Type Keywords\n```csharp\n// class - Reference type\npublic class MyClass { }\n\n// struct - Value type\npublic struct MyStruct { }\n\n// interface - Contract definition\npublic interface IMyInterface { }\n\n// enum - Enumeration\npublic enum MyEnum { Value1, Value2 }\n\n// delegate - Function pointer\npublic delegate void MyDelegate(int value);\n```\n\n#### Rust Type Keywords\n```rust\n// struct - Data structure (like C# class/struct combined)\nstruct MyStruct {\n    field: i32,\n}\n\n// enum - Algebraic data type (much more powerful than C# enum)\nenum MyEnum {\n    Variant1,\n    Variant2(i32),              // Can hold data\n    Variant3 { x: i32, y: i32 }, // Struct-like variant\n}\n\n// trait - Interface definition (like C# interface but more powerful)\ntrait MyTrait {\n    fn method(&self);\n    \n    // Default implementation (like C# 8+ default interface methods)\n    fn default_method(&self) {\n        println!(\"Default implementation\");\n    }\n}\n\n// type - Type alias (like C# using alias)\ntype UserId = u32;\ntype Result<T> = std::result::Result<T, MyError>;\n\n// impl - Implementation block (no C# equivalent - methods defined separately)\nimpl MyStruct {\n    fn new() -> MyStruct {\n        MyStruct { field: 0 }\n    }\n}\n\nimpl MyTrait for MyStruct {\n    fn method(&self) {\n        println!(\"Implementation\");\n    }\n}\n```\n\n### Function Definition Keywords\n\n#### C# Function Keywords\n```csharp\n// static - Class method\npublic static void StaticMethod() { }\n\n// virtual - Can be overridden\npublic virtual void VirtualMethod() { }\n\n// override - Override base method\npublic override void VirtualMethod() { }\n\n// abstract - Must be implemented\npublic abstract void AbstractMethod();\n\n// async - Asynchronous method\npublic async Task<int> AsyncMethod() { return await SomeTask(); }\n```\n\n#### Rust Function Keywords\n```rust\n// fn - Function definition (like C# method but standalone)\nfn regular_function() {\n    println!(\"Hello\");\n}\n\n// const fn - Compile-time function (like C# const but for functions)\nconst fn compile_time_function() -> i32 {\n    42 // Can be evaluated at compile time\n}\n\n// async fn - Asynchronous function (like C# async)\nasync fn async_function() -> i32 {\n    some_async_operation().await\n}\n\n// unsafe fn - Function that may violate memory safety\nunsafe fn unsafe_function() {\n    // Can perform unsafe operations\n}\n\n// extern fn - Foreign function interface\nextern \"C\" fn c_compatible_function() {\n    // Can be called from C\n}\n```\n\n### Variable Declaration Keywords\n\n#### C# Variable Keywords\n```csharp\n// var - Type inference\nvar name = \"John\"; // Inferred as string\n\n// const - Compile-time constant\nconst int MaxSize = 100;\n\n// readonly - Runtime constant (fields only, not local variables)\n// readonly DateTime createdAt = DateTime.Now;\n\n// static - Class-level variable\nstatic int instanceCount = 0;\n```\n\n#### Rust Variable Keywords\n```rust\n// let - Variable binding (like C# var)\nlet name = \"John\"; // Immutable by default\n\n// let mut - Mutable variable binding\nlet mut count = 0; // Can be changed\ncount += 1;\n\n// const - Compile-time constant (like C# const)\nconst MAX_SIZE: usize = 100;\n\n// static - Global variable (like C# static)\nstatic INSTANCE_COUNT: std::sync::atomic::AtomicUsize = \n    std::sync::atomic::AtomicUsize::new(0);\n```\n\n### Pattern Matching Keywords\n\n#### C# Pattern Matching (C# 8+)\n```csharp\n// switch expression\nstring result = value switch\n{\n    1 => \"One\",\n    2 => \"Two\",\n    _ => \"Other\"\n};\n\n// is pattern\nif (obj is string str)\n{\n    Console.WriteLine(str.Length);\n}\n```\n\n#### Rust Pattern Matching Keywords\n```rust\n// match - Pattern matching (like C# switch but much more powerful)\nlet result = match value {\n    1 => \"One\",\n    2 => \"Two\",\n    3..=10 => \"Between 3 and 10\", // Range patterns\n    _ => \"Other\", // Wildcard (like C# _)\n};\n\n// if let - Conditional pattern matching\nif let Some(value) = optional {\n    println!(\"Got value: {}\", value);\n}\n\n// while let - Loop with pattern matching\nwhile let Some(item) = iterator.next() {\n    println!(\"Item: {}\", item);\n}\n\n// let with patterns - Destructuring\nlet (x, y) = point; // Destructure tuple\nlet Some(value) = optional else {\n    return; // Early return if pattern doesn't match\n};\n```\n\n### Memory Safety Keywords\n\n#### C# Memory Keywords\n```csharp\n// unsafe - Disable safety checks\nunsafe\n{\n    int* ptr = &variable;\n    *ptr = 42;\n}\n\n// fixed - Pin managed memory\nunsafe\n{\n    fixed (byte* ptr = array)\n    {\n        // Use ptr\n    }\n}\n```\n\n#### Rust Safety Keywords\n```rust\n// unsafe - Disable borrow checker (use sparingly!)\nunsafe {\n    let ptr = &variable as *const i32;\n    let value = *ptr; // Dereference raw pointer\n}\n\n// Raw pointer types (no C# equivalent - usually not needed)\nlet ptr: *const i32 = &42;  // Immutable raw pointer\nlet ptr: *mut i32 = &mut 42; // Mutable raw pointer\n```\n\n### Common Rust Keywords Not in C#\n\n```rust\n// where - Generic constraints (more flexible than C# where)\nfn generic_function<T>() \nwhere \n    T: Clone + Send + Sync,\n{\n    // T must implement Clone, Send, and Sync traits\n}\n\n// dyn - Dynamic trait objects (like C# object but type-safe)\nlet drawable: Box<dyn Draw> = Box::new(Circle::new());\n\n// Self - Refer to the implementing type (like C# this but for types)\nimpl MyStruct {\n    fn new() -> Self { // Self = MyStruct\n        Self { field: 0 }\n    }\n}\n\n// self - Method receiver\nimpl MyStruct {\n    fn method(&self) { }        // Immutable borrow\n    fn method_mut(&mut self) { } // Mutable borrow  \n    fn consume(self) { }        // Take ownership\n}\n\n// crate - Refer to current crate root\nuse crate::models::User; // Absolute path from crate root\n\n// super - Refer to parent module\nuse super::utils; // Import from parent module\n```\n\n### Keywords Summary for C# Developers\n\n| Purpose | C# | Rust | Key Difference |\n|---------|----|----|----------------|\n| Visibility | `public`, `private`, `internal` | `pub`, default private | More granular with `pub(crate)` |\n| Variables | `var`, `readonly`, `const` | `let`, `let mut`, `const` | Immutable by default |\n| Functions | `method()` | `fn` | Standalone functions |\n| Types | `class`, `struct`, `interface` | `struct`, `enum`, `trait` | Enums are algebraic types |\n| Generics | `<T> where T : IFoo` | `<T> where T: Foo` | More flexible constraints |\n| References | `ref`, `out`, `in` | `&`, `&mut` | Compile-time borrow checking |\n| Patterns | `switch`, `is` | `match`, `if let` | Exhaustive matching required |\n\n***\n\n\n",
+  "contentPlain": "Essential Rust Keywords for C# Developers What you'll learn: A quick-reference mapping of Rust keywords to their C# equivalents — visibility modifiers, ownership keywords, control flow, type definitions, and pattern matching syntax. Difficulty: 🟢 Beginner Understanding Rust's keywords and their purposes helps C# developers navigate the language more effectively. Visibility and Access Control Keywords C# Access Modifiers Rust Visibility Keywords Memory and Ownership Keywords C# Memory Keywords Rust Ownership Keywords Control Flow Keywords C# Control Flow Rust Control Flow Keywords Type Definition Keywords C# Type Keywords Rust Type Keywords Function Definition Keywords C# Function Keywords Rust Function Keywords Variable Declaration Keywords C# Variable Keywords Rust Variable Keywords Pattern Matching Keywords C# Pattern Matching (C# 8+) Rust Pattern Matching Keywords Memory Safety Keywords C# Memory Keywords Rust Safety Keywords Common Rust Keywords Not in C# Keywords Summary for C# Developers | Purpose | C# | Rust | Key Difference | |---------|----|----|----------------| | Visibility | public, private, internal | pub, default private | More granular with pub(crate) | | Variables | var, readonly, const | let, let mut, const | Immutable by default | | Functions | method() | fn | Standalone functions | | Types | class, struct, interface | struct, enum, trait | Enums are algebraic types | | Generics | where T : IFoo | where T: Foo | More flexible constraints | | References | ref, out, in | &, &mut | Compile-time borrow checking | | Patterns | switch, is | match, if let | Exhaustive matching required |",
+  "contentType": "reference",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "essential-rust-keywords-for-c-developers",
+      "text": "Essential Rust Keywords for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "visibility-and-access-control-keywords",
+      "text": "Visibility and Access Control Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-access-modifiers",
+      "text": "C# Access Modifiers"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-visibility-keywords",
+      "text": "Rust Visibility Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "memory-and-ownership-keywords",
+      "text": "Memory and Ownership Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-memory-keywords",
+      "text": "C# Memory Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-ownership-keywords",
+      "text": "Rust Ownership Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "control-flow-keywords",
+      "text": "Control Flow Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-control-flow",
+      "text": "C# Control Flow"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-control-flow-keywords",
+      "text": "Rust Control Flow Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "type-definition-keywords",
+      "text": "Type Definition Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-type-keywords",
+      "text": "C# Type Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-type-keywords",
+      "text": "Rust Type Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "function-definition-keywords",
+      "text": "Function Definition Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-function-keywords",
+      "text": "C# Function Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-function-keywords",
+      "text": "Rust Function Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "variable-declaration-keywords",
+      "text": "Variable Declaration Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-variable-keywords",
+      "text": "C# Variable Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-variable-keywords",
+      "text": "Rust Variable Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-matching-keywords",
+      "text": "Pattern Matching Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-pattern-matching-c-8",
+      "text": "C# Pattern Matching (C# 8+)"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-pattern-matching-keywords",
+      "text": "Rust Pattern Matching Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "memory-safety-keywords",
+      "text": "Memory Safety Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-memory-keywords-1",
+      "text": "C# Memory Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-safety-keywords",
+      "text": "Rust Safety Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "common-rust-keywords-not-in-c",
+      "text": "Common Rust Keywords Not in C#"
+    },
+    {
+      "depth": 3,
+      "slug": "keywords-summary-for-c-developers",
+      "text": "Keywords Summary for C# Developers"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 4,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 9,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "essential-rust-keywords-for-c-developers",
+      "text": "Essential Rust Keywords for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "visibility-and-access-control-keywords",
+      "text": "Visibility and Access Control Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-access-modifiers",
+      "text": "C# Access Modifiers"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-visibility-keywords",
+      "text": "Rust Visibility Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "memory-and-ownership-keywords",
+      "text": "Memory and Ownership Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-memory-keywords",
+      "text": "C# Memory Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-ownership-keywords",
+      "text": "Rust Ownership Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "control-flow-keywords",
+      "text": "Control Flow Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-control-flow",
+      "text": "C# Control Flow"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-control-flow-keywords",
+      "text": "Rust Control Flow Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "type-definition-keywords",
+      "text": "Type Definition Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-type-keywords",
+      "text": "C# Type Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-type-keywords",
+      "text": "Rust Type Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "function-definition-keywords",
+      "text": "Function Definition Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-function-keywords",
+      "text": "C# Function Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-function-keywords",
+      "text": "Rust Function Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "variable-declaration-keywords",
+      "text": "Variable Declaration Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-variable-keywords",
+      "text": "C# Variable Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-variable-keywords",
+      "text": "Rust Variable Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "pattern-matching-keywords",
+      "text": "Pattern Matching Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-pattern-matching-c-8",
+      "text": "C# Pattern Matching (C# 8+)"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-pattern-matching-keywords",
+      "text": "Rust Pattern Matching Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "memory-safety-keywords",
+      "text": "Memory Safety Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "c-memory-keywords-1",
+      "text": "C# Memory Keywords"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-safety-keywords",
+      "text": "Rust Safety Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "common-rust-keywords-not-in-c",
+      "text": "Common Rust Keywords Not in C#"
+    },
+    {
+      "depth": 3,
+      "slug": "keywords-summary-for-c-developers",
+      "text": "Keywords Summary for C# Developers"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "csharp-book/src/ch02-1-essential-keywords-reference.md",
+  "summaryLabel": "Essential Keywords Reference *(optional)*",
+  "title": "Essential Rust Keywords for C# Developers",
+  "titleRaw": "Essential Rust Keywords for C# Developers",
+  "totalCodeBlockCount": 34,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 252
+}

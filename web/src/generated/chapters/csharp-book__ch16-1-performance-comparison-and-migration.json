@@ -1,0 +1,103 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch16-1-performance-comparison-and-migration",
+  "chapterSlug": "ch16-1-performance-comparison-and-migration",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Performance Comparison: Managed vs Native\n\n> **What you'll learn:** Real-world performance differences between C# and Rust — startup time,\n> memory usage, throughput benchmarks, CPU-intensive workloads, and a decision tree\n> for when to migrate vs when to stay in C#.\n>\n> **Difficulty:** 🟡 Intermediate\n\n### Real-World Performance Characteristics\n\n| **Aspect** | **C# (.NET)** | **Rust** | **Performance Impact** |\n|------------|---------------|----------|------------------------|\n| **Startup Time** | 100-500ms (JIT); 5-30ms (.NET 8 AOT) | 1-10ms (native binary) | 🚀 **10-50x faster** (vs JIT) |\n| **Memory Usage** | +30-100% (GC overhead + metadata) | Baseline (minimal runtime) | 💾 **30-50% less RAM** |\n| **GC Pauses** | 1-100ms periodic pauses | Never (no GC) | ⚡ **Consistent latency** |\n| **CPU Usage** | +10-20% (GC + JIT overhead) | Baseline (direct execution) | 🔋 **10-20% better efficiency** |\n| **Binary Size** | 30-200MB (with runtime); 10-30MB (AOT trimmed) | 1-20MB (static binary) | 📦 **Smaller deployments** |\n| **Memory Safety** | Runtime checks | Compile-time proofs | 🛡️ **Zero overhead safety** |\n| **Concurrent Performance** | Good (with careful synchronization) | Excellent (fearless concurrency) | 🏃 **Superior scalability** |\n\n> **Note on .NET 8+ AOT**: Native AOT compilation closes the startup gap significantly (5-30ms). For throughput and memory, GC overhead and pauses remain. When evaluating a migration, benchmark your *specific workload* — headline numbers can be misleading.\n\n### Benchmark Examples\n\n```csharp\n// C# - JSON processing benchmark\npublic class JsonProcessor\n{\n    public async Task<List<User>> ProcessJsonFile(string path)\n    {\n        var json = await File.ReadAllTextAsync(path);\n        var users = JsonSerializer.Deserialize<List<User>>(json);\n        \n        return users.Where(u => u.Age > 18)\n                   .OrderBy(u => u.Name)\n                   .Take(1000)\n                   .ToList();\n    }\n}\n\n// Typical performance: ~200ms for 100MB file\n// Memory usage: ~500MB peak (GC overhead)\n// Binary size: ~80MB (self-contained)\n```\n\n```rust\n// Rust - Equivalent JSON processing\nuse serde::{Deserialize, Serialize};\nuse tokio::fs;\n\n#[derive(Deserialize, Serialize)]\nstruct User {\n    name: String,\n    age: u32,\n}\n\npub async fn process_json_file(path: &str) -> Result<Vec<User>, Box<dyn std::error::Error>> {\n    let json = fs::read_to_string(path).await?;\n    let mut users: Vec<User> = serde_json::from_str(&json)?;\n    \n    users.retain(|u| u.age > 18);\n    users.sort_by(|a, b| a.name.cmp(&b.name));\n    users.truncate(1000);\n    \n    Ok(users)\n}\n\n// Typical performance: ~120ms for same 100MB file\n// Memory usage: ~200MB peak (no GC overhead)\n// Binary size: ~8MB (static binary)\n```\n\n### CPU-Intensive Workloads\n\n```csharp\n// C# - Mathematical computation\npublic class Mandelbrot\n{\n    public static int[,] Generate(int width, int height, int maxIterations)\n    {\n        var result = new int[height, width];\n        \n        Parallel.For(0, height, y =>\n        {\n            for (int x = 0; x < width; x++)\n            {\n                var c = new Complex(\n                    (x - width / 2.0) * 4.0 / width,\n                    (y - height / 2.0) * 4.0 / height);\n                \n                result[y, x] = CalculateIterations(c, maxIterations);\n            }\n        });\n        \n        return result;\n    }\n}\n\n// Performance: ~2.3 seconds (8-core machine)\n// Memory: ~500MB\n```\n\n```rust\n// Rust - Same computation with Rayon\nuse rayon::prelude::*;\nuse num_complex::Complex;\n\npub fn generate_mandelbrot(width: usize, height: usize, max_iterations: u32) -> Vec<Vec<u32>> {\n    (0..height)\n        .into_par_iter()\n        .map(|y| {\n            (0..width)\n                .map(|x| {\n                    let c = Complex::new(\n                        (x as f64 - width as f64 / 2.0) * 4.0 / width as f64,\n                        (y as f64 - height as f64 / 2.0) * 4.0 / height as f64,\n                    );\n                    calculate_iterations(c, max_iterations)\n                })\n                .collect()\n        })\n        .collect()\n}\n\n// Performance: ~1.1 seconds (same 8-core machine)  \n// Memory: ~200MB\n// 2x faster with 60% less memory usage\n```\n\n### When to Choose Each Language\n\n**Choose C# when:**\n- **Rapid development is crucial** - Rich tooling ecosystem\n- **Team expertise in .NET** - Existing knowledge and skills\n- **Enterprise integration** - Heavy use of Microsoft ecosystem\n- **Moderate performance requirements** - Performance is adequate\n- **Rich UI applications** - WPF, WinUI, Blazor applications\n- **Prototyping and MVPs** - Fast time to market\n\n**Choose Rust when:**\n- **Performance is critical** - CPU/memory-intensive applications\n- **Resource constraints matter** - Embedded, edge computing, serverless\n- **Long-running services** - Web servers, databases, system services\n- **System-level programming** - OS components, drivers, network tools\n- **High reliability requirements** - Financial systems, safety-critical applications\n- **Concurrent/parallel workloads** - High-throughput data processing\n\n### Migration Strategy Decision Tree\n\n```mermaid\ngraph TD\n    START[\"Considering Rust?\"]\n    PERFORMANCE[\"Is performance critical?\"]\n    TEAM[\"Team has time to learn?\"]\n    EXISTING[\"Large existing C# codebase?\"]\n    NEW_PROJECT[\"New project or component?\"]\n    \n    INCREMENTAL[\"Incremental adoption:<br/>• CLI tools first<br/>• Performance-critical components<br/>• New microservices\"]\n    \n    FULL_RUST[\"Full Rust adoption:<br/>• Greenfield projects<br/>• System-level services<br/>• High-performance APIs\"]\n    \n    STAY_CSHARP[\"Stay with C#:<br/>• Optimize existing code<br/>• Use .NET AOT / performance features<br/>• Consider .NET Native\"]\n    \n    START --> PERFORMANCE\n    PERFORMANCE -->|Yes| TEAM\n    PERFORMANCE -->|No| STAY_CSHARP\n    \n    TEAM -->|Yes| EXISTING\n    TEAM -->|No| STAY_CSHARP\n    \n    EXISTING -->|Yes| NEW_PROJECT\n    EXISTING -->|No| FULL_RUST\n    \n    NEW_PROJECT -->|New| FULL_RUST\n    NEW_PROJECT -->|Existing| INCREMENTAL\n    \n    style FULL_RUST fill:#c8e6c9,color:#000\n    style INCREMENTAL fill:#fff3e0,color:#000\n    style STAY_CSHARP fill:#e3f2fd,color:#000\n```\n\n***\n\n\n",
+  "contentPlain": "Performance Comparison: Managed vs Native What you'll learn: Real-world performance differences between C# and Rust — startup time, memory usage, throughput benchmarks, CPU-intensive workloads, and a decision tree for when to migrate vs when to stay in C#. Difficulty: 🟡 Intermediate Real-World Performance Characteristics | Aspect | C# (.NET) | Rust | Performance Impact | |------------|---------------|----------|------------------------| | Startup Time | 100-500ms (JIT); 5-30ms (.NET 8 AOT) | 1-10ms (native binary) | 🚀 10-50x faster (vs JIT) | | Memory Usage | +30-100% (GC overhead + metadata) | Baseline (minimal runtime) | 💾 30-50% less RAM | | GC Pauses | 1-100ms periodic pauses | Never (no GC) | ⚡ Consistent latency | | CPU Usage | +10-20% (GC + JIT overhead) | Baseline (direct execution) | 🔋 10-20% better efficiency | | Binary Size | 30-200MB (with runtime); 10-30MB (AOT trimmed) | 1-20MB (static binary) | 📦 Smaller deployments | | Memory Safety | Runtime checks | Compile-time proofs | 🛡️ Zero overhead safety | | Concurrent Performance | Good (with careful synchronization) | Excellent (fearless concurrency) | 🏃 Superior scalability | Note on .NET 8+ AOT: Native AOT compilation closes the startup gap significantly (5-30ms). For throughput and memory, GC overhead and pauses remain. When evaluating a migration, benchmark your specific workload — headline numbers can be misleading. Benchmark Examples CPU-Intensive Workloads When to Choose Each Language Choose C# when: - Rapid development is crucial - Rich tooling ecosystem - Team expertise in .NET - Existing knowledge and skills - Enterprise integration - Heavy use of Microsoft ecosystem - Moderate performance requirements - Performance is adequate - Rich UI applications - WPF, WinUI, Blazor applications - Prototyping and MVPs - Fast time to market Choose Rust when: - Performance is critical - CPU/memory-intensive applications - Resource constraints matter - Embedded, edge computing, serverless - Long-running services - Web servers, databases, system services - System-level programming - OS components, drivers, network tools - High reliability requirements - Financial systems, safety-critical applications - Concurrent/parallel workloads - High-throughput data processing Migration Strategy Decision Tree",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "performance-comparison-managed-vs-native",
+      "text": "Performance Comparison: Managed vs Native"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-performance-characteristics",
+      "text": "Real-World Performance Characteristics"
+    },
+    {
+      "depth": 3,
+      "slug": "benchmark-examples",
+      "text": "Benchmark Examples"
+    },
+    {
+      "depth": 3,
+      "slug": "cpu-intensive-workloads",
+      "text": "CPU-Intensive Workloads"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-choose-each-language",
+      "text": "When to Choose Each Language"
+    },
+    {
+      "depth": 3,
+      "slug": "migration-strategy-decision-tree",
+      "text": "Migration Strategy Decision Tree"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 35,
+  "partTitle": "Part III — Migration & Best Practices",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 2,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "performance-comparison-managed-vs-native",
+      "text": "Performance Comparison: Managed vs Native"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-performance-characteristics",
+      "text": "Real-World Performance Characteristics"
+    },
+    {
+      "depth": 3,
+      "slug": "benchmark-examples",
+      "text": "Benchmark Examples"
+    },
+    {
+      "depth": 3,
+      "slug": "cpu-intensive-workloads",
+      "text": "CPU-Intensive Workloads"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-choose-each-language",
+      "text": "When to Choose Each Language"
+    },
+    {
+      "depth": 3,
+      "slug": "migration-strategy-decision-tree",
+      "text": "Migration Strategy Decision Tree"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "csharp-book/src/ch16-1-performance-comparison-and-migration.md",
+  "summaryLabel": "Performance Comparison and Migration",
+  "title": "Performance Comparison: Managed vs Native",
+  "titleRaw": "Performance Comparison: Managed vs Native",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 342
+}

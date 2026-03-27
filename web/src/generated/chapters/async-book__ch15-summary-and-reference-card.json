@@ -1,0 +1,144 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch15-summary-and-reference-card",
+  "chapterSlug": "ch15-summary-and-reference-card",
+  "codeLanguages": [
+    "text"
+  ],
+  "content": "# Summary and Reference Card\n\n## Quick Reference Card\n\n### Async Mental Model\n\n```text\n┌─────────────────────────────────────────────────────┐\n│  async fn → State Machine (enum) → impl Future     │\n│  .await   → poll() the inner future                 │\n│  executor → loop { poll(); sleep_until_woken(); }   │\n│  waker    → \"hey executor, poll me again\"           │\n│  Pin      → \"promise I won't move in memory\"        │\n└─────────────────────────────────────────────────────┘\n```\n\n### Common Patterns Cheat Sheet\n\n| Goal | Use |\n|------|-----|\n| Run two futures concurrently | `tokio::join!(a, b)` |\n| Race two futures | `tokio::select! { ... }` |\n| Spawn a background task | `tokio::spawn(async { ... })` |\n| Run blocking code in async | `tokio::task::spawn_blocking(\\\\|\\\\| { ... })` |\n| Limit concurrency | `Semaphore::new(N)` |\n| Collect many task results | `JoinSet` |\n| Share state across tasks | `Arc<Mutex<T>>` or channels |\n| Graceful shutdown | `watch::channel` + `select!` |\n| Process a stream N-at-a-time | `.buffer_unordered(N)` |\n| Timeout a future | `tokio::time::timeout(dur, fut)` |\n| Retry with backoff | Custom combinator (see Ch. 13) |\n\n### Pinning Quick Reference\n\n| Situation | Use |\n|-----------|-----|\n| Pin a future on the heap | `Box::pin(fut)` |\n| Pin a future on the stack | `tokio::pin!(fut)` |\n| Pin an `Unpin` type | `Pin::new(&mut val)` — safe, free |\n| Return a pinned trait object | `-> Pin<Box<dyn Future<Output = T> + Send>>` |\n\n### Channel Selection Guide\n\n| Channel | Producers | Consumers | Values | Use When |\n|---------|-----------|-----------|--------|----------|\n| `mpsc` | N | 1 | Stream | Work queues, event buses |\n| `oneshot` | 1 | 1 | Single | Request/response, completion notification |\n| `broadcast` | N | N | All recv all | Fan-out notifications, shutdown signals |\n| `watch` | 1 | N | Latest only | Config updates, health status |\n\n### Mutex Selection Guide\n\n| Mutex | Use When |\n|-------|----------|\n| `std::sync::Mutex` | Lock is held briefly, never across `.await` |\n| `tokio::sync::Mutex` | Lock must be held across `.await` |\n| `parking_lot::Mutex` | High contention, no `.await`, need performance |\n| `tokio::sync::RwLock` | Many readers, few writers, locks cross `.await` |\n\n### Decision Quick Reference\n\n```text\nNeed concurrency?\n├── I/O-bound → async/await\n├── CPU-bound → rayon / std::thread\n└── Mixed → spawn_blocking for CPU parts\n\nChoosing runtime?\n├── Server app → tokio\n├── Library → runtime-agnostic (futures crate)\n├── Embedded → embassy\n└── Minimal → smol\n\nNeed concurrent futures?\n├── Can be 'static + Send → tokio::spawn\n├── Can be 'static + !Send → LocalSet\n├── Can't be 'static → FuturesUnordered\n└── Need to track/abort → JoinSet\n```\n\n### Common Error Messages and Fixes\n\n| Error | Cause | Fix |\n|-------|-------|-----|\n| `future is not Send` | Holding `!Send` type across `.await` | Scope the value so it's dropped before `.await`, or use `current_thread` runtime |\n| `borrowed value does not live long enough` in spawn | `tokio::spawn` requires `'static` | Use `Arc`, `clone()`, or `FuturesUnordered` |\n| `the trait Future is not implemented for ()` | Missing `.await` | Add `.await` to the async call |\n| `cannot borrow as mutable` in poll | Self-referential borrow | Use `Pin<&mut Self>` correctly (see Ch. 4) |\n| Program hangs silently | Forgot to call `waker.wake()` | Ensure every `Pending` path registers and triggers the waker |\n\n### Further Reading\n\n| Resource | Why |\n|----------|-----|\n| [Tokio Tutorial](https://tokio.rs/tokio/tutorial) | Official hands-on guide — excellent for first projects |\n| [Async Book (official)](https://rust-lang.github.io/async-book/) | Covers `Future`, `Pin`, `Stream` at the language level |\n| [Jon Gjengset — Crust of Rust: async/await](https://www.youtube.com/watch?v=ThjvMReOXYM) | 2-hour deep dive into internals with live coding |\n| [Alice Ryhl — Actors with Tokio](https://ryhl.io/blog/actors-with-tokio/) | Production architecture pattern for stateful services |\n| [Without Boats — Pin, Unpin, and why Rust needs them](https://without.boats/blog/pin/) | The original motivation from the language designer |\n| [Tokio mini-Redis](https://github.com/tokio-rs/mini-redis) | Complete async Rust project — study-quality production code |\n| [Tower documentation](https://docs.rs/tower) | Middleware/service architecture used by axum, tonic, hyper |\n\n***\n\n*End of Async Rust Training Guide*\n\n",
+  "contentPlain": "Summary and Reference Card Quick Reference Card Async Mental Model Common Patterns Cheat Sheet | Goal | Use | |------|-----| | Run two futures concurrently | tokio::join!(a, b) | | Race two futures | tokio::select! { ... } | | Spawn a background task | tokio::spawn(async { ... }) | | Run blocking code in async | tokio::task::spawnblocking(\\\\|\\\\| { ... }) | | Limit concurrency | Semaphore::new(N) | | Collect many task results | JoinSet | | Share state across tasks | Arc > or channels | | Graceful shutdown | watch::channel + select! | | Process a stream N-at-a-time | .bufferunordered(N) | | Timeout a future | tokio::time::timeout(dur, fut) | | Retry with backoff | Custom combinator (see Ch. 13) | Pinning Quick Reference | Situation | Use | |-----------|-----| | Pin a future on the heap | Box::pin(fut) | | Pin a future on the stack | tokio::pin!(fut) | | Pin an Unpin type | Pin::new(&mut val) — safe, free | | Return a pinned trait object | -> Pin + Send>> | Channel Selection Guide | Channel | Producers | Consumers | Values | Use When | |---------|-----------|-----------|--------|----------| | mpsc | N | 1 | Stream | Work queues, event buses | | oneshot | 1 | 1 | Single | Request/response, completion notification | | broadcast | N | N | All recv all | Fan-out notifications, shutdown signals | | watch | 1 | N | Latest only | Config updates, health status | Mutex Selection Guide | Mutex | Use When | |-------|----------| | std::sync::Mutex | Lock is held briefly, never across .await | | tokio::sync::Mutex | Lock must be held across .await | | parkinglot::Mutex | High contention, no .await, need performance | | tokio::sync::RwLock | Many readers, few writers, locks cross .await | Decision Quick Reference Common Error Messages and Fixes | Error | Cause | Fix | |-------|-------|-----| | future is not Send | Holding !Send type across .await | Scope the value so it's dropped before .await, or use currentthread runtime | | borrowed value does not live long enough in spawn | tokio::spawn requires 'static | Use Arc, clone(), or FuturesUnordered | | the trait Future is not implemented for () | Missing .await | Add .await to the async call | | cannot borrow as mutable in poll | Self-referential borrow | Use Pin correctly (see Ch. 4) | | Program hangs silently | Forgot to call waker.wake() | Ensure every Pending path registers and triggers the waker | Further Reading | Resource | Why | |----------|-----| | Tokio Tutorial | Official hands-on guide — excellent for first projects | | Async Book (official) | Covers Future, Pin, Stream at the language level | | Jon Gjengset — Crust of Rust: async/await | 2-hour deep dive into internals with live coding | | Alice Ryhl — Actors with Tokio | Production architecture pattern for stateful services | | Without Boats — Pin, Unpin, and why Rust needs them | The original motivation from the language designer | | Tokio mini-Redis | Complete async Rust project — study-quality production code | | Tower documentation | Middleware/service architecture used by axum, tonic, hyper | End of Async Rust Training Guide",
+  "contentType": "reference",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "┌─────────────────────────────────────────────────────┐",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://tokio.rs/tokio/tutorial",
+    "https://rust-lang.github.io/async-book/",
+    "https://www.youtube.com/watch?v=ThjvMReOXYM",
+    "https://ryhl.io/blog/actors-with-tokio/",
+    "https://without.boats/blog/pin/",
+    "https://github.com/tokio-rs/mini-redis",
+    "https://docs.rs/tower"
+  ],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "summary-and-reference-card",
+      "text": "Summary and Reference Card"
+    },
+    {
+      "depth": 2,
+      "slug": "quick-reference-card",
+      "text": "Quick Reference Card"
+    },
+    {
+      "depth": 3,
+      "slug": "async-mental-model",
+      "text": "Async Mental Model"
+    },
+    {
+      "depth": 3,
+      "slug": "common-patterns-cheat-sheet",
+      "text": "Common Patterns Cheat Sheet"
+    },
+    {
+      "depth": 3,
+      "slug": "pinning-quick-reference",
+      "text": "Pinning Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "channel-selection-guide",
+      "text": "Channel Selection Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "mutex-selection-guide",
+      "text": "Mutex Selection Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "decision-quick-reference",
+      "text": "Decision Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "common-error-messages-and-fixes",
+      "text": "Common Error Messages and Fixes"
+    },
+    {
+      "depth": 3,
+      "slug": "further-reading",
+      "text": "Further Reading"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 16,
+  "partTitle": "Appendices",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "quick-reference-card",
+      "text": "Quick Reference Card"
+    },
+    {
+      "depth": 3,
+      "slug": "async-mental-model",
+      "text": "Async Mental Model"
+    },
+    {
+      "depth": 3,
+      "slug": "common-patterns-cheat-sheet",
+      "text": "Common Patterns Cheat Sheet"
+    },
+    {
+      "depth": 3,
+      "slug": "pinning-quick-reference",
+      "text": "Pinning Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "channel-selection-guide",
+      "text": "Channel Selection Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "mutex-selection-guide",
+      "text": "Mutex Selection Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "decision-quick-reference",
+      "text": "Decision Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "common-error-messages-and-fixes",
+      "text": "Common Error Messages and Fixes"
+    },
+    {
+      "depth": 3,
+      "slug": "further-reading",
+      "text": "Further Reading"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "async-book/src/ch15-summary-and-reference-card.md",
+  "summaryLabel": "Summary and Reference Card",
+  "title": "Summary and Reference Card",
+  "titleRaw": "Summary and Reference Card",
+  "totalCodeBlockCount": 4,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 540
+}

@@ -1,0 +1,177 @@
+{
+  "bookSlug": "type-driven-correctness-book",
+  "bookTitle": "Type-Driven Correctness in Rust",
+  "chapterId": "type-driven-correctness-book:ch05-protocol-state-machines-type-state-for-r",
+  "chapterSlug": "ch05-protocol-state-machines-type-state-for-r",
+  "codeLanguages": [
+    "mermaid",
+    "c"
+  ],
+  "content": "# Protocol State Machines — Type-State for Real Hardware 🔴\n\n> **What you'll learn:** How type-state encoding makes protocol violations (wrong-order commands, use-after-close) into compile errors, applied to IPMI session lifecycles and PCIe link training.\n>\n> **Cross-references:** [ch01](ch01-the-philosophy-why-types-beat-tests.md) (level 2 — state correctness), [ch04](ch04-capability-tokens-zero-cost-proof-of-aut.md) (tokens), [ch09](ch09-phantom-types-for-resource-tracking.md) (phantom types), [ch11](ch11-fourteen-tricks-from-the-trenches.md) (trick 4 — typestate builder, trick 8 — async type-state)\n\n## The Problem: Protocol Violations\n\nHardware protocols have **strict state machines**. An IPMI session has states:\nUnauthenticated → Authenticated → Active → Closed. PCIe link training goes through\nDetect → Polling → Configuration → L0. Sending a command in the wrong state\ncorrupts the session or hangs the bus.\n\n**IPMI session state machine:**\n\n```mermaid\nstateDiagram-v2\n    [*] --> Idle\n    Idle --> Authenticated : authenticate(user, pass)\n    Authenticated --> Active : activate_session()\n    Active --> Active : send_command(cmd)\n    Active --> Closed : close()\n    Closed --> [*]\n\n    note right of Active : send_command() only exists here\n    note right of Idle : send_command() → compile error\n```\n\n**PCIe Link Training State Machine (LTSSM):**\n\n```mermaid\nstateDiagram-v2\n    [*] --> Detect\n    Detect --> Polling : receiver detected\n    Polling --> Configuration : bit lock + symbol lock\n    Configuration --> L0 : link number + lane assigned\n    L0 --> L0 : send_tlp() / receive_tlp()\n    L0 --> Recovery : error threshold\n    Recovery --> L0 : retrained\n    Recovery --> Detect : retraining failed\n\n    note right of L0 : TLP transmit only in L0\n```\n\nIn C/C++, state is tracked with an enum and runtime checks:\n\n```c\ntypedef enum { IDLE, AUTHENTICATED, ACTIVE, CLOSED } session_state_t;\n\ntypedef struct {\n    session_state_t state;\n    uint32_t session_id;\n    // ...\n} ipmi_session_t;\n\nint ipmi_send_command(ipmi_session_t *s, uint8_t cmd, uint8_t *data, int len) {\n    if (s->state != ACTIVE) {        // runtime check — easy to forget\n        return -EINVAL;\n    }\n    // ... send command ...\n    return 0;\n}\n```\n\n## Type-State Pattern\n\nWith type-state, each protocol state is a **distinct type**. Transitions are methods\nthat consume one state and return another. The compiler prevents calling methods in\nthe wrong state because **those methods don't exist on that type**.\n\n```rust,ignore\nuse std::marker::PhantomData;\n\n// States — zero-sized marker types\npub struct Idle;\n## Case Study: IPMI Session Lifecycle\n\npub struct Authenticated;\npub struct Active;\npub struct Closed;\n\n/// IPMI session parameterised by its current state.\n/// The state exists ONLY in the type system (PhantomData is zero-sized).\npub struct IpmiSession<State> {\n    transport: String,     // e.g., \"192.168.1.100\"\n    session_id: Option<u32>,\n    _state: PhantomData<State>,\n}\n\n// Transition: Idle → Authenticated\nimpl IpmiSession<Idle> {\n    pub fn new(host: &str) -> Self {\n        IpmiSession {\n            transport: host.to_string(),\n            session_id: None,\n            _state: PhantomData,\n        }\n    }\n\n    pub fn authenticate(\n        self,              // ← consumes Idle session\n        user: &str,\n        pass: &str,\n    ) -> Result<IpmiSession<Authenticated>, String> {\n        println!(\"Authenticating {user} on {}\", self.transport);\n        Ok(IpmiSession {\n            transport: self.transport,\n            session_id: Some(42),\n            _state: PhantomData,\n        })\n    }\n}\n\n// Transition: Authenticated → Active\nimpl IpmiSession<Authenticated> {\n    pub fn activate(self) -> Result<IpmiSession<Active>, String> {\n        // session_id is guaranteed Some by the type-state transition path.\n        println!(\"Activating session {}\", self.session_id.unwrap());\n        Ok(IpmiSession {\n            transport: self.transport,\n            session_id: self.session_id,\n            _state: PhantomData,\n        })\n    }\n}\n\n// Operations available ONLY in Active state\nimpl IpmiSession<Active> {\n    pub fn send_command(&mut self, netfn: u8, cmd: u8, data: &[u8]) -> Vec<u8> {\n        // session_id is guaranteed Some in Active state.\n        println!(\"Sending cmd 0x{cmd:02X} on session {}\", self.session_id.unwrap());\n        vec![0x00] // stub: completion code OK\n    }\n\n    pub fn close(self) -> IpmiSession<Closed> {\n        // session_id is guaranteed Some in Active state.\n        println!(\"Closing session {}\", self.session_id.unwrap());\n        IpmiSession {\n            transport: self.transport,\n            session_id: None,\n            _state: PhantomData,\n        }\n    }\n}\n\nfn ipmi_workflow() -> Result<(), String> {\n    let session = IpmiSession::new(\"192.168.1.100\");\n\n    // session.send_command(0x04, 0x2D, &[]);\n    //  ^^^^^^ ERROR: no method `send_command` on IpmiSession<Idle> ❌\n\n    let session = session.authenticate(\"admin\", \"password\")?;\n\n    // session.send_command(0x04, 0x2D, &[]);\n    //  ^^^^^^ ERROR: no method `send_command` on IpmiSession<Authenticated> ❌\n\n    let mut session = session.activate()?;\n\n    // ✅ NOW send_command exists:\n    let response = session.send_command(0x04, 0x2D, &[1]);\n\n    let _closed = session.close();\n\n    // _closed.send_command(0x04, 0x2D, &[]);\n    //  ^^^^^^ ERROR: no method `send_command` on IpmiSession<Closed> ❌\n\n    Ok(())\n}\n```\n\n**No runtime state checks anywhere.** The compiler enforces:\n- Authentication before activation\n- Activation before sending commands\n- No commands after close\n\n## PCIe Link Training State Machine\n\nPCIe link training is a multi-phase protocol defined in the PCIe specification.\nType-state prevents sending data before the link is ready:\n\n```rust,ignore\nuse std::marker::PhantomData;\n\n// PCIe LTSSM states (simplified)\npub struct Detect;\npub struct Polling;\npub struct Configuration;\npub struct L0;         // fully operational\npub struct Recovery;\n\npub struct PcieLink<State> {\n    slot: u32,\n    width: u8,          // negotiated width (x1, x4, x8, x16)\n    speed: u8,          // Gen1=1, Gen2=2, Gen3=3, Gen4=4, Gen5=5\n    _state: PhantomData<State>,\n}\n\nimpl PcieLink<Detect> {\n    pub fn new(slot: u32) -> Self {\n        PcieLink {\n            slot, width: 0, speed: 0,\n            _state: PhantomData,\n        }\n    }\n\n    pub fn detect_receiver(self) -> Result<PcieLink<Polling>, String> {\n        println!(\"Slot {}: receiver detected\", self.slot);\n        Ok(PcieLink {\n            slot: self.slot, width: 0, speed: 0,\n            _state: PhantomData,\n        })\n    }\n}\n\nimpl PcieLink<Polling> {\n    pub fn poll_compliance(self) -> Result<PcieLink<Configuration>, String> {\n        println!(\"Slot {}: polling complete, entering configuration\", self.slot);\n        Ok(PcieLink {\n            slot: self.slot, width: 0, speed: 0,\n            _state: PhantomData,\n        })\n    }\n}\n\nimpl PcieLink<Configuration> {\n    pub fn negotiate(self, width: u8, speed: u8) -> Result<PcieLink<L0>, String> {\n        println!(\"Slot {}: negotiated x{width} Gen{speed}\", self.slot);\n        Ok(PcieLink {\n            slot: self.slot, width, speed,\n            _state: PhantomData,\n        })\n    }\n}\n\nimpl PcieLink<L0> {\n    /// Send a TLP — only possible when the link is fully trained (L0).\n    pub fn send_tlp(&mut self, tlp: &[u8]) -> Vec<u8> {\n        println!(\"Slot {}: sending {} byte TLP\", self.slot, tlp.len());\n        vec![0x00] // stub\n    }\n\n    /// Enter recovery — returns to Recovery state.\n    pub fn enter_recovery(self) -> PcieLink<Recovery> {\n        PcieLink {\n            slot: self.slot, width: self.width, speed: self.speed,\n            _state: PhantomData,\n        }\n    }\n\n    pub fn link_info(&self) -> String {\n        format!(\"x{} Gen{}\", self.width, self.speed)\n    }\n}\n\nimpl PcieLink<Recovery> {\n    pub fn retrain(self, speed: u8) -> Result<PcieLink<L0>, String> {\n        println!(\"Slot {}: retrained at Gen{speed}\", self.slot);\n        Ok(PcieLink {\n            slot: self.slot, width: self.width, speed,\n            _state: PhantomData,\n        })\n    }\n}\n\nfn pcie_workflow() -> Result<(), String> {\n    let link = PcieLink::new(0);\n\n    // link.send_tlp(&[0x01]);  // ❌ no method `send_tlp` on PcieLink<Detect>\n\n    let link = link.detect_receiver()?;\n    let link = link.poll_compliance()?;\n    let mut link = link.negotiate(16, 5)?; // x16 Gen5\n\n    // ✅ NOW we can send TLPs:\n    let _resp = link.send_tlp(&[0x00, 0x01, 0x02]);\n    println!(\"Link: {}\", link.link_info());\n\n    // Recovery and retrain:\n    let recovery = link.enter_recovery();\n    let mut link = recovery.retrain(4)?;  // downgrade to Gen4\n    let _resp = link.send_tlp(&[0x03]);\n\n    Ok(())\n}\n```\n\n## Combining Type-State with Capability Tokens\n\nType-state and capability tokens compose naturally. A diagnostic that requires\nan active IPMI session AND admin privileges:\n\n```rust,ignore\n# use std::marker::PhantomData;\n# pub struct Active;\n# pub struct AdminToken { _p: () }\n# pub struct IpmiSession<S> { _s: PhantomData<S> }\n# impl IpmiSession<Active> {\n#     pub fn send_command(&mut self, _nf: u8, _cmd: u8, _d: &[u8]) -> Vec<u8> { vec![] }\n# }\n\n/// Run a firmware update — requires:\n/// 1. Active IPMI session (type-state)\n/// 2. Admin privileges (capability token)\npub fn firmware_update(\n    session: &mut IpmiSession<Active>,   // proves session is active\n    _admin: &AdminToken,                 // proves caller is admin\n    image: &[u8],\n) -> Result<(), String> {\n    // No runtime checks needed — the signature IS the check\n    session.send_command(0x2C, 0x01, image);\n    Ok(())\n}\n```\n\nThe caller must:\n1. Create a session (`Idle`)\n2. Authenticate it (`Authenticated`)\n3. Activate it (`Active`)\n4. Obtain an `AdminToken`\n5. Then and only then call `firmware_update()`\n\nAll enforced at compile time, zero runtime cost.\n\n## Beat 3: Firmware Update — Multi-Phase FSM with Composition\n\nA firmware update lifecycle has more states than a session and composition with\nboth capability tokens AND single-use types (ch03). This is the most complex\ntype-state example in the book — if you're comfortable with it, you've mastered\nthe pattern.\n\n```mermaid\nstateDiagram-v2\n    [*] --> Idle\n    Idle --> Uploading : begin_upload(admin, image)\n    Uploading --> Verifying : finish_upload()\n    Uploading --> Idle : abort()\n    Verifying --> Verified : verify_ok()\n    Verifying --> Idle : verify_fail()\n    Verified --> Applying : apply(single-use VerifiedImage token)\n    Applying --> WaitingReboot : apply_complete()\n    WaitingReboot --> [*] : reboot()\n\n    note right of Verified : VerifiedImage token consumed by apply()\n    note right of Uploading : abort() returns to Idle (safe)\n```\n\n```rust,ignore\nuse std::marker::PhantomData;\n\n// ── States ──\npub struct Idle;\npub struct Uploading;\npub struct Verifying;\npub struct Verified;\npub struct Applying;\npub struct WaitingReboot;\n\n// ── Single-use proof that image passed verification (ch03) ──\npub struct VerifiedImage {\n    _private: (),\n    pub digest: [u8; 32],\n}\n\n// ── Capability token: only admins can initiate (ch04) ──\npub struct FirmwareAdminToken { _private: () }\n\npub struct FwUpdate<S> {\n    version: String,\n    _state: PhantomData<S>,\n}\n\nimpl FwUpdate<Idle> {\n    pub fn new() -> Self {\n        FwUpdate { version: String::new(), _state: PhantomData }\n    }\n\n    /// Begin upload — requires admin privilege.\n    pub fn begin_upload(\n        self,\n        _admin: &FirmwareAdminToken,\n        version: &str,\n    ) -> FwUpdate<Uploading> {\n        println!(\"Uploading firmware v{version}...\");\n        FwUpdate { version: version.to_string(), _state: PhantomData }\n    }\n}\n\nimpl FwUpdate<Uploading> {\n    pub fn finish_upload(self) -> FwUpdate<Verifying> {\n        println!(\"Upload complete, verifying v{}...\", self.version);\n        FwUpdate { version: self.version, _state: PhantomData }\n    }\n\n    /// Abort returns to Idle — safe at any point during upload.\n    pub fn abort(self) -> FwUpdate<Idle> {\n        println!(\"Upload aborted.\");\n        FwUpdate { version: String::new(), _state: PhantomData }\n    }\n}\n\nimpl FwUpdate<Verifying> {\n    /// On success, produces a single-use VerifiedImage token.\n    pub fn verify_ok(self, digest: [u8; 32]) -> (FwUpdate<Verified>, VerifiedImage) {\n        println!(\"Verification passed for v{}\", self.version);\n        (\n            FwUpdate { version: self.version, _state: PhantomData },\n            VerifiedImage { _private: (), digest },\n        )\n    }\n\n    pub fn verify_fail(self) -> FwUpdate<Idle> {\n        println!(\"Verification failed — returning to idle.\");\n        FwUpdate { version: String::new(), _state: PhantomData }\n    }\n}\n\nimpl FwUpdate<Verified> {\n    /// Apply CONSUMES the VerifiedImage token — can't apply twice.\n    pub fn apply(self, proof: VerifiedImage) -> FwUpdate<Applying> {\n        println!(\"Applying v{} (digest: {:02x?})\", self.version, &proof.digest[..4]);\n        // proof is moved — can't be reused\n        FwUpdate { version: self.version, _state: PhantomData }\n    }\n}\n\nimpl FwUpdate<Applying> {\n    pub fn apply_complete(self) -> FwUpdate<WaitingReboot> {\n        println!(\"Apply complete — waiting for reboot.\");\n        FwUpdate { version: self.version, _state: PhantomData }\n    }\n}\n\nimpl FwUpdate<WaitingReboot> {\n    pub fn reboot(self) {\n        println!(\"Rebooting into v{}...\", self.version);\n    }\n}\n\n// ── Usage ──\n\nfn firmware_workflow() {\n    let fw = FwUpdate::new();\n\n    // fw.finish_upload();  // ❌ no method `finish_upload` on FwUpdate<Idle>\n\n    let admin = FirmwareAdminToken { _private: () }; // from auth system\n    let fw = fw.begin_upload(&admin, \"2.10.1\");\n    let fw = fw.finish_upload();\n\n    let digest = [0xAB; 32]; // computed during verification\n    let (fw, token) = fw.verify_ok(digest);\n\n    let fw = fw.apply(token);\n    // fw.apply(token);  // ❌ use of moved value: `token`\n\n    let fw = fw.apply_complete();\n    fw.reboot();\n}\n```\n\n**What the three beats illustrate together:**\n\n| Beat | Protocol | States | Composition |\n|:----:|----------|:------:|-------------|\n| 1 | IPMI session | 4 | Pure type-state |\n| 2 | PCIe LTSSM | 5 | Type-state + recovery branch |\n| 3 | Firmware update | 6 | Type-state + capability tokens (ch04) + single-use proof (ch03) |\n\nEach beat adds a layer of complexity. By beat 3, the compiler enforces state\nordering, admin privilege, AND one-time application — three bug classes\neliminated in a single FSM.\n\n### When to Use Type-State\n\n| Protocol | Type-State worthwhile? |\n|----------|:------:|\n| IPMI session lifecycle | ✅ Yes — authenticate → activate → command → close |\n| PCIe link training | ✅ Yes — detect → poll → configure → L0 |\n| TLS handshake | ✅ Yes — ClientHello → ServerHello → Finished |\n| USB enumeration | ✅ Yes — Attached → Powered → Default → Addressed → Configured |\n| Simple request/response | ⚠️ Probably not — only 2 states |\n| Fire-and-forget messages | ❌ No — no state to track |\n\n## Exercise: USB Device Enumeration Type-State\n\nModel a USB device that must go through: `Attached` → `Powered` → `Default` → `Addressed` → `Configured`. Each transition should consume the previous state and produce the next. `send_data()` should only be available in `Configured`.\n\n<details>\n<summary>Solution</summary>\n\n```rust,ignore\nuse std::marker::PhantomData;\n\npub struct Attached;\npub struct Powered;\npub struct Default;\npub struct Addressed;\npub struct Configured;\n\npub struct UsbDevice<State> {\n    address: u8,\n    _state: PhantomData<State>,\n}\n\nimpl UsbDevice<Attached> {\n    pub fn new() -> Self {\n        UsbDevice { address: 0, _state: PhantomData }\n    }\n    pub fn power_on(self) -> UsbDevice<Powered> {\n        UsbDevice { address: self.address, _state: PhantomData }\n    }\n}\n\nimpl UsbDevice<Powered> {\n    pub fn reset(self) -> UsbDevice<Default> {\n        UsbDevice { address: self.address, _state: PhantomData }\n    }\n}\n\nimpl UsbDevice<Default> {\n    pub fn set_address(self, addr: u8) -> UsbDevice<Addressed> {\n        UsbDevice { address: addr, _state: PhantomData }\n    }\n}\n\nimpl UsbDevice<Addressed> {\n    pub fn configure(self) -> UsbDevice<Configured> {\n        UsbDevice { address: self.address, _state: PhantomData }\n    }\n}\n\nimpl UsbDevice<Configured> {\n    pub fn send_data(&self, _data: &[u8]) {\n        // Only available in Configured state\n    }\n}\n```\n\n</details>\n\n## Key Takeaways\n\n1. **Type-state makes wrong-order calls impossible** — methods only exist on the state where they're valid.\n2. **Each transition consumes `self`** — you can't hold onto an old state after transitioning.\n3. **Combine with capability tokens** — `firmware_update()` requires *both* `Session<Active>` and `AdminToken`.\n4. **Three beats, increasing complexity** — IPMI (pure FSM), PCIe LTSSM (recovery branches), and firmware update (FSM + tokens + single-use proofs) show the pattern scales from simple to richly composed.\n5. **Don't over-apply** — two-state request/response protocols are simpler without type-state.\n6. **The pattern extends to full Redfish workflows** — ch17 applies type-state to Redfish session lifecycles, and ch18 uses builder type-state for response construction.\n\n---\n\n",
+  "contentPlain": "Protocol State Machines — Type-State for Real Hardware 🔴 What you'll learn: How type-state encoding makes protocol violations (wrong-order commands, use-after-close) into compile errors, applied to IPMI session lifecycles and PCIe link training. Cross-references: ch01 (level 2 — state correctness), ch04 (tokens), ch09 (phantom types), ch11 (trick 4 — typestate builder, trick 8 — async type-state) The Problem: Protocol Violations Hardware protocols have strict state machines. An IPMI session has states: Unauthenticated → Authenticated → Active → Closed. PCIe link training goes through Detect → Polling → Configuration → L0. Sending a command in the wrong state corrupts the session or hangs the bus. IPMI session state machine: PCIe Link Training State Machine (LTSSM): In C/C++, state is tracked with an enum and runtime checks: Type-State Pattern With type-state, each protocol state is a distinct type. Transitions are methods that consume one state and return another. The compiler prevents calling methods in the wrong state because those methods don't exist on that type. No runtime state checks anywhere. The compiler enforces: - Authentication before activation - Activation before sending commands - No commands after close PCIe Link Training State Machine PCIe link training is a multi-phase protocol defined in the PCIe specification. Type-state prevents sending data before the link is ready: Combining Type-State with Capability Tokens Type-state and capability tokens compose naturally. A diagnostic that requires an active IPMI session AND admin privileges: The caller must: 1. Create a session (Idle) 2. Authenticate it (Authenticated) 3. Activate it (Active) 4. Obtain an AdminToken 5. Then and only then call firmwareupdate() All enforced at compile time, zero runtime cost. Beat 3: Firmware Update — Multi-Phase FSM with Composition A firmware update lifecycle has more states than a session and composition with both capability tokens AND single-use types (ch03). This is the most complex type-state example in the book — if you're comfortable with it, you've mastered the pattern. What the three beats illustrate together: | Beat | Protocol | States | Composition | |:----:|----------|:------:|-------------| | 1 | IPMI session | 4 | Pure type-state | | 2 | PCIe LTSSM | 5 | Type-state + recovery branch | | 3 | Firmware update | 6 | Type-state + capability tokens (ch04) + single-use proof (ch03) | Each beat adds a layer of complexity. By beat 3, the compiler enforces state ordering, admin privilege, AND one-time application — three bug classes eliminated in a single FSM. When to Use Type-State | Protocol | Type-State worthwhile? | |----------|:------:| | IPMI session lifecycle | ✅ Yes — authenticate → activate → command → close | | PCIe link training | ✅ Yes — detect → poll → configure → L0 | | TLS handshake | ✅ Yes — ClientHello → ServerHello → Finished | | USB enumeration | ✅ Yes — Attached → Powered → Default → Addressed → Configured | | Simple request/response | ⚠️ Probably not — only 2 states | | Fire-and-forget messages | ❌ No — no state to track | Exercise: USB Device Enumeration Type-State Model a USB device that must go through: Attached → Powered → Default → Addressed → Configured. Each transition should consume the previous state and produce the next. senddata() should only be available in Configured. Solution Key Takeaways 1. Type-state makes wrong-order calls impossible — methods only exist on the state where they're valid. 2. Each transition consumes self — you can't hold onto an old state after transitioning. 3. Combine with capability tokens — firmwareupdate() requires both Session and AdminToken. 4. Three beats, increasing complexity — IPMI (pure FSM), PCIe LTSSM (recovery branches), and firmware update (FSM + tokens + single-use proofs) show the pattern scales from simple to richly composed. 5. Don't over-apply — two-state request/response protocols are simpler without type-state. 6. The pattern extends to full Redfish workflows — ch17 applies type-state to Redfish session lifecycles, and ch18 uses builder type-state for response construction. ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "advanced",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "protocol-state-machines--type-state-for-real-hardware-",
+      "text": "Protocol State Machines — Type-State for Real Hardware 🔴"
+    },
+    {
+      "depth": 2,
+      "slug": "the-problem-protocol-violations",
+      "text": "The Problem: Protocol Violations"
+    },
+    {
+      "depth": 2,
+      "slug": "type-state-pattern",
+      "text": "Type-State Pattern"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-ipmi-session-lifecycle",
+      "text": "Case Study: IPMI Session Lifecycle"
+    },
+    {
+      "depth": 2,
+      "slug": "pcie-link-training-state-machine",
+      "text": "PCIe Link Training State Machine"
+    },
+    {
+      "depth": 2,
+      "slug": "combining-type-state-with-capability-tokens",
+      "text": "Combining Type-State with Capability Tokens"
+    },
+    {
+      "depth": 1,
+      "slug": "use-stdmarkerphantomdata",
+      "text": "use std::marker::PhantomData;"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-active",
+      "text": "pub struct Active;"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-admintoken--_p--",
+      "text": "pub struct AdminToken { _p: () }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-ipmisessions--_s-phantomdatas-",
+      "text": "pub struct IpmiSession<S> { _s: PhantomData<S> }"
+    },
+    {
+      "depth": 1,
+      "slug": "impl-ipmisessionactive-",
+      "text": "impl IpmiSession<Active> {"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-fn-send_commandmut-self-_nf-u8-_cmd-u8-_d-u8---vecu8--vec-",
+      "text": "pub fn send_command(&mut self, _nf: u8, _cmd: u8, _d: &[u8]) -> Vec<u8> { vec![] }"
+    },
+    {
+      "depth": 1,
+      "slug": "",
+      "text": "}"
+    },
+    {
+      "depth": 2,
+      "slug": "beat-3-firmware-update--multi-phase-fsm-with-composition",
+      "text": "Beat 3: Firmware Update — Multi-Phase FSM with Composition"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-type-state",
+      "text": "When to Use Type-State"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-usb-device-enumeration-type-state",
+      "text": "Exercise: USB Device Enumeration Type-State"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/type-driven-correctness-book/ch01-the-philosophy-why-types-beat-tests",
+    "/books/type-driven-correctness-book/ch04-capability-tokens-zero-cost-proof-of-aut",
+    "/books/type-driven-correctness-book/ch09-phantom-types-for-resource-tracking",
+    "/books/type-driven-correctness-book/ch11-fourteen-tricks-from-the-trenches"
+  ],
+  "mermaidCount": 3,
+  "order": 6,
+  "partTitle": "Part II — Core Patterns",
+  "pathSlug": "correctness",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-problem-protocol-violations",
+      "text": "The Problem: Protocol Violations"
+    },
+    {
+      "depth": 2,
+      "slug": "type-state-pattern",
+      "text": "Type-State Pattern"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-ipmi-session-lifecycle",
+      "text": "Case Study: IPMI Session Lifecycle"
+    },
+    {
+      "depth": 2,
+      "slug": "pcie-link-training-state-machine",
+      "text": "PCIe Link Training State Machine"
+    },
+    {
+      "depth": 2,
+      "slug": "combining-type-state-with-capability-tokens",
+      "text": "Combining Type-State with Capability Tokens"
+    },
+    {
+      "depth": 2,
+      "slug": "beat-3-firmware-update--multi-phase-fsm-with-composition",
+      "text": "Beat 3: Firmware Update — Multi-Phase FSM with Composition"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-type-state",
+      "text": "When to Use Type-State"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-usb-device-enumeration-type-state",
+      "text": "Exercise: USB Device Enumeration Type-State"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "type-driven-correctness-book/src/ch05-protocol-state-machines-type-state-for-r.md",
+  "summaryLabel": "5. Protocol State Machines — Type-State for Real Hardware",
+  "title": "Protocol State Machines — Type-State for Real Hardware",
+  "titleRaw": "Protocol State Machines — Type-State for Real Hardware 🔴",
+  "totalCodeBlockCount": 13,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 654
+}

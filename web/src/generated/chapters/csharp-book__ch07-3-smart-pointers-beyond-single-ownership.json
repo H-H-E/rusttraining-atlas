@@ -1,0 +1,143 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch07-3-smart-pointers-beyond-single-ownership",
+  "chapterSlug": "ch07-3-smart-pointers-beyond-single-ownership",
+  "codeLanguages": [
+    "rust",
+    "csharp",
+    "mermaid"
+  ],
+  "content": "## Smart Pointers: When Single Ownership Isn't Enough\n\n> **What you'll learn:** `Box<T>`, `Rc<T>`, `Arc<T>`, `Cell<T>`, `RefCell<T>`, and `Cow<'a, T>` —\n> when to use each, how they compare to C#'s GC-managed references, `Drop` as Rust's `IDisposable`,\n> `Deref` coercion, and a decision tree for choosing the right smart pointer.\n>\n> **Difficulty:** 🔴 Advanced\n\nIn C#, every object is essentially reference-counted by the GC. In Rust, single ownership is the default — but sometimes you need shared ownership, heap allocation, or interior mutability. That's where smart pointers come in.\n\n### Box&lt;T&gt; — Simple Heap Allocation\n```rust\n// Stack allocation (default in Rust)\nlet x = 42;           // on the stack\n\n// Heap allocation with Box\nlet y = Box::new(42); // on the heap, like C# `new int(42)` (boxed)\nprintln!(\"{}\", y);     // auto-derefs: prints 42\n\n// Common use: recursive types (can't know size at compile time)\n#[derive(Debug)]\nenum List {\n    Cons(i32, Box<List>),  // Box gives a known pointer size\n    Nil,\n}\n\nlet list = List::Cons(1, Box::new(List::Cons(2, Box::new(List::Nil))));\n```\n\n```csharp\n// C# — everything on the heap already (reference types)\n// Box<T> is only needed in Rust because stack is the default\nvar list = new LinkedListNode<int>(1);  // always heap-allocated\n```\n\n### Rc&lt;T&gt; — Shared Ownership (Single Thread)\n```rust\nuse std::rc::Rc;\n\n// Multiple owners of the same data — like multiple C# references\nlet shared = Rc::new(vec![1, 2, 3]);\nlet clone1 = Rc::clone(&shared); // reference count: 2\nlet clone2 = Rc::clone(&shared); // reference count: 3\n\nprintln!(\"Count: {}\", Rc::strong_count(&shared)); // 3\n// Data is dropped when last Rc goes out of scope\n\n// Common use: shared configuration, graph nodes, tree structures\n```\n\n### Arc&lt;T&gt; — Shared Ownership (Thread-Safe)\n```rust\nuse std::sync::Arc;\nuse std::thread;\n\n// Arc = Atomic Reference Counting — safe to share across threads\nlet data = Arc::new(vec![1, 2, 3]);\n\nlet handles: Vec<_> = (0..3).map(|i| {\n    let data = Arc::clone(&data);\n    thread::spawn(move || {\n        println!(\"Thread {i}: {:?}\", data);\n    })\n}).collect();\n\nfor h in handles { h.join().unwrap(); }\n```\n\n```csharp\n// C# — all references are thread-safe by default (GC handles it)\nvar data = new List<int> { 1, 2, 3 };\n// Can share freely across threads (but mutation is still unsafe!)\n```\n\n### Cell&lt;T&gt; and RefCell&lt;T&gt; — Interior Mutability\n```rust\nuse std::cell::RefCell;\n\n// Sometimes you need to mutate data behind a shared reference.\n// RefCell moves borrow checking from compile time to runtime.\nstruct Logger {\n    entries: RefCell<Vec<String>>,\n}\n\nimpl Logger {\n    fn new() -> Self {\n        Logger { entries: RefCell::new(Vec::new()) }\n    }\n\n    fn log(&self, msg: &str) { // &self, not &mut self!\n        self.entries.borrow_mut().push(msg.to_string());\n    }\n\n    fn dump(&self) {\n        for entry in self.entries.borrow().iter() {\n            println!(\"{entry}\");\n        }\n    }\n}\n// ⚠️ RefCell panics at runtime if borrow rules are violated\n// Use sparingly — prefer compile-time checking when possible\n```\n\n### Cow&lt;'a, str&gt; — Clone on Write\n```rust\nuse std::borrow::Cow;\n\n// Sometimes you have a &str that MIGHT need to become a String\nfn normalize(input: &str) -> Cow<'_, str> {\n    if input.contains('\\t') {\n        // Only allocate when we need to modify\n        Cow::Owned(input.replace('\\t', \"    \"))\n    } else {\n        // Borrow the original — zero allocation\n        Cow::Borrowed(input)\n    }\n}\n\nlet clean = normalize(\"hello\");           // Cow::Borrowed — no allocation\nlet dirty = normalize(\"hello\\tworld\");    // Cow::Owned — allocated\n// Both can be used as &str via Deref\nprintln!(\"{clean} / {dirty}\");\n```\n\n### Drop: Rust's `IDisposable`\n\nIn C#, `IDisposable` + `using` handles resource cleanup. Rust's equivalent is the `Drop` trait — but it's **automatic**, not opt-in:\n\n```csharp\n// C# — must remember to use 'using' or call Dispose()\nusing var file = File.OpenRead(\"data.bin\");\n// Dispose() called at end of scope\n\n// Forgetting 'using' is a resource leak!\nvar file2 = File.OpenRead(\"data.bin\");\n// GC will *eventually* finalize, but timing is unpredictable\n```\n\n```rust\n// Rust — Drop runs automatically when value goes out of scope\n{\n    let file = File::open(\"data.bin\")?;\n    // use file...\n}   // file.drop() called HERE, deterministically — no 'using' needed\n\n// Custom Drop (like implementing IDisposable)\nstruct TempFile {\n    path: std::path::PathBuf,\n}\n\nimpl Drop for TempFile {\n    fn drop(&mut self) {\n        // Guaranteed to run when TempFile goes out of scope\n        let _ = std::fs::remove_file(&self.path);\n        println!(\"Cleaned up {:?}\", self.path);\n    }\n}\n\nfn main() {\n    let tmp = TempFile { path: \"scratch.tmp\".into() };\n    // ... use tmp ...\n}   // scratch.tmp deleted automatically here\n```\n\n**Key difference from C#:** In Rust, *every* type can have deterministic cleanup. You never forget `using` because there's nothing to forget — `Drop` runs when the owner goes out of scope. This pattern is called **RAII** (Resource Acquisition Is Initialization).\n\n> **Rule**: If your type holds a resource (file handle, network connection, lock guard, temp file), implement `Drop`. The ownership system guarantees it runs exactly once.\n\n### Deref Coercion: Automatic Smart Pointer Unwrapping\n\nRust automatically \"unwraps\" smart pointers when you call methods or pass them to functions. This is called **Deref coercion**:\n\n```rust\nlet boxed: Box<String> = Box::new(String::from(\"hello\"));\n\n// Deref coercion chain: Box<String> → String → str\nprintln!(\"Length: {}\", boxed.len());   // calls str::len() — auto-deref!\n\nfn greet(name: &str) {\n    println!(\"Hello, {name}\");\n}\n\nlet s = String::from(\"Alice\");\ngreet(&s);       // &String → &str via Deref coercion\ngreet(&boxed);   // &Box<String> → &String → &str — two levels!\n```\n\n```csharp\n// C# has no equivalent — you'd need explicit casts or .ToString()\n// Closest: implicit conversion operators, but those require explicit definition\n```\n\n**Why this matters:** You can pass `&String` where `&str` is expected, `&Vec<T>` where `&[T]` is expected, and `&Box<T>` where `&T` is expected — all without explicit conversion. This is why Rust APIs typically accept `&str` and `&[T]` rather than `&String` and `&Vec<T>`.\n\n### Rc vs Arc: When to Use Which\n\n| | `Rc<T>` | `Arc<T>` |\n|---|---|---|\n| **Thread safety** | ❌ Single-thread only | ✅ Thread-safe (atomic ops) |\n| **Overhead** | Lower (non-atomic refcount) | Higher (atomic refcount) |\n| **Compiler enforced** | Won't compile across `thread::spawn` | Works everywhere |\n| **Combine with** | `RefCell<T>` for mutation | `Mutex<T>` or `RwLock<T>` for mutation |\n\n**Rule of thumb:** Start with `Rc`. The compiler will tell you if you need `Arc`.\n\n### Decision Tree: Which Smart Pointer?\n\n```mermaid\ngraph TD\n    START[\"Need shared ownership<br/>or heap allocation?\"]\n    HEAP[\"Just need heap allocation?\"]\n    SHARED[\"Shared ownership needed?\"]\n    THREADED[\"Shared across threads?\"]\n    MUTABLE[\"Need interior mutability?\"]\n    MAYBE_OWN[\"Sometimes borrowed,<br/>sometimes owned?\"]\n\n    BOX[\"Use Box&lt;T&gt;\"]\n    RC[\"Use Rc&lt;T&gt;\"]\n    ARC[\"Use Arc&lt;T&gt;\"]\n    REFCELL[\"Use RefCell&lt;T&gt;<br/>(or Rc&lt;RefCell&lt;T&gt;&gt;)\"]\n    MUTEX[\"Use Arc&lt;Mutex&lt;T&gt;&gt;\"]\n    COW[\"Use Cow&lt;'a, T&gt;\"]\n    OWN[\"Use owned type<br/>(String, Vec, etc.)\"]\n\n    START -->|Yes| HEAP\n    START -->|No| OWN\n    HEAP -->|Yes| BOX\n    HEAP -->|Shared| SHARED\n    SHARED -->|Single thread| RC\n    SHARED -->|Multi thread| THREADED\n    THREADED -->|Read only| ARC\n    THREADED -->|Read + write| MUTEX\n    RC -->|Need mutation?| MUTABLE\n    MUTABLE -->|Yes| REFCELL\n    MAYBE_OWN -->|Yes| COW\n\n    style BOX fill:#e3f2fd,color:#000\n    style RC fill:#e8f5e8,color:#000\n    style ARC fill:#c8e6c9,color:#000\n    style REFCELL fill:#fff3e0,color:#000\n    style MUTEX fill:#fff3e0,color:#000\n    style COW fill:#e3f2fd,color:#000\n    style OWN fill:#f5f5f5,color:#000\n```\n\n<details>\n<summary><strong>🏋️ Exercise: Choose the Right Smart Pointer</strong> (click to expand)</summary>\n\n**Challenge**: For each scenario, choose the correct smart pointer and explain why.\n\n1. A recursive tree data structure\n2. A shared configuration object read by multiple components (single thread)\n3. A request counter shared across HTTP handler threads\n4. A cache that might return borrowed or owned strings\n5. A logging buffer that needs mutation through a shared reference\n\n<details>\n<summary>🔑 Solution</summary>\n\n1. **`Box<T>`** — recursive types need indirection for known size at compile time\n2. **`Rc<T>`** — shared read-only access, single thread, no `Arc` overhead needed\n3. **`Arc<Mutex<u64>>`** — shared across threads (`Arc`) with mutation (`Mutex`)\n4. **`Cow<'a, str>`** — sometimes returns `&str` (cache hit), sometimes `String` (cache miss)\n5. **`RefCell<Vec<String>>`** — interior mutability behind `&self` (single thread)\n\n**Rule of thumb**: Start with owned types. Reach for `Box` when you need indirection, `Rc`/`Arc` when you need sharing, `RefCell`/`Mutex` when you need interior mutability, `Cow` when you want zero-copy for the common case.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Smart Pointers: When Single Ownership Isn't Enough What you'll learn: Box , Rc , Arc , Cell , RefCell , and Cow — when to use each, how they compare to C#'s GC-managed references, Drop as Rust's IDisposable, Deref coercion, and a decision tree for choosing the right smart pointer. Difficulty: 🔴 Advanced In C#, every object is essentially reference-counted by the GC. In Rust, single ownership is the default — but sometimes you need shared ownership, heap allocation, or interior mutability. That's where smart pointers come in. Box&lt;T&gt; — Simple Heap Allocation Rc&lt;T&gt; — Shared Ownership (Single Thread) Arc&lt;T&gt; — Shared Ownership (Thread-Safe) Cell&lt;T&gt; and RefCell&lt;T&gt; — Interior Mutability Cow&lt;'a, str&gt; — Clone on Write Drop: Rust's IDisposable In C#, IDisposable + using handles resource cleanup. Rust's equivalent is the Drop trait — but it's automatic, not opt-in: Key difference from C#: In Rust, every type can have deterministic cleanup. You never forget using because there's nothing to forget — Drop runs when the owner goes out of scope. This pattern is called RAII (Resource Acquisition Is Initialization). Rule: If your type holds a resource (file handle, network connection, lock guard, temp file), implement Drop. The ownership system guarantees it runs exactly once. Deref Coercion: Automatic Smart Pointer Unwrapping Rust automatically \"unwraps\" smart pointers when you call methods or pass them to functions. This is called Deref coercion: Why this matters: You can pass &String where &str is expected, &Vec where &[T] is expected, and &Box where &T is expected — all without explicit conversion. This is why Rust APIs typically accept &str and &[T] rather than &String and &Vec . Rc vs Arc: When to Use Which | | Rc | Arc | |---|---|---| | Thread safety | ❌ Single-thread only | ✅ Thread-safe (atomic ops) | | Overhead | Lower (non-atomic refcount) | Higher (atomic refcount) | | Compiler enforced | Won't compile across thread::spawn | Works everywhere | | Combine with | RefCell for mutation | Mutex or RwLock for mutation | Rule of thumb: Start with Rc. The compiler will tell you if you need Arc. Decision Tree: Which Smart Pointer? 🏋️ Exercise: Choose the Right Smart Pointer (click to expand) Challenge: For each scenario, choose the correct smart pointer and explain why. 1. A recursive tree data structure 2. A shared configuration object read by multiple components (single thread) 3. A request counter shared across HTTP handler threads 4. A cache that might return borrowed or owned strings 5. A logging buffer that needs mutation through a shared reference 🔑 Solution 1. Box — recursive types need indirection for known size at compile time 2. Rc — shared read-only access, single thread, no Arc overhead needed 3. Arc > — shared across threads (Arc) with mutation (Mutex) 4. Cow — sometimes returns &str (cache hit), sometimes String (cache miss) 5. RefCell > — interior mutability behind &self (single thread) Rule of thumb: Start with owned types. Reach for Box when you need indirection, Rc/Arc when you need sharing, RefCell/Mutex when you need interior mutability, Cow when you want zero-copy for the common case.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "advanced",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "smart-pointers-when-single-ownership-isnt-enough",
+      "text": "Smart Pointers: When Single Ownership Isn't Enough"
+    },
+    {
+      "depth": 3,
+      "slug": "boxlttgt--simple-heap-allocation",
+      "text": "Box&lt;T&gt; — Simple Heap Allocation"
+    },
+    {
+      "depth": 3,
+      "slug": "rclttgt--shared-ownership-single-thread",
+      "text": "Rc&lt;T&gt; — Shared Ownership (Single Thread)"
+    },
+    {
+      "depth": 3,
+      "slug": "arclttgt--shared-ownership-thread-safe",
+      "text": "Arc&lt;T&gt; — Shared Ownership (Thread-Safe)"
+    },
+    {
+      "depth": 3,
+      "slug": "celllttgt-and-refcelllttgt--interior-mutability",
+      "text": "Cell&lt;T&gt; and RefCell&lt;T&gt; — Interior Mutability"
+    },
+    {
+      "depth": 3,
+      "slug": "cowlta-strgt--clone-on-write",
+      "text": "Cow&lt;'a, str&gt; — Clone on Write"
+    },
+    {
+      "depth": 3,
+      "slug": "drop-rusts-idisposable",
+      "text": "Drop: Rust's IDisposable"
+    },
+    {
+      "depth": 3,
+      "slug": "deref-coercion-automatic-smart-pointer-unwrapping",
+      "text": "Deref Coercion: Automatic Smart Pointer Unwrapping"
+    },
+    {
+      "depth": 3,
+      "slug": "rc-vs-arc-when-to-use-which",
+      "text": "Rc vs Arc: When to Use Which"
+    },
+    {
+      "depth": 3,
+      "slug": "decision-tree-which-smart-pointer",
+      "text": "Decision Tree: Which Smart Pointer?"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 16,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 7,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "smart-pointers-when-single-ownership-isnt-enough",
+      "text": "Smart Pointers: When Single Ownership Isn't Enough"
+    },
+    {
+      "depth": 3,
+      "slug": "boxlttgt--simple-heap-allocation",
+      "text": "Box&lt;T&gt; — Simple Heap Allocation"
+    },
+    {
+      "depth": 3,
+      "slug": "rclttgt--shared-ownership-single-thread",
+      "text": "Rc&lt;T&gt; — Shared Ownership (Single Thread)"
+    },
+    {
+      "depth": 3,
+      "slug": "arclttgt--shared-ownership-thread-safe",
+      "text": "Arc&lt;T&gt; — Shared Ownership (Thread-Safe)"
+    },
+    {
+      "depth": 3,
+      "slug": "celllttgt-and-refcelllttgt--interior-mutability",
+      "text": "Cell&lt;T&gt; and RefCell&lt;T&gt; — Interior Mutability"
+    },
+    {
+      "depth": 3,
+      "slug": "cowlta-strgt--clone-on-write",
+      "text": "Cow&lt;'a, str&gt; — Clone on Write"
+    },
+    {
+      "depth": 3,
+      "slug": "drop-rusts-idisposable",
+      "text": "Drop: Rust's IDisposable"
+    },
+    {
+      "depth": 3,
+      "slug": "deref-coercion-automatic-smart-pointer-unwrapping",
+      "text": "Deref Coercion: Automatic Smart Pointer Unwrapping"
+    },
+    {
+      "depth": 3,
+      "slug": "rc-vs-arc-when-to-use-which",
+      "text": "Rc vs Arc: When to Use Which"
+    },
+    {
+      "depth": 3,
+      "slug": "decision-tree-which-smart-pointer",
+      "text": "Decision Tree: Which Smart Pointer?"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch07-3-smart-pointers-beyond-single-ownership.md",
+  "summaryLabel": "Smart Pointers — Beyond Single Ownership",
+  "title": "Smart Pointers: When Single Ownership Isn't Enough",
+  "titleRaw": "Smart Pointers: When Single Ownership Isn't Enough",
+  "totalCodeBlockCount": 24,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 519
+}

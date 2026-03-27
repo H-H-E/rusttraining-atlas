@@ -1,0 +1,197 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch12-common-pitfalls",
+  "chapterSlug": "ch12-common-pitfalls",
+  "codeLanguages": [
+    "rust",
+    "mermaid",
+    "toml",
+    "bash",
+    "json"
+  ],
+  "content": "# 12. Common Pitfalls 🔴\n\n> **What you'll learn:**\n> - 9 common async Rust bugs and how to fix each one\n> - Why blocking the executor is the #1 mistake (and how `spawn_blocking` fixes it)\n> - Cancellation hazards: what happens when a future is dropped mid-await\n> - Debugging: `tokio-console`, `tracing`, `#[instrument]`\n> - Testing: `#[tokio::test]`, `time::pause()`, trait-based mocking\n\n## Blocking the Executor\n\nThe #1 mistake in async Rust: running blocking code on the async executor thread. This starves other tasks.\n\n```rust\n// ❌ WRONG: Blocks the entire executor thread\nasync fn bad_handler() -> String {\n    let data = std::fs::read_to_string(\"big_file.txt\").unwrap(); // BLOCKS!\n    process(&data)\n}\n\n// ✅ CORRECT: Offload blocking work to a dedicated thread pool\nasync fn good_handler() -> String {\n    let data = tokio::task::spawn_blocking(|| {\n        std::fs::read_to_string(\"big_file.txt\").unwrap()\n    }).await.unwrap();\n    process(&data)\n}\n\n// ✅ ALSO CORRECT: Use tokio's async fs\nasync fn also_good_handler() -> String {\n    let data = tokio::fs::read_to_string(\"big_file.txt\").await.unwrap();\n    process(&data)\n}\n```\n\n```mermaid\ngraph TB\n    subgraph \"❌ Blocking Call on Executor\"\n        T1_BAD[\"Thread 1: std::fs::read()<br/>🔴 BLOCKED for 500ms\"]\n        T2_BAD[\"Thread 2: handling requests<br/>🟢 Working alone\"]\n        TASKS_BAD[\"100 pending tasks<br/>⏳ Starved\"]\n        T1_BAD -->|\"can't poll\"| TASKS_BAD\n    end\n\n    subgraph \"✅ spawn_blocking\"\n        T1_GOOD[\"Thread 1: polling futures<br/>🟢 Available\"]\n        T2_GOOD[\"Thread 2: polling futures<br/>🟢 Available\"]\n        BT[\"Blocking pool thread:<br/>std::fs::read()<br/>🔵 Separate pool\"]\n        TASKS_GOOD[\"100 tasks<br/>✅ All making progress\"]\n        T1_GOOD -->|\"polls\"| TASKS_GOOD\n        T2_GOOD -->|\"polls\"| TASKS_GOOD\n    end\n```\n\n### std::thread::sleep vs tokio::time::sleep\n\n```rust\n// ❌ WRONG: Blocks the executor thread for 5 seconds\nasync fn bad_delay() {\n    std::thread::sleep(Duration::from_secs(5)); // Thread can't poll anything else!\n}\n\n// ✅ CORRECT: Yields to the executor, other tasks can run\nasync fn good_delay() {\n    tokio::time::sleep(Duration::from_secs(5)).await; // Non-blocking!\n}\n```\n\n### Holding MutexGuard Across .await\n\n```rust\nuse std::sync::Mutex; // std Mutex — NOT async-aware\n\n// ❌ WRONG: MutexGuard held across .await\nasync fn bad_mutex(data: &Mutex<Vec<String>>) {\n    let mut guard = data.lock().unwrap();\n    guard.push(\"item\".into());\n    some_io().await; // 💥 Guard is held here — blocks other threads from locking!\n    guard.push(\"another\".into());\n}\n// Also: std::sync::MutexGuard is !Send, so this won't compile\n// with tokio's multi-threaded runtime.\n\n// ✅ FIX 1: Scope the guard to drop before .await\nasync fn good_mutex_scoped(data: &Mutex<Vec<String>>) {\n    {\n        let mut guard = data.lock().unwrap();\n        guard.push(\"item\".into());\n    } // Guard dropped here\n    some_io().await; // Safe — lock is released\n    {\n        let mut guard = data.lock().unwrap();\n        guard.push(\"another\".into());\n    }\n}\n\n// ✅ FIX 2: Use tokio::sync::Mutex (async-aware)\nuse tokio::sync::Mutex as AsyncMutex;\n\nasync fn good_async_mutex(data: &AsyncMutex<Vec<String>>) {\n    let mut guard = data.lock().await; // Async lock — doesn't block the thread\n    guard.push(\"item\".into());\n    some_io().await; // OK — tokio Mutex guard is Send\n    guard.push(\"another\".into());\n}\n```\n\n> **When to use which Mutex**:\n> - `std::sync::Mutex`: Short critical sections with no `.await` inside\n> - `tokio::sync::Mutex`: When you must hold the lock across `.await` points\n> - `parking_lot::Mutex`: Drop-in `std` replacement, faster, smaller, still no `.await`\n\n### Cancellation Hazards\n\nDropping a future cancels it — but this can leave things in an inconsistent state:\n\n```rust\n// ❌ DANGEROUS: Resource leak on cancellation\nasync fn transfer(from: &Account, to: &Account, amount: u64) {\n    from.debit(amount).await;  // If cancelled HERE...\n    to.credit(amount).await;   // ...money vanishes!\n}\n\n// ✅ SAFE: Make operations atomic or use compensation\nasync fn safe_transfer(from: &Account, to: &Account, amount: u64) -> Result<(), Error> {\n    // Use a database transaction (all-or-nothing)\n    let tx = db.begin_transaction().await?;\n    tx.debit(from, amount).await?;\n    tx.credit(to, amount).await?;\n    tx.commit().await?; // Only commits if everything succeeded\n    Ok(())\n}\n\n// ✅ ALSO SAFE: Use tokio::select! with cancellation awareness\ntokio::select! {\n    result = transfer(from, to, amount) => {\n        // Transfer completed\n    }\n    _ = shutdown_signal() => {\n        // Don't cancel mid-transfer — let it finish\n        // Or: roll back explicitly\n    }\n}\n```\n\n### No Async Drop\n\nRust's `Drop` trait is synchronous — you **cannot** `.await` inside `drop()`. This is a frequent source of confusion:\n\n```rust\nstruct DbConnection { /* ... */ }\n\nimpl Drop for DbConnection {\n    fn drop(&mut self) {\n        // ❌ Can't do this — drop() is sync!\n        // self.connection.shutdown().await;\n\n        // ✅ Workaround 1: Spawn a cleanup task (fire-and-forget)\n        let conn = self.connection.take();\n        tokio::spawn(async move {\n            let _ = conn.shutdown().await;\n        });\n\n        // ✅ Workaround 2: Use a synchronous close\n        // self.connection.blocking_close();\n    }\n}\n```\n\n**Best practice**: Provide an explicit `async fn close(self)` method and document that callers should use it. Rely on `Drop` only as a safety net, not the primary cleanup path.\n\n### select! Fairness and Starvation\n\n```rust\nuse tokio::sync::mpsc;\n\n// ❌ UNFAIR: busy_stream always wins, slow_stream starves\nasync fn unfair(mut fast: mpsc::Receiver<i32>, mut slow: mpsc::Receiver<i32>) {\n    loop {\n        tokio::select! {\n            Some(v) = fast.recv() => println!(\"fast: {v}\"),\n            Some(v) = slow.recv() => println!(\"slow: {v}\"),\n            // If both are ready, tokio randomly picks one.\n            // But if `fast` is ALWAYS ready, `slow` rarely gets polled.\n        }\n    }\n}\n\n// ✅ FAIR: Use biased select or drain in batches\nasync fn fair(mut fast: mpsc::Receiver<i32>, mut slow: mpsc::Receiver<i32>) {\n    loop {\n        tokio::select! {\n            biased; // Always check in order — explicit priority\n\n            Some(v) = slow.recv() => println!(\"slow: {v}\"),  // Priority!\n            Some(v) = fast.recv() => println!(\"fast: {v}\"),\n        }\n    }\n}\n```\n\n### Accidental Sequential Execution\n\n```rust\n// ❌ SEQUENTIAL: Takes 2 seconds total\nasync fn slow() {\n    let a = fetch(\"url_a\").await; // 1 second\n    let b = fetch(\"url_b\").await; // 1 second (waits for a to finish first!)\n}\n\n// ✅ CONCURRENT: Takes 1 second total\nasync fn fast() {\n    let (a, b) = tokio::join!(\n        fetch(\"url_a\"), // Both start immediately\n        fetch(\"url_b\"),\n    );\n}\n\n// ✅ ALSO CONCURRENT: Using let + join\nasync fn also_fast() {\n    let fut_a = fetch(\"url_a\"); // Create future (lazy — not started yet)\n    let fut_b = fetch(\"url_b\"); // Create future\n    let (a, b) = tokio::join!(fut_a, fut_b); // NOW both run concurrently\n}\n```\n\n> **Trap**: `let a = fetch(url).await; let b = fetch(url).await;` is sequential!\n> The second `.await` doesn't start until the first finishes. Use `join!` or\n> `spawn` for concurrency.\n\n## Case Study: Debugging a Hung Production Service\n\nA real-world scenario: a service handles requests fine for 10 minutes, then stops responding. No errors in logs. CPU at 0%.\n\n**Diagnosis steps:**\n\n1. **Attach `tokio-console`** — reveals 200+ tasks stuck in `Pending` state\n2. **Check task details** — all waiting on the same `Mutex::lock().await`\n3. **Root cause** — one task held a `std::sync::MutexGuard` across an `.await` and panicked, poisoning the mutex. All other tasks now fail on `lock().unwrap()`\n\n**The fix:**\n\n| Before (broken) | After (fixed) |\n|-----------------|---------------|\n| `std::sync::Mutex` | `tokio::sync::Mutex` |\n| `.lock().unwrap()` across `.await` | Scope lock before `.await` |\n| No timeout on lock acquisition | `tokio::time::timeout(dur, mutex.lock())` |\n| No recovery on poisoned mutex | `tokio::sync::Mutex` doesn't poison |\n\n**Prevention checklist:**\n- [ ] Use `tokio::sync::Mutex` if the guard crosses any `.await`\n- [ ] Add `#[tracing::instrument]` to async functions for span tracking\n- [ ] Run `tokio-console` in staging to catch hung tasks early\n- [ ] Add health check endpoints that verify task responsiveness\n\n<details>\n<summary><strong>🏋️ Exercise: Spot the Bugs</strong> (click to expand)</summary>\n\n**Challenge**: Find all the async pitfalls in this code and fix them.\n\n```rust\nuse std::sync::Mutex;\n\nasync fn process_requests(urls: Vec<String>) -> Vec<String> {\n    let results = Mutex::new(Vec::new());\n    \n    for url in &urls {\n        let response = reqwest::get(url).await.unwrap().text().await.unwrap();\n        std::thread::sleep(std::time::Duration::from_millis(100)); // Rate limit\n        let mut guard = results.lock().unwrap();\n        guard.push(response);\n        expensive_parse(&guard).await; // Parse all results so far\n    }\n    \n    results.into_inner().unwrap()\n}\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\n**Bugs found:**\n\n1. **Sequential fetches** — URLs are fetched one at a time instead of concurrently\n2. **`std::thread::sleep`** — Blocks the executor thread\n3. **MutexGuard held across `.await`** — `guard` is alive when `expensive_parse` is awaited\n4. **No concurrency** — Should use `join!` or `FuturesUnordered`\n\n```rust\nuse tokio::sync::Mutex;\nuse std::sync::Arc;\nuse futures::stream::{self, StreamExt};\n\nasync fn process_requests(urls: Vec<String>) -> Vec<String> {\n    // Fix 4: Process URLs concurrently with buffer_unordered\n    let results: Vec<String> = stream::iter(urls)\n        .map(|url| async move {\n            let response = reqwest::get(&url).await.unwrap().text().await.unwrap();\n            // Fix 2: Use tokio::time::sleep instead of std::thread::sleep\n            tokio::time::sleep(std::time::Duration::from_millis(100)).await;\n            response\n        })\n        .buffer_unordered(10) // Up to 10 concurrent requests\n        .collect()\n        .await;\n\n    // Fix 3: Parse after collecting — no mutex needed at all!\n    for result in &results {\n        expensive_parse(result).await;\n    }\n\n    results\n}\n```\n\n**Key takeaway**: Often you can restructure async code to eliminate mutexes entirely. Collect results with streams/join, then process. Simpler, faster, no deadlock risk.\n\n</details>\n</details>\n\n---\n\n### Debugging Async Code\n\nAsync stack traces are notoriously cryptic — they show the executor's poll loop rather than your logical call chain. Here are the essential debugging tools.\n\n#### tokio-console: Real-Time Task Inspector\n\n[tokio-console](https://github.com/tokio-rs/console) gives you an `htop`-like view of every spawned task: its state, poll duration, waker activity, and resource usage.\n\n```toml\n# Cargo.toml\n[dependencies]\nconsole-subscriber = \"0.4\"\ntokio = { version = \"1\", features = [\"full\", \"tracing\"] }\n```\n\n```rust\n#[tokio::main]\nasync fn main() {\n    console_subscriber::init(); // Replaces the default tracing subscriber\n    // ... rest of your application\n}\n```\n\nThen in another terminal:\n\n```bash\n$ RUSTFLAGS=\"--cfg tokio_unstable\" cargo run   # Required compile-time flag\n$ tokio-console                                # Connects to 127.0.0.1:6669\n```\n\n#### tracing + #[instrument]: Structured Logging for Async\n\nThe [`tracing`](https://docs.rs/tracing) crate understands `Future` lifetimes. Spans stay open across `.await` points, giving you a logical call stack even when the OS thread has moved on:\n\n```rust\nuse tracing::{info, instrument};\n\n#[instrument(skip(db_pool), fields(user_id = %user_id))]\nasync fn handle_request(user_id: u64, db_pool: &Pool) -> Result<Response> {\n    info!(\"looking up user\");\n    let user = db_pool.get_user(user_id).await?;  // span stays open across .await\n    info!(email = %user.email, \"found user\");\n    let orders = fetch_orders(user_id).await?;     // still the same span\n    Ok(build_response(user, orders))\n}\n```\n\nOutput (with `tracing_subscriber::fmt::json()`):\n\n```json\n{\"timestamp\":\"...\",\"level\":\"INFO\",\"span\":{\"name\":\"handle_request\",\"user_id\":\"42\"},\"message\":\"looking up user\"}\n{\"timestamp\":\"...\",\"level\":\"INFO\",\"span\":{\"name\":\"handle_request\",\"user_id\":\"42\"},\"fields\":{\"email\":\"a@b.com\"},\"message\":\"found user\"}\n```\n\n#### Debugging Checklist\n\n| Symptom | Likely Cause | Tool |\n|---------|-------------|------|\n| Task hangs forever | Missing `.await` or deadlocked `Mutex` | `tokio-console` task view |\n| Low throughput | Blocking call on async thread | `tokio-console` poll-time histogram |\n| `Future is not Send` | Non-Send type held across `.await` | Compiler error + `#[instrument]` to locate |\n| Mysterious cancellation | Parent `select!` dropped a branch | `tracing` span lifecycle events |\n\n> **Tip**: Enable `RUSTFLAGS=\"--cfg tokio_unstable\"` to get task-level metrics\n> in tokio-console. This is a compile-time flag, not a runtime one.\n\n### Testing Async Code\n\nAsync code introduces unique testing challenges — you need a runtime, time control, and strategies for testing concurrent behavior.\n\n**Basic async tests** with `#[tokio::test]`:\n\n```rust\n// Cargo.toml\n// [dev-dependencies]\n// tokio = { version = \"1\", features = [\"full\", \"test-util\"] }\n\n#[tokio::test]\nasync fn test_basic_async() {\n    let result = fetch_data().await;\n    assert_eq!(result, \"expected\");\n}\n\n// Single-threaded test (useful for !Send types):\n#[tokio::test(flavor = \"current_thread\")]\nasync fn test_single_threaded() {\n    let rc = std::rc::Rc::new(42);\n    let val = async { *rc }.await;\n    assert_eq!(val, 42);\n}\n\n// Multi-threaded with explicit worker count:\n#[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\nasync fn test_concurrent_behavior() {\n    // Tests race conditions with real concurrency\n    let counter = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));\n    let c1 = counter.clone();\n    let c2 = counter.clone();\n    let (a, b) = tokio::join!(\n        tokio::spawn(async move { c1.fetch_add(1, std::sync::atomic::Ordering::SeqCst) }),\n        tokio::spawn(async move { c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) }),\n    );\n    a.unwrap();\n    b.unwrap();\n    assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 2);\n}\n```\n\n**Time manipulation** — test timeouts without actually waiting:\n\n```rust\nuse tokio::time::{self, Duration, Instant};\n\n#[tokio::test]\nasync fn test_timeout_behavior() {\n    // Pause time — sleep() advances instantly, no real wall-clock delay\n    time::pause();\n\n    let start = Instant::now();\n    time::sleep(Duration::from_secs(3600)).await; // \"waits\" 1 hour — takes 0ms\n    assert!(start.elapsed() >= Duration::from_secs(3600));\n    // Test ran in milliseconds, not an hour!\n}\n\n#[tokio::test]\nasync fn test_retry_timing() {\n    time::pause();\n\n    // Test that our retry logic waits the expected durations\n    let start = Instant::now();\n    let result = retry_with_backoff(|| async {\n        Err::<(), _>(\"simulated failure\")\n    }, 3, Duration::from_secs(1))\n    .await;\n\n    assert!(result.is_err());\n    // 1s + 2s + 4s = 7s of backoff (exponential)\n    assert!(start.elapsed() >= Duration::from_secs(7));\n}\n\n#[tokio::test]\nasync fn test_deadline_exceeded() {\n    time::pause();\n\n    let result = tokio::time::timeout(\n        Duration::from_secs(5),\n        async {\n            // Simulate slow operation\n            time::sleep(Duration::from_secs(10)).await;\n            \"done\"\n        }\n    ).await;\n\n    assert!(result.is_err()); // Timed out\n}\n```\n\n**Mocking async dependencies** — use trait objects or generics:\n\n```rust\n// Define a trait for the dependency:\ntrait Storage {\n    async fn get(&self, key: &str) -> Option<String>;\n    async fn set(&self, key: &str, value: String);\n}\n\n// Production implementation:\nstruct RedisStorage { /* ... */ }\nimpl Storage for RedisStorage {\n    async fn get(&self, key: &str) -> Option<String> {\n        // Real Redis call\n        todo!()\n    }\n    async fn set(&self, key: &str, value: String) {\n        todo!()\n    }\n}\n\n// Test mock:\nstruct MockStorage {\n    data: std::sync::Mutex<std::collections::HashMap<String, String>>,\n}\n\nimpl MockStorage {\n    fn new() -> Self {\n        MockStorage { data: std::sync::Mutex::new(std::collections::HashMap::new()) }\n    }\n}\n\nimpl Storage for MockStorage {\n    async fn get(&self, key: &str) -> Option<String> {\n        self.data.lock().unwrap().get(key).cloned()\n    }\n    async fn set(&self, key: &str, value: String) {\n        self.data.lock().unwrap().insert(key.to_string(), value);\n    }\n}\n\n// Tested function is generic over Storage:\nasync fn cache_lookup<S: Storage>(store: &S, key: &str) -> String {\n    match store.get(key).await {\n        Some(val) => val,\n        None => {\n            let val = \"computed\".to_string();\n            store.set(key, val.clone()).await;\n            val\n        }\n    }\n}\n\n#[tokio::test]\nasync fn test_cache_miss_then_hit() {\n    let mock = MockStorage::new();\n\n    // First call: miss → computes and stores\n    let val = cache_lookup(&mock, \"key1\").await;\n    assert_eq!(val, \"computed\");\n\n    // Second call: hit → returns stored value\n    let val = cache_lookup(&mock, \"key1\").await;\n    assert_eq!(val, \"computed\");\n    assert!(mock.data.lock().unwrap().contains_key(\"key1\"));\n}\n```\n\n**Testing channels and task communication**:\n\n```rust\n#[tokio::test]\nasync fn test_producer_consumer() {\n    let (tx, mut rx) = tokio::sync::mpsc::channel(10);\n\n    tokio::spawn(async move {\n        for i in 0..5 {\n            tx.send(i).await.unwrap();\n        }\n        // tx dropped here — channel closes\n    });\n\n    let mut received = Vec::new();\n    while let Some(val) = rx.recv().await {\n        received.push(val);\n    }\n\n    assert_eq!(received, vec![0, 1, 2, 3, 4]);\n}\n```\n\n| Test Pattern | When to Use | Key Tool |\n|-------------|-------------|----------|\n| `#[tokio::test]` | All async tests | `tokio = { features = [\"macros\", \"rt\"] }` |\n| `time::pause()` | Testing timeouts, retries, periodic tasks | `tokio::time::pause()` |\n| Trait mocking | Testing business logic without I/O | Generic `<S: Storage>` |\n| `current_thread` flavor | Testing `!Send` types or deterministic scheduling | `#[tokio::test(flavor = \"current_thread\")]` |\n| `multi_thread` flavor | Testing race conditions | `#[tokio::test(flavor = \"multi_thread\")]` |\n\n> **Key Takeaways — Common Pitfalls**\n> - Never block the executor — use `spawn_blocking` for CPU/sync work\n> - Never hold a `MutexGuard` across `.await` — scope locks tightly or use `tokio::sync::Mutex`\n> - Cancellation drops the future instantly — use \"cancel-safe\" patterns for partial operations\n> - Use `tokio-console` and `#[tracing::instrument]` for debugging async code\n> - Test async code with `#[tokio::test]` and `time::pause()` for deterministic timing\n\n> **See also:** [Ch 8 — Tokio Deep Dive](ch08-tokio-deep-dive.md) for sync primitives, [Ch 13 — Production Patterns](ch13-production-patterns.md) for graceful shutdown and structured concurrency\n\n***\n\n\n",
+  "contentPlain": "12. Common Pitfalls 🔴 What you'll learn: - 9 common async Rust bugs and how to fix each one - Why blocking the executor is the #1 mistake (and how spawnblocking fixes it) - Cancellation hazards: what happens when a future is dropped mid-await - Debugging: tokio-console, tracing, #[instrument] - Testing: #[tokio::test], time::pause(), trait-based mocking Blocking the Executor The #1 mistake in async Rust: running blocking code on the async executor thread. This starves other tasks. std::thread::sleep vs tokio::time::sleep Holding MutexGuard Across .await When to use which Mutex: - std::sync::Mutex: Short critical sections with no .await inside - tokio::sync::Mutex: When you must hold the lock across .await points - parkinglot::Mutex: Drop-in std replacement, faster, smaller, still no .await Cancellation Hazards Dropping a future cancels it — but this can leave things in an inconsistent state: No Async Drop Rust's Drop trait is synchronous — you cannot .await inside drop(). This is a frequent source of confusion: Best practice: Provide an explicit async fn close(self) method and document that callers should use it. Rely on Drop only as a safety net, not the primary cleanup path. select! Fairness and Starvation Accidental Sequential Execution Trap: let a = fetch(url).await; let b = fetch(url).await; is sequential! The second .await doesn't start until the first finishes. Use join! or spawn for concurrency. Case Study: Debugging a Hung Production Service A real-world scenario: a service handles requests fine for 10 minutes, then stops responding. No errors in logs. CPU at 0%. Diagnosis steps: 1. Attach tokio-console — reveals 200+ tasks stuck in Pending state 2. Check task details — all waiting on the same Mutex::lock().await 3. Root cause — one task held a std::sync::MutexGuard across an .await and panicked, poisoning the mutex. All other tasks now fail on lock().unwrap() The fix: | Before (broken) | After (fixed) | |-----------------|---------------| | std::sync::Mutex | tokio::sync::Mutex | | .lock().unwrap() across .await | Scope lock before .await | | No timeout on lock acquisition | tokio::time::timeout(dur, mutex.lock()) | | No recovery on poisoned mutex | tokio::sync::Mutex doesn't poison | Prevention checklist: - [ ] Use tokio::sync::Mutex if the guard crosses any .await - [ ] Add #[tracing::instrument] to async functions for span tracking - [ ] Run tokio-console in staging to catch hung tasks early - [ ] Add health check endpoints that verify task responsiveness 🏋️ Exercise: Spot the Bugs (click to expand) Challenge: Find all the async pitfalls in this code and fix them. 🔑 Solution Bugs found: 1. Sequential fetches — URLs are fetched one at a time instead of concurrently 2. std::thread::sleep — Blocks the executor thread 3. MutexGuard held across .await — guard is alive when expensiveparse is awaited 4. No concurrency — Should use join! or FuturesUnordered Key takeaway: Often you can restructure async code to eliminate mutexes entirely. Collect results with streams/join, then process. Simpler, faster, no deadlock risk. --- Debugging Async Code Async stack traces are notoriously cryptic — they show the executor's poll loop rather than your logical call chain. Here are the essential debugging tools. tokio-console: Real-Time Task Inspector tokio-console gives you an htop-like view of every spawned task: its state, poll duration, waker activity, and resource usage. Then in another terminal: tracing + #[instrument]: Structured Logging for Async The tracing crate understands Future lifetimes. Spans stay open across .await points, giving you a logical call stack even when the OS thread has moved on: Output (with tracingsubscriber::fmt::json()): Debugging Checklist | Symptom | Likely Cause | Tool | |---------|-------------|------| | Task hangs forever | Missing .await or deadlocked Mutex | tokio-console task view | | Low throughput | Blocking call on async thread | tokio-console poll-time histogram | | Future is not Send | Non-Send type held across .await | Compiler error + #[instrument] to locate | | Mysterious cancellation | Parent select! dropped a branch | tracing span lifecycle events | Tip: Enable RUSTFLAGS=\"--cfg tokiounstable\" to get task-level metrics in tokio-console. This is a compile-time flag, not a runtime one. Testing Async Code Async code introduces unique testing challenges — you need a runtime, time control, and strategies for testing concurrent behavior. Basic async tests with #[tokio::test]: Time manipulation — test timeouts without actually waiting: Mocking async dependencies — use trait objects or generics: Testing channels and task communication: | Test Pattern | When to Use | Key Tool | |-------------|-------------|----------| | #[tokio::test] | All async tests | tokio = { features = [\"macros\", \"rt\"] } | | time::pause() | Testing timeouts, retries, periodic tasks | tokio::time::pause() | | Trait mocking | Testing business logic without I/O | Generic | | currentthread flavor | Testing !Send types or deterministic scheduling | #[tokio::test(flavor = \"currentthread\")] | | multithread flavor | Testing race conditions | #[tokio::test(flavor = \"multithread\")] | Key Takeaways — Common Pitfalls - Never block the executor — use spawnblocking for CPU/sync work - Never hold a MutexGuard across .await — scope locks tightly or use tokio::sync::Mutex - Cancellation drops the future instantly — use \"cancel-safe\" patterns for partial operations - Use tokio-console and #[tracing::instrument] for debugging async code - Test async code with #[tokio::test] and time::pause() for deterministic timing See also: Ch 8 — Tokio Deep Dive for sync primitives, Ch 13 — Production Patterns for graceful shutdown and structured concurrency",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "advanced",
+  "excerpt": "The #1 mistake in async Rust: running blocking code on the async executor thread. This starves other tasks.",
+  "exerciseCount": 1,
+  "externalLinks": [
+    "https://github.com/tokio-rs/console",
+    "https://docs.rs/tracing"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "12-common-pitfalls-",
+      "text": "12. Common Pitfalls 🔴"
+    },
+    {
+      "depth": 2,
+      "slug": "blocking-the-executor",
+      "text": "Blocking the Executor"
+    },
+    {
+      "depth": 3,
+      "slug": "stdthreadsleep-vs-tokiotimesleep",
+      "text": "std::thread::sleep vs tokio::time::sleep"
+    },
+    {
+      "depth": 3,
+      "slug": "holding-mutexguard-across-await",
+      "text": "Holding MutexGuard Across .await"
+    },
+    {
+      "depth": 3,
+      "slug": "cancellation-hazards",
+      "text": "Cancellation Hazards"
+    },
+    {
+      "depth": 3,
+      "slug": "no-async-drop",
+      "text": "No Async Drop"
+    },
+    {
+      "depth": 3,
+      "slug": "select-fairness-and-starvation",
+      "text": "select! Fairness and Starvation"
+    },
+    {
+      "depth": 3,
+      "slug": "accidental-sequential-execution",
+      "text": "Accidental Sequential Execution"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-debugging-a-hung-production-service",
+      "text": "Case Study: Debugging a Hung Production Service"
+    },
+    {
+      "depth": 3,
+      "slug": "debugging-async-code",
+      "text": "Debugging Async Code"
+    },
+    {
+      "depth": 4,
+      "slug": "tokio-console-real-time-task-inspector",
+      "text": "tokio-console: Real-Time Task Inspector"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 4,
+      "slug": "tracing--instrument-structured-logging-for-async",
+      "text": "tracing + #[instrument]: Structured Logging for Async"
+    },
+    {
+      "depth": 4,
+      "slug": "debugging-checklist",
+      "text": "Debugging Checklist"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-async-code",
+      "text": "Testing Async Code"
+    }
+  ],
+  "localLinks": [
+    "/books/async-book/ch08-tokio-deep-dive",
+    "/books/async-book/ch13-production-patterns"
+  ],
+  "mermaidCount": 1,
+  "order": 13,
+  "partTitle": "Part III: Production Async",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 4,
+  "rustBlockCount": 15,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "blocking-the-executor",
+      "text": "Blocking the Executor"
+    },
+    {
+      "depth": 3,
+      "slug": "stdthreadsleep-vs-tokiotimesleep",
+      "text": "std::thread::sleep vs tokio::time::sleep"
+    },
+    {
+      "depth": 3,
+      "slug": "holding-mutexguard-across-await",
+      "text": "Holding MutexGuard Across .await"
+    },
+    {
+      "depth": 3,
+      "slug": "cancellation-hazards",
+      "text": "Cancellation Hazards"
+    },
+    {
+      "depth": 3,
+      "slug": "no-async-drop",
+      "text": "No Async Drop"
+    },
+    {
+      "depth": 3,
+      "slug": "select-fairness-and-starvation",
+      "text": "select! Fairness and Starvation"
+    },
+    {
+      "depth": 3,
+      "slug": "accidental-sequential-execution",
+      "text": "Accidental Sequential Execution"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-debugging-a-hung-production-service",
+      "text": "Case Study: Debugging a Hung Production Service"
+    },
+    {
+      "depth": 3,
+      "slug": "debugging-async-code",
+      "text": "Debugging Async Code"
+    },
+    {
+      "depth": 4,
+      "slug": "tokio-console-real-time-task-inspector",
+      "text": "tokio-console: Real-Time Task Inspector"
+    },
+    {
+      "depth": 4,
+      "slug": "tracing--instrument-structured-logging-for-async",
+      "text": "tracing + #[instrument]: Structured Logging for Async"
+    },
+    {
+      "depth": 4,
+      "slug": "debugging-checklist",
+      "text": "Debugging Checklist"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-async-code",
+      "text": "Testing Async Code"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "async-book/src/ch12-common-pitfalls.md",
+  "summaryLabel": "12. Common Pitfalls",
+  "title": "Common Pitfalls",
+  "titleRaw": "12. Common Pitfalls 🔴",
+  "totalCodeBlockCount": 38,
+  "whatYouWillLearn": [
+    "9 common async Rust bugs and how to fix each one",
+    "Why blocking the executor is the #1 mistake (and how spawn_blocking fixes it)",
+    "Cancellation hazards: what happens when a future is dropped mid-await",
+    "Debugging: tokio-console, tracing, #[instrument]",
+    "Testing: #[tokio::test], time::pause(), trait-based mocking"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 874
+}

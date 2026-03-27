@@ -1,0 +1,144 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch16-capstone-project",
+  "chapterSlug": "ch16-capstone-project",
+  "codeLanguages": [
+    "mermaid",
+    "rust"
+  ],
+  "content": "# Capstone Project: Async Chat Server\n\nThis project integrates patterns from across the book into a single, production-style application. You'll build a **multi-room async chat server** using tokio, channels, streams, graceful shutdown, and proper error handling.\n\n**Estimated time**: 4–6 hours | **Difficulty**: ★★★\n\n> **What you'll practice:**\n> - `tokio::spawn` and the `'static` requirement (Ch 8)\n> - Channels: `mpsc` for messages, `broadcast` for rooms, `watch` for shutdown (Ch 8)\n> - Streams: reading lines from TCP connections (Ch 11)\n> - Common pitfalls: cancellation safety, MutexGuard across `.await` (Ch 12)\n> - Production patterns: graceful shutdown, backpressure (Ch 13)\n> - Async traits for pluggable backends (Ch 10)\n\n## The Problem\n\nBuild a TCP chat server where:\n\n1. **Clients** connect via TCP and join named rooms\n2. **Messages** are broadcast to all clients in the same room\n3. **Commands**: `/join <room>`, `/nick <name>`, `/rooms`, `/quit`\n4. The server shuts down gracefully on Ctrl+C — finishing in-flight messages\n\n```mermaid\ngraph LR\n    C1[\"Client 1<br/>(Alice)\"] -->|TCP| SERVER[\"Chat Server\"]\n    C2[\"Client 2<br/>(Bob)\"] -->|TCP| SERVER\n    C3[\"Client 3<br/>(Carol)\"] -->|TCP| SERVER\n\n    SERVER --> R1[\"#general<br/>broadcast channel\"]\n    SERVER --> R2[\"#rust<br/>broadcast channel\"]\n\n    R1 -->|msg| C1\n    R1 -->|msg| C2\n    R2 -->|msg| C3\n\n    CTRL[\"Ctrl+C\"] -->|watch| SERVER\n\n    style SERVER fill:#e8f4f8,stroke:#2980b9,color:#000\n    style R1 fill:#d4efdf,stroke:#27ae60,color:#000\n    style R2 fill:#d4efdf,stroke:#27ae60,color:#000\n    style CTRL fill:#fadbd8,stroke:#e74c3c,color:#000\n```\n\n## Step 1: Basic TCP Accept Loop\n\nStart with a server that accepts connections and echoes lines back:\n\n```rust\nuse tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};\nuse tokio::net::TcpListener;\n\n#[tokio::main]\nasync fn main() -> anyhow::Result<()> {\n    let listener = TcpListener::bind(\"127.0.0.1:8080\").await?;\n    println!(\"Chat server listening on :8080\");\n\n    loop {\n        let (socket, addr) = listener.accept().await?;\n        println!(\"[{addr}] Connected\");\n\n        tokio::spawn(async move {\n            let (reader, mut writer) = socket.into_split();\n            let mut reader = BufReader::new(reader);\n            let mut line = String::new();\n\n            loop {\n                line.clear();\n                match reader.read_line(&mut line).await {\n                    Ok(0) | Err(_) => break,\n                    Ok(_) => {\n                        let _ = writer.write_all(line.as_bytes()).await;\n                    }\n                }\n            }\n            println!(\"[{addr}] Disconnected\");\n        });\n    }\n}\n```\n\n**Your job**: Verify this compiles and works with `telnet localhost 8080`.\n\n## Step 2: Room State with Broadcast Channels\n\nEach room is a `broadcast::Sender`. All clients in a room subscribe to receive messages.\n\n```rust\nuse std::collections::HashMap;\nuse std::sync::Arc;\nuse tokio::sync::{broadcast, RwLock};\n\ntype RoomMap = Arc<RwLock<HashMap<String, broadcast::Sender<String>>>>;\n\nfn get_or_create_room(rooms: &mut HashMap<String, broadcast::Sender<String>>, name: &str) -> broadcast::Sender<String> {\n    rooms.entry(name.to_string())\n        .or_insert_with(|| {\n            let (tx, _) = broadcast::channel(100); // 100-message buffer\n            tx\n        })\n        .clone()\n}\n```\n\n**Your job**: Implement room state so that:\n- Clients start in `#general`\n- `/join <room>` switches rooms (unsubscribe from old, subscribe to new)\n- Messages are broadcast to all clients in the sender's current room\n\n<details>\n<summary>💡 Hint — Client task structure</summary>\n\nEach client task needs two concurrent loops:\n1. **Read from TCP** → parse commands or broadcast to room\n2. **Read from broadcast receiver** → write to TCP\n\nUse `tokio::select!` to run both:\n\n```rust\nloop {\n    tokio::select! {\n        // Client sent us a line\n        result = reader.read_line(&mut line) => {\n            match result {\n                Ok(0) | Err(_) => break,\n                Ok(_) => {\n                    // Parse command or broadcast message\n                }\n            }\n        }\n        // Room broadcast received\n        result = room_rx.recv() => {\n            match result {\n                Ok(msg) => {\n                    let _ = writer.write_all(msg.as_bytes()).await;\n                }\n                Err(_) => break,\n            }\n        }\n    }\n}\n```\n\n</details>\n\n## Step 3: Commands\n\nImplement the command protocol:\n\n| Command | Action |\n|---------|--------|\n| `/join <room>` | Leave current room, join new room, announce in both |\n| `/nick <name>` | Change display name |\n| `/rooms` | List all active rooms and member counts |\n| `/quit` | Disconnect gracefully |\n| Anything else | Broadcast as a chat message |\n\n**Your job**: Parse commands from the input line. For `/rooms`, you'll need to read from the `RoomMap` — use `RwLock::read()` to avoid blocking other clients.\n\n## Step 4: Graceful Shutdown\n\nAdd Ctrl+C handling so the server:\n1. Stops accepting new connections\n2. Sends \"Server shutting down...\" to all rooms\n3. Waits for in-flight messages to drain\n4. Exits cleanly\n\n```rust\nuse tokio::sync::watch;\n\nlet (shutdown_tx, shutdown_rx) = watch::channel(false);\n\n// In the accept loop:\nloop {\n    tokio::select! {\n        result = listener.accept() => {\n            let (socket, addr) = result?;\n            // spawn client task with shutdown_rx.clone()\n        }\n        _ = tokio::signal::ctrl_c() => {\n            println!(\"Shutdown signal received\");\n            shutdown_tx.send(true)?;\n            break;\n        }\n    }\n}\n```\n\n**Your job**: Add `shutdown_rx.changed()` to each client's `select!` loop so clients exit when shutdown is signaled.\n\n## Step 5: Error Handling and Edge Cases\n\nProduction-harden the server:\n\n1. **Lagging receivers**: `broadcast::recv()` returns `RecvError::Lagged(n)` if a slow client misses messages. Handle it gracefully (log + continue, don't crash).\n2. **Nickname validation**: Reject empty or too-long nicknames.\n3. **Backpressure**: The broadcast channel buffer is bounded (100). If a client can't keep up, they get the `Lagged` error.\n4. **Timeout**: Disconnect clients that are idle for >5 minutes.\n\n```rust\nuse tokio::time::{timeout, Duration};\n\n// Wrap the read in a timeout:\nmatch timeout(Duration::from_secs(300), reader.read_line(&mut line)).await {\n    Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break, // EOF, error, or timeout\n    Ok(Ok(_)) => { /* process line */ }\n}\n```\n\n## Step 6: Integration Test\n\nWrite a test that starts the server, connects two clients, and verifies message delivery:\n\n```rust\n#[tokio::test]\nasync fn two_clients_can_chat() {\n    // Start server in background\n    let server = tokio::spawn(run_server(\"127.0.0.1:0\")); // Port 0 = OS picks\n\n    // Connect two clients\n    let mut client1 = TcpStream::connect(addr).await.unwrap();\n    let mut client2 = TcpStream::connect(addr).await.unwrap();\n\n    // Client 1 sends a message\n    client1.write_all(b\"Hello from client 1\\n\").await.unwrap();\n\n    // Client 2 should receive it\n    let mut buf = vec![0u8; 1024];\n    let n = client2.read(&mut buf).await.unwrap();\n    let msg = String::from_utf8_lossy(&buf[..n]);\n    assert!(msg.contains(\"Hello from client 1\"));\n}\n```\n\n## Evaluation Criteria\n\n| Criterion | Target |\n|-----------|--------|\n| Concurrency | Multiple clients in multiple rooms, no blocking |\n| Correctness | Messages only go to clients in the same room |\n| Graceful shutdown | Ctrl+C drains messages and exits cleanly |\n| Error handling | Lagged receivers, disconnections, timeouts handled |\n| Code organization | Clean separation: accept loop, client task, room state |\n| Testing | At least 2 integration tests |\n\n## Extension Ideas\n\nOnce the basic chat server works, try these enhancements:\n\n1. **Persistent history**: Store last N messages per room; replay to new joiners\n2. **WebSocket support**: Accept both TCP and WebSocket clients using `tokio-tungstenite`\n3. **Rate limiting**: Use `tokio::time::Interval` to limit messages per client per second\n4. **Metrics**: Track connected clients, messages/sec, room count via `prometheus` crate\n5. **TLS**: Add `tokio-rustls` for encrypted connections\n\n***\n",
+  "contentPlain": "Capstone Project: Async Chat Server This project integrates patterns from across the book into a single, production-style application. You'll build a multi-room async chat server using tokio, channels, streams, graceful shutdown, and proper error handling. Estimated time: 4–6 hours | Difficulty: ★★★ What you'll practice: - tokio::spawn and the 'static requirement (Ch 8) - Channels: mpsc for messages, broadcast for rooms, watch for shutdown (Ch 8) - Streams: reading lines from TCP connections (Ch 11) - Common pitfalls: cancellation safety, MutexGuard across .await (Ch 12) - Production patterns: graceful shutdown, backpressure (Ch 13) - Async traits for pluggable backends (Ch 10) The Problem Build a TCP chat server where: 1. Clients connect via TCP and join named rooms 2. Messages are broadcast to all clients in the same room 3. Commands: /join , /nick , /rooms, /quit 4. The server shuts down gracefully on Ctrl+C — finishing in-flight messages Step 1: Basic TCP Accept Loop Start with a server that accepts connections and echoes lines back: Your job: Verify this compiles and works with telnet localhost 8080. Step 2: Room State with Broadcast Channels Each room is a broadcast::Sender. All clients in a room subscribe to receive messages. Your job: Implement room state so that: - Clients start in #general - /join switches rooms (unsubscribe from old, subscribe to new) - Messages are broadcast to all clients in the sender's current room 💡 Hint — Client task structure Each client task needs two concurrent loops: 1. Read from TCP → parse commands or broadcast to room 2. Read from broadcast receiver → write to TCP Use tokio::select! to run both: Step 3: Commands Implement the command protocol: | Command | Action | |---------|--------| | /join | Leave current room, join new room, announce in both | | /nick | Change display name | | /rooms | List all active rooms and member counts | | /quit | Disconnect gracefully | | Anything else | Broadcast as a chat message | Your job: Parse commands from the input line. For /rooms, you'll need to read from the RoomMap — use RwLock::read() to avoid blocking other clients. Step 4: Graceful Shutdown Add Ctrl+C handling so the server: 1. Stops accepting new connections 2. Sends \"Server shutting down...\" to all rooms 3. Waits for in-flight messages to drain 4. Exits cleanly Your job: Add shutdownrx.changed() to each client's select! loop so clients exit when shutdown is signaled. Step 5: Error Handling and Edge Cases Production-harden the server: 1. Lagging receivers: broadcast::recv() returns RecvError::Lagged(n) if a slow client misses messages. Handle it gracefully (log + continue, don't crash). 2. Nickname validation: Reject empty or too-long nicknames. 3. Backpressure: The broadcast channel buffer is bounded (100). If a client can't keep up, they get the Lagged error. 4. Timeout: Disconnect clients that are idle for >5 minutes. Step 6: Integration Test Write a test that starts the server, connects two clients, and verifies message delivery: Evaluation Criteria | Criterion | Target | |-----------|--------| | Concurrency | Multiple clients in multiple rooms, no blocking | | Correctness | Messages only go to clients in the same room | | Graceful shutdown | Ctrl+C drains messages and exits cleanly | | Error handling | Lagged receivers, disconnections, timeouts handled | | Code organization | Clean separation: accept loop, client task, room state | | Testing | At least 2 integration tests | Extension Ideas Once the basic chat server works, try these enhancements: 1. Persistent history: Store last N messages per room; replay to new joiners 2. WebSocket support: Accept both TCP and WebSocket clients using tokio-tungstenite 3. Rate limiting: Use tokio::time::Interval to limit messages per client per second 4. Metrics: Track connected clients, messages/sec, room count via prometheus crate 5. TLS: Add tokio-rustls for encrypted connections",
+  "contentType": "capstone",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "This project integrates patterns from across the book into a single, production-style application. You'll build a multi-room async chat server using tokio, channels, streams, graceful shutdown, and proper error handling.",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "capstone-project-async-chat-server",
+      "text": "Capstone Project: Async Chat Server"
+    },
+    {
+      "depth": 2,
+      "slug": "the-problem",
+      "text": "The Problem"
+    },
+    {
+      "depth": 2,
+      "slug": "step-1-basic-tcp-accept-loop",
+      "text": "Step 1: Basic TCP Accept Loop"
+    },
+    {
+      "depth": 2,
+      "slug": "step-2-room-state-with-broadcast-channels",
+      "text": "Step 2: Room State with Broadcast Channels"
+    },
+    {
+      "depth": 2,
+      "slug": "step-3-commands",
+      "text": "Step 3: Commands"
+    },
+    {
+      "depth": 2,
+      "slug": "step-4-graceful-shutdown",
+      "text": "Step 4: Graceful Shutdown"
+    },
+    {
+      "depth": 2,
+      "slug": "step-5-error-handling-and-edge-cases",
+      "text": "Step 5: Error Handling and Edge Cases"
+    },
+    {
+      "depth": 2,
+      "slug": "step-6-integration-test",
+      "text": "Step 6: Integration Test"
+    },
+    {
+      "depth": 2,
+      "slug": "evaluation-criteria",
+      "text": "Evaluation Criteria"
+    },
+    {
+      "depth": 2,
+      "slug": "extension-ideas",
+      "text": "Extension Ideas"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 17,
+  "partTitle": "Appendices",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 6,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-problem",
+      "text": "The Problem"
+    },
+    {
+      "depth": 2,
+      "slug": "step-1-basic-tcp-accept-loop",
+      "text": "Step 1: Basic TCP Accept Loop"
+    },
+    {
+      "depth": 2,
+      "slug": "step-2-room-state-with-broadcast-channels",
+      "text": "Step 2: Room State with Broadcast Channels"
+    },
+    {
+      "depth": 2,
+      "slug": "step-3-commands",
+      "text": "Step 3: Commands"
+    },
+    {
+      "depth": 2,
+      "slug": "step-4-graceful-shutdown",
+      "text": "Step 4: Graceful Shutdown"
+    },
+    {
+      "depth": 2,
+      "slug": "step-5-error-handling-and-edge-cases",
+      "text": "Step 5: Error Handling and Edge Cases"
+    },
+    {
+      "depth": 2,
+      "slug": "step-6-integration-test",
+      "text": "Step 6: Integration Test"
+    },
+    {
+      "depth": 2,
+      "slug": "evaluation-criteria",
+      "text": "Evaluation Criteria"
+    },
+    {
+      "depth": 2,
+      "slug": "extension-ideas",
+      "text": "Extension Ideas"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "async-book/src/ch16-capstone-project.md",
+  "summaryLabel": "Capstone Project: Async Chat Server",
+  "title": "Capstone Project: Async Chat Server",
+  "titleRaw": "Capstone Project: Async Chat Server",
+  "totalCodeBlockCount": 14,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [
+    "tokio::spawn and the 'static requirement (Ch 8)",
+    "Channels: mpsc for messages, broadcast for rooms, watch for shutdown (Ch 8)",
+    "Streams: reading lines from TCP connections (Ch 11)",
+    "Common pitfalls: cancellation safety, MutexGuard across .await (Ch 12)",
+    "Production patterns: graceful shutdown, backpressure (Ch 13)",
+    "Async traits for pluggable backends (Ch 10)"
+  ],
+  "wordCount": 630
+}

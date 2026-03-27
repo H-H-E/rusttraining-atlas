@@ -1,0 +1,183 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch10-traits",
+  "chapterSlug": "ch10-traits",
+  "codeLanguages": [
+    "rust",
+    "cpp",
+    "mermaid"
+  ],
+  "content": "# Rust traits\n\n> **What you'll learn:** Traits — Rust's answer to interfaces, abstract base classes, and operator overloading. You'll learn how to define traits, implement them for your types, and use dynamic dispatch (`dyn Trait`) vs static dispatch (generics). For C++ developers: traits replace virtual functions, CRTP, and concepts. For C developers: traits are the structured way Rust does polymorphism.\n\n- Rust traits are similar to interfaces in other languages\n    - Traits define methods that must be defined by types that implement the trait.\n```rust\nfn main() {\n    trait Pet {\n        fn speak(&self);\n    }\n    struct Cat;\n    struct Dog;\n    impl Pet for Cat {\n        fn speak(&self) {\n            println!(\"Meow\");\n        }\n    }\n    impl Pet for Dog {\n        fn speak(&self) {\n            println!(\"Woof!\")\n        }\n    }\n    let c = Cat{};\n    let d = Dog{};\n    c.speak();  // There is no \"is a\" relationship between Cat and Dog\n    d.speak(); // There is no \"is a\" relationship between Cat and Dog\n}\n```\n\n## Traits vs C++ Concepts and Interfaces\n\n### Traditional C++ Inheritance vs Rust Traits\n\n```cpp\n// C++ - Inheritance-based polymorphism\nclass Animal {\npublic:\n    virtual void speak() = 0;  // Pure virtual function\n    virtual ~Animal() = default;\n};\n\nclass Cat : public Animal {  // \"Cat IS-A Animal\"\npublic:\n    void speak() override {\n        std::cout << \"Meow\" << std::endl;\n    }\n};\n\nvoid make_sound(Animal* animal) {  // Runtime polymorphism\n    animal->speak();  // Virtual function call\n}\n```\n\n```rust\n// Rust - Composition over inheritance with traits\ntrait Animal {\n    fn speak(&self);\n}\n\nstruct Cat;  // Cat is NOT an Animal, but IMPLEMENTS Animal behavior\n\nimpl Animal for Cat {  // \"Cat CAN-DO Animal behavior\"\n    fn speak(&self) {\n        println!(\"Meow\");\n    }\n}\n\nfn make_sound<T: Animal>(animal: &T) {  // Static polymorphism\n    animal.speak();  // Direct function call (zero cost)\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C++ Object-Oriented Hierarchy\"\n        CPP_ANIMAL[\"Animal<br/>(Abstract base class)\"]\n        CPP_CAT[\"Cat : public Animal<br/>(IS-A relationship)\"]\n        CPP_DOG[\"Dog : public Animal<br/>(IS-A relationship)\"]\n        \n        CPP_ANIMAL --> CPP_CAT\n        CPP_ANIMAL --> CPP_DOG\n        \n        CPP_VTABLE[\"Virtual function table<br/>(Runtime dispatch)\"]\n        CPP_HEAP[\"Often requires<br/>heap allocation\"]\n        CPP_ISSUES[\"[ERROR] Deep inheritance trees<br/>[ERROR] Diamond problem<br/>[ERROR] Runtime overhead<br/>[ERROR] Tight coupling\"]\n    end\n    \n    subgraph \"Rust Trait-Based Composition\"\n        RUST_TRAIT[\"trait Animal<br/>(Behavior definition)\"]\n        RUST_CAT[\"struct Cat<br/>(Data only)\"]\n        RUST_DOG[\"struct Dog<br/>(Data only)\"]\n        \n        RUST_CAT -.->|\"impl Animal for Cat<br/>(CAN-DO behavior)\"| RUST_TRAIT\n        RUST_DOG -.->|\"impl Animal for Dog<br/>(CAN-DO behavior)\"| RUST_TRAIT\n        \n        RUST_STATIC[\"Static dispatch<br/>(Compile-time)\"]\n        RUST_STACK[\"Stack allocation<br/>possible\"]\n        RUST_BENEFITS[\"[OK] No inheritance hierarchy<br/>[OK] Multiple trait impls<br/>[OK] Zero runtime cost<br/>[OK] Loose coupling\"]\n    end\n    \n    style CPP_ISSUES fill:#ff6b6b,color:#000\n    style RUST_BENEFITS fill:#91e5a3,color:#000\n    style CPP_VTABLE fill:#ffa07a,color:#000\n    style RUST_STATIC fill:#91e5a3,color:#000\n```\n\n### Trait Bounds and Generic Constraints\n\n```rust\nuse std::fmt::Display;\nuse std::ops::Add;\n\n// C++ template equivalent (less constrained)\n// template<typename T>\n// T add_and_print(T a, T b) {\n//     // No guarantee T supports + or printing\n//     return a + b;  // Might fail at compile time\n// }\n\n// Rust - explicit trait bounds\nfn add_and_print<T>(a: T, b: T) -> T \nwhere \n    T: Display + Add<Output = T> + Copy,\n{\n    println!(\"Adding {} + {}\", a, b);  // Display trait\n    a + b  // Add trait\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"Generic Constraints Evolution\"\n        UNCONSTRAINED[\"fn process<T>(data: T)<br/>[ERROR] T can be anything\"]\n        SINGLE_BOUND[\"fn process<T: Display>(data: T)<br/>[OK] T must implement Display\"]\n        MULTI_BOUND[\"fn process<T>(data: T)<br/>where T: Display + Clone + Debug<br/>[OK] Multiple requirements\"]\n        \n        UNCONSTRAINED --> SINGLE_BOUND\n        SINGLE_BOUND --> MULTI_BOUND\n    end\n    \n    subgraph \"Trait Bound Syntax\"\n        INLINE[\"fn func<T: Trait>(param: T)\"]\n        WHERE_CLAUSE[\"fn func<T>(param: T)<br/>where T: Trait\"]\n        IMPL_PARAM[\"fn func(param: impl Trait)\"]\n        \n        COMPARISON[\"Inline: Simple cases<br/>Where: Complex bounds<br/>impl: Concise syntax\"]\n    end\n    \n    subgraph \"Compile-time Magic\"\n        GENERIC_FUNC[\"Generic function<br/>with trait bounds\"]\n        TYPE_CHECK[\"Compiler verifies<br/>trait implementations\"]\n        MONOMORPH[\"Monomorphization<br/>(Create specialized versions)\"]\n        OPTIMIZED[\"Fully optimized<br/>machine code\"]\n        \n        GENERIC_FUNC --> TYPE_CHECK\n        TYPE_CHECK --> MONOMORPH\n        MONOMORPH --> OPTIMIZED\n        \n        EXAMPLE[\"add_and_print::<i32><br/>add_and_print::<f64><br/>(Separate functions generated)\"]\n        MONOMORPH --> EXAMPLE\n    end\n    \n    style UNCONSTRAINED fill:#ff6b6b,color:#000\n    style SINGLE_BOUND fill:#ffa07a,color:#000\n    style MULTI_BOUND fill:#91e5a3,color:#000\n    style OPTIMIZED fill:#91e5a3,color:#000\n```\n\n### C++ Operator Overloading → Rust `std::ops` Traits\n\nIn C++, you overload operators by writing free functions or member functions with special names (`operator+`, `operator<<`, `operator[]`, etc.). In Rust, every operator maps to a trait in `std::ops` (or `std::fmt` for output). You **implement the trait** instead of writing a magic-named function.\n\n#### Side-by-side: `+` operator\n\n```cpp\n// C++: operator overloading as a member or free function\nstruct Vec2 {\n    double x, y;\n    Vec2 operator+(const Vec2& rhs) const {\n        return {x + rhs.x, y + rhs.y};\n    }\n};\n\nVec2 a{1.0, 2.0}, b{3.0, 4.0};\nVec2 c = a + b;  // calls a.operator+(b)\n```\n\n```rust\nuse std::ops::Add;\n\n#[derive(Debug, Clone, Copy)]\nstruct Vec2 { x: f64, y: f64 }\n\nimpl Add for Vec2 {\n    type Output = Vec2;                     // Associated type — the result of +\n    fn add(self, rhs: Vec2) -> Vec2 {\n        Vec2 { x: self.x + rhs.x, y: self.y + rhs.y }\n    }\n}\n\nlet a = Vec2 { x: 1.0, y: 2.0 };\nlet b = Vec2 { x: 3.0, y: 4.0 };\nlet c = a + b;  // calls <Vec2 as Add>::add(a, b)\nprintln!(\"{c:?}\"); // Vec2 { x: 4.0, y: 6.0 }\n```\n\n#### Key differences from C++\n\n| Aspect | C++ | Rust |\n|--------|-----|------|\n| **Mechanism** | Magic function names (`operator+`) | Implement a trait (`impl Add for T`) |\n| **Discovery** | Grep for `operator+` or read the header | Look at trait impls — IDE support excellent |\n| **Return type** | Free choice | Fixed by the `Output` associated type |\n| **Receiver** | Usually takes `const T&` (borrows) | Takes `self` by value (moves!) by default |\n| **Symmetry** | Can write `impl operator+(int, Vec2)` | Must add `impl Add<Vec2> for i32` (foreign trait rules apply) |\n| **`<<` for printing** | `operator<<(ostream&, T)` — overload for *any* stream | `impl fmt::Display for T` — one canonical `to_string` representation |\n\n#### The `self` by value gotcha\n\nIn Rust, `Add::add(self, rhs)` takes `self` **by value**. For `Copy` types (like `Vec2` above, which derives `Copy`) this is fine — the compiler copies. But for non-`Copy` types, `+` **consumes** the operands:\n\n```rust\nlet s1 = String::from(\"hello \");\nlet s2 = String::from(\"world\");\nlet s3 = s1 + &s2;  // s1 is MOVED into s3!\n// println!(\"{s1}\");  // ❌ Compile error: value used after move\nprintln!(\"{s2}\");     // ✅ s2 was only borrowed (&s2)\n```\n\nThis is why `String + &str` works but `&str + &str` does not — `Add` is only implemented for `String + &str`, consuming the left-hand `String` to reuse its buffer. This has no C++ analogue: `std::string::operator+` always creates a new string.\n\n#### Full mapping: C++ operators → Rust traits\n\n| C++ Operator | Rust Trait | Notes |\n|-------------|-----------|-------|\n| `operator+` | `std::ops::Add` | `Output` associated type |\n| `operator-` | `std::ops::Sub` | |\n| `operator*` | `std::ops::Mul` | Not pointer deref — that's `Deref` |\n| `operator/` | `std::ops::Div` | |\n| `operator%` | `std::ops::Rem` | |\n| `operator-` (unary) | `std::ops::Neg` | |\n| `operator!` / `operator~` | `std::ops::Not` | Rust uses `!` for both logical and bitwise NOT (no `~` operator) |\n| `operator&`, `\\|`, `^` | `BitAnd`, `BitOr`, `BitXor` | |\n| `operator<<`, `>>` (shift) | `Shl`, `Shr` | NOT stream I/O! |\n| `operator+=` | `std::ops::AddAssign` | Takes `&mut self` (not `self`) |\n| `operator[]` | `std::ops::Index` / `IndexMut` | Returns `&Output` / `&mut Output` |\n| `operator()` | `Fn` / `FnMut` / `FnOnce` | Closures implement these; you cannot `impl Fn` directly |\n| `operator==` | `PartialEq` (+ `Eq`) | In `std::cmp`, not `std::ops` |\n| `operator<` | `PartialOrd` (+ `Ord`) | In `std::cmp` |\n| `operator<<` (stream) | `fmt::Display` | `println!(\"{}\", x)` |\n| `operator<<` (debug) | `fmt::Debug` | `println!(\"{:?}\", x)` |\n| `operator bool` | No direct equivalent | Use `impl From<T> for bool` or a named method like `.is_empty()` |\n| `operator T()` (implicit conversion) | No implicit conversions | Use `From`/`Into` traits (explicit) |\n\n#### Guardrails: what Rust prevents\n\n1. **No implicit conversions**: C++ `operator int()` can cause silent, surprising casts. Rust has no implicit conversion operators — use `From`/`Into` and call `.into()` explicitly.\n2. **No overloading `&&` / `||`**: C++ allows it (breaking short-circuit semantics!). Rust does not.\n3. **No overloading `=`**: Assignment is always a move or copy, never user-defined. Compound assignment (`+=`) IS overloadable via `AddAssign`, etc.\n4. **No overloading `,`**: C++ allows `operator,()` — one of the most infamous C++ footguns. Rust does not.\n5. **No overloading `&` (address-of)**: Another C++ footgun (`std::addressof` exists to work around it). Rust's `&` always means \"borrow.\"\n6. **Coherence rules**: You can only implement `Add<Foreign>` for your own type, or `Add<YourType>` for a foreign type — never `Add<Foreign>` for `Foreign`. This prevents conflicting operator definitions across crates.\n\n> **Bottom line**: In C++, operator overloading is powerful but largely unregulated — you can overload almost anything, including comma and address-of, and implicit conversions can trigger silently. Rust gives you the same expressiveness for arithmetic and comparison operators via traits, but **blocks the historically dangerous overloads** and forces all conversions to be explicit.\n\n----\n# Rust traits\n- Rust allows implementing a user defined trait on even built-in types like u32 in this example. However, either the trait or the type must belong to the crate\n```rust\ntrait IsSecret {\n  fn is_secret(&self);\n}\n// The IsSecret trait belongs to the crate, so we are OK\nimpl IsSecret for u32 {\n  fn is_secret(&self) {\n      if *self == 42 {\n          println!(\"Is secret of life\");\n      }\n  }\n}\n\nfn main() {\n  42u32.is_secret();\n  43u32.is_secret();\n}\n```\n\n\n# Rust traits\n- Traits support interface inheritance and default implementations\n```rust\ntrait Animal {\n  // Default implementation\n  fn is_mammal(&self) -> bool {\n    true\n  }\n}\ntrait Feline : Animal {\n  // Default implementation\n  fn is_feline(&self) -> bool {\n    true\n  }\n}\n\nstruct Cat;\n// Use default implementations. Note that all traits for the supertrait must be individually implemented\nimpl Feline for Cat {}\nimpl Animal for Cat {}\nfn main() {\n  let c = Cat{};\n  println!(\"{} {}\", c.is_mammal(), c.is_feline());\n}\n```\n----\n# Exercise: Logger trait implementation\n\n🟡 **Intermediate**\n\n- Implement a ```Log trait``` with a single method called log() that accepts a u64\n    - Implement two different loggers ```SimpleLogger``` and ```ComplexLogger``` that implement the ```Log trait```. One should output \"Simple logger\" with the ```u64``` and the other should output \"Complex logger\" with the ```u64``` \n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\ntrait Log {\n    fn log(&self, value: u64);\n}\n\nstruct SimpleLogger;\nstruct ComplexLogger;\n\nimpl Log for SimpleLogger {\n    fn log(&self, value: u64) {\n        println!(\"Simple logger: {value}\");\n    }\n}\n\nimpl Log for ComplexLogger {\n    fn log(&self, value: u64) {\n        println!(\"Complex logger: {value} (hex: 0x{value:x}, binary: {value:b})\");\n    }\n}\n\nfn main() {\n    let simple = SimpleLogger;\n    let complex = ComplexLogger;\n    simple.log(42);\n    complex.log(42);\n}\n// Output:\n// Simple logger: 42\n// Complex logger: 42 (hex: 0x2a, binary: 101010)\n```\n\n</details>\n\n----\n# Rust trait associated types\n```rust\n#[derive(Debug)]\nstruct Small(u32);\n#[derive(Debug)]\nstruct Big(u32);\ntrait Double {\n    type T;\n    fn double(&self) -> Self::T;\n}\n\nimpl Double for Small {\n    type T = Big;\n    fn double(&self) -> Self::T {\n        Big(self.0 * 2)\n    }\n}\nfn main() {\n    let a = Small(42);\n    println!(\"{:?}\", a.double());\n}\n```\n\n# Rust trait impl\n- ```impl``` can be used with traits to accept any type that implements a trait\n```rust\ntrait Pet {\n    fn speak(&self);\n}\nstruct Dog {}\nstruct Cat {}\nimpl Pet for Dog {\n    fn speak(&self) {println!(\"Woof!\")}\n}\nimpl Pet for Cat {\n    fn speak(&self) {println!(\"Meow\")}\n}\nfn pet_speak(p: &impl Pet) {\n    p.speak();\n}\nfn main() {\n    let c = Cat {};\n    let d = Dog {};\n    pet_speak(&c);\n    pet_speak(&d);\n}\n```\n\n# Rust trait impl\n- ```impl``` can be also be used be used in a return value\n```rust\ntrait Pet {}\nstruct Dog;\nstruct Cat;\nimpl Pet for Cat {}\nimpl Pet for Dog {}\nfn cat_as_pet() -> impl Pet {\n    let c = Cat {};\n    c\n}\nfn dog_as_pet() -> impl Pet {\n    let d = Dog {};\n    d\n}\nfn main() {\n    let p = cat_as_pet();\n    let d = dog_as_pet();\n}\n```\n----\n# Rust dynamic traits\n- Dynamic traits can be used to invoke the trait functionality without knowing the underlying type. This is known as ```type erasure``` \n```rust\ntrait Pet {\n    fn speak(&self);\n}\nstruct Dog {}\nstruct Cat {x: u32}\nimpl Pet for Dog {\n    fn speak(&self) {println!(\"Woof!\")}\n}\nimpl Pet for Cat {\n    fn speak(&self) {println!(\"Meow\")}\n}\nfn pet_speak(p: &dyn Pet) {\n    p.speak();\n}\nfn main() {\n    let c = Cat {x: 42};\n    let d = Dog {};\n    pet_speak(&c);\n    pet_speak(&d);\n}\n```\n----\n\n## Choosing Between `impl Trait`, `dyn Trait`, and Enums\n\nThese three approaches all achieve polymorphism but with different trade-offs:\n\n| Approach | Dispatch | Performance | Heterogeneous collections? | When to use |\n|----------|----------|-------------|---------------------------|-------------|\n| `impl Trait` / generics | Static (monomorphized) | Zero-cost — inlined at compile time | No — each slot has one concrete type | Default choice. Function arguments, return types |\n| `dyn Trait` | Dynamic (vtable) | Small overhead per call (~1 pointer indirection) | Yes — `Vec<Box<dyn Trait>>` | When you need mixed types in a collection, or plugin-style extensibility |\n| `enum` | Match | Zero-cost — known variants at compile time | Yes — but only known variants | When the set of variants is **closed** and known at compile time |\n\n```rust\ntrait Shape {\n    fn area(&self) -> f64;\n}\nstruct Circle { radius: f64 }\nstruct Rect { w: f64, h: f64 }\nimpl Shape for Circle { fn area(&self) -> f64 { std::f64::consts::PI * self.radius * self.radius } }\nimpl Shape for Rect   { fn area(&self) -> f64 { self.w * self.h } }\n\n// Static dispatch — compiler generates separate code for each type\nfn print_area(s: &impl Shape) { println!(\"{}\", s.area()); }\n\n// Dynamic dispatch — one function, works with any Shape behind a pointer\nfn print_area_dyn(s: &dyn Shape) { println!(\"{}\", s.area()); }\n\n// Enum — closed set, no trait needed\nenum ShapeEnum { Circle(f64), Rect(f64, f64) }\nimpl ShapeEnum {\n    fn area(&self) -> f64 {\n        match self {\n            ShapeEnum::Circle(r) => std::f64::consts::PI * r * r,\n            ShapeEnum::Rect(w, h) => w * h,\n        }\n    }\n}\n```\n\n> **For C++ developers:** `impl Trait` is like C++ templates (monomorphized, zero-cost). `dyn Trait` is like C++ virtual functions (vtable dispatch). Rust enums with `match` are like `std::variant` with `std::visit` — but exhaustive matching is enforced by the compiler.\n\n> **Rule of thumb**: Start with `impl Trait` (static dispatch). Reach for `dyn Trait` only when you need heterogeneous collections or can't know the concrete type at compile time. Use `enum` when you own all the variants.\n\n",
+  "contentPlain": "Rust traits What you'll learn: Traits — Rust's answer to interfaces, abstract base classes, and operator overloading. You'll learn how to define traits, implement them for your types, and use dynamic dispatch (dyn Trait) vs static dispatch (generics). For C++ developers: traits replace virtual functions, CRTP, and concepts. For C developers: traits are the structured way Rust does polymorphism. - Rust traits are similar to interfaces in other languages - Traits define methods that must be defined by types that implement the trait. Traits vs C++ Concepts and Interfaces Traditional C++ Inheritance vs Rust Traits Trait Bounds and Generic Constraints C++ Operator Overloading → Rust std::ops Traits In C++, you overload operators by writing free functions or member functions with special names (operator+, operator for i32 (foreign trait rules apply) | | > (shift) | Shl, Shr | NOT stream I/O! | | operator+= | std::ops::AddAssign | Takes &mut self (not self) | | operator[] | std::ops::Index / IndexMut | Returns &Output / &mut Output | | operator() | Fn / FnMut / FnOnce | Closures implement these; you cannot impl Fn directly | | operator== | PartialEq (+ Eq) | In std::cmp, not std::ops | | operator for bool or a named method like .isempty() | | operator T() (implicit conversion) | No implicit conversions | Use From/Into traits (explicit) | Guardrails: what Rust prevents 1. No implicit conversions: C++ operator int() can cause silent, surprising casts. Rust has no implicit conversion operators — use From/Into and call .into() explicitly. 2. No overloading && / ||: C++ allows it (breaking short-circuit semantics!). Rust does not. 3. No overloading =: Assignment is always a move or copy, never user-defined. Compound assignment (+=) IS overloadable via AddAssign, etc. 4. No overloading ,: C++ allows operator,() — one of the most infamous C++ footguns. Rust does not. 5. No overloading & (address-of): Another C++ footgun (std::addressof exists to work around it). Rust's & always means \"borrow.\" 6. Coherence rules: You can only implement Add for your own type, or Add for a foreign type — never Add for Foreign. This prevents conflicting operator definitions across crates. Bottom line: In C++, operator overloading is powerful but largely unregulated — you can overload almost anything, including comma and address-of, and implicit conversions can trigger silently. Rust gives you the same expressiveness for arithmetic and comparison operators via traits, but blocks the historically dangerous overloads and forces all conversions to be explicit. ---- Rust traits - Rust allows implementing a user defined trait on even built-in types like u32 in this example. However, either the trait or the type must belong to the crate Rust traits - Traits support interface inheritance and default implementations ---- Exercise: Logger trait implementation 🟡 Intermediate - Implement a with a single method called log() that accepts a u64 - Implement two different loggers and that implement the . One should output \"Simple logger\" with the and the other should output \"Complex logger\" with the Solution (click to expand) ---- Rust trait associated types Rust trait impl - can be used with traits to accept any type that implements a trait Rust trait impl - can be also be used be used in a return value ---- Rust dynamic traits - Dynamic traits can be used to invoke the trait functionality without knowing the underlying type. This is known as ---- Choosing Between impl Trait, dyn Trait, and Enums These three approaches all achieve polymorphism but with different trade-offs: | Approach | Dispatch | Performance | Heterogeneous collections? | When to use | |----------|----------|-------------|---------------------------|-------------| | impl Trait / generics | Static (monomorphized) | Zero-cost — inlined at compile time | No — each slot has one concrete type | Default choice. Function arguments, return types | | dyn Trait | Dynamic (vtable) | Small overhead per call (1 pointer indirection) | Yes — Vec > | When you need mixed types in a collection, or plugin-style extensibility | | enum | Match | Zero-cost — known variants at compile time | Yes — but only known variants | When the set of variants is closed and known at compile time | For C++ developers: impl Trait is like C++ templates (monomorphized, zero-cost). dyn Trait is like C++ virtual functions (vtable dispatch). Rust enums with match are like std::variant with std::visit — but exhaustive matching is enforced by the compiler. Rule of thumb: Start with impl Trait (static dispatch). Reach for dyn Trait only when you need heterogeneous collections or can't know the concrete type at compile time. Use enum when you own all the variants.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "fn main() {",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-traits",
+      "text": "Rust traits"
+    },
+    {
+      "depth": 2,
+      "slug": "traits-vs-c-concepts-and-interfaces",
+      "text": "Traits vs C++ Concepts and Interfaces"
+    },
+    {
+      "depth": 3,
+      "slug": "traditional-c-inheritance-vs-rust-traits",
+      "text": "Traditional C++ Inheritance vs Rust Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-bounds-and-generic-constraints",
+      "text": "Trait Bounds and Generic Constraints"
+    },
+    {
+      "depth": 3,
+      "slug": "c-operator-overloading--rust-stdops-traits",
+      "text": "C++ Operator Overloading → Rust std::ops Traits"
+    },
+    {
+      "depth": 4,
+      "slug": "side-by-side--operator",
+      "text": "Side-by-side: + operator"
+    },
+    {
+      "depth": 4,
+      "slug": "key-differences-from-c",
+      "text": "Key differences from C++"
+    },
+    {
+      "depth": 4,
+      "slug": "the-self-by-value-gotcha",
+      "text": "The self by value gotcha"
+    },
+    {
+      "depth": 4,
+      "slug": "full-mapping-c-operators--rust-traits",
+      "text": "Full mapping: C++ operators → Rust traits"
+    },
+    {
+      "depth": 4,
+      "slug": "guardrails-what-rust-prevents",
+      "text": "Guardrails: what Rust prevents"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-traits-1",
+      "text": "Rust traits"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-traits-2",
+      "text": "Rust traits"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-logger-trait-implementation",
+      "text": "Exercise: Logger trait implementation"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-trait-associated-types",
+      "text": "Rust trait associated types"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-trait-impl",
+      "text": "Rust trait impl"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-trait-impl-1",
+      "text": "Rust trait impl"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-dynamic-traits",
+      "text": "Rust dynamic traits"
+    },
+    {
+      "depth": 2,
+      "slug": "choosing-between-impl-trait-dyn-trait-and-enums",
+      "text": "Choosing Between impl Trait, dyn Trait, and Enums"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 2,
+  "order": 16,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 13,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "traits-vs-c-concepts-and-interfaces",
+      "text": "Traits vs C++ Concepts and Interfaces"
+    },
+    {
+      "depth": 3,
+      "slug": "traditional-c-inheritance-vs-rust-traits",
+      "text": "Traditional C++ Inheritance vs Rust Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "trait-bounds-and-generic-constraints",
+      "text": "Trait Bounds and Generic Constraints"
+    },
+    {
+      "depth": 3,
+      "slug": "c-operator-overloading--rust-stdops-traits",
+      "text": "C++ Operator Overloading → Rust std::ops Traits"
+    },
+    {
+      "depth": 4,
+      "slug": "side-by-side--operator",
+      "text": "Side-by-side: + operator"
+    },
+    {
+      "depth": 4,
+      "slug": "key-differences-from-c",
+      "text": "Key differences from C++"
+    },
+    {
+      "depth": 4,
+      "slug": "the-self-by-value-gotcha",
+      "text": "The self by value gotcha"
+    },
+    {
+      "depth": 4,
+      "slug": "full-mapping-c-operators--rust-traits",
+      "text": "Full mapping: C++ operators → Rust traits"
+    },
+    {
+      "depth": 4,
+      "slug": "guardrails-what-rust-prevents",
+      "text": "Guardrails: what Rust prevents"
+    },
+    {
+      "depth": 2,
+      "slug": "choosing-between-impl-trait-dyn-trait-and-enums",
+      "text": "Choosing Between impl Trait, dyn Trait, and Enums"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "c-cpp-book/src/ch10-traits.md",
+  "summaryLabel": "10. Traits",
+  "title": "Rust traits",
+  "titleRaw": "Rust traits",
+  "totalCodeBlockCount": 34,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 765
+}

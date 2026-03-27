@@ -1,0 +1,138 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch12-1-iterator-power-tools",
+  "chapterSlug": "ch12-1-iterator-power-tools",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "## Iterator Power Tools Reference\n\n> **What you'll learn:** Advanced iterator combinators beyond `filter`/`map`/`collect` — `enumerate`, `zip`, `chain`, `flat_map`, `scan`, `windows`, and `chunks`. Essential for replacing C-style indexed `for` loops with safe, expressive Rust iterators.\n\nThe basic `filter`/`map`/`collect` chain covers many cases, but Rust's iterator library\nis far richer. This section covers the tools you'll reach for daily — especially when\ntranslating C loops that manually track indices, accumulate results, or process\ndata in fixed-size chunks.\n\n### Quick Reference Table\n\n| Method | C Equivalent | What it does | Returns |\n|--------|-------------|-------------|---------|\n| `enumerate()` | `for (int i=0; ...)` | Pairs each element with its index | `(usize, T)` |\n| `zip(other)` | Parallel arrays with same index | Pairs elements from two iterators | `(A, B)` |\n| `chain(other)` | Process array1 then array2 | Concatenates two iterators | `T` |\n| `flat_map(f)` | Nested loops | Maps then flattens one level | `U` |\n| `windows(n)` | `for (int i=0; i<len-n+1; i++) &arr[i..i+n]` | Overlapping slices of size `n` | `&[T]` |\n| `chunks(n)` | Process `n` elements at a time | Non-overlapping slices of size `n` | `&[T]` |\n| `fold(init, f)` | `int acc = init; for (...) acc = f(acc, x);` | Reduce to single value | `Acc` |\n| `scan(init, f)` | Running accumulator with output | Like `fold` but yields intermediate results | `Option<B>` |\n| `take(n)` / `skip(n)` | Start loop at offset / limit | First `n` / skip first `n` elements | `T` |\n| `take_while(f)` / `skip_while(f)` | `while (pred) {...}` | Take/skip while predicate holds | `T` |\n| `peekable()` | Lookahead with `arr[i+1]` | Allows `.peek()` without consuming | `T` |\n| `step_by(n)` | `for (i=0; i<len; i+=n)` | Take every nth element | `T` |\n| `unzip()` | Split parallel arrays | Collect pairs into two collections | `(A, B)` |\n| `sum()` / `product()` | Accumulate sum/product | Reduce with `+` or `*` | `T` |\n| `min()` / `max()` | Find extremes | Return `Option<T>` | `Option<T>` |\n| `any(f)` / `all(f)` | `bool found = false; for (...) ...` | Short-circuit boolean search | `bool` |\n| `position(f)` | `for (i=0; ...) if (pred) return i;` | Index of first match | `Option<usize>` |\n\n### `enumerate` — Index + Value (replaces C index loops)\n\n```rust\nfn main() {\n    let sensors = [\"GPU_TEMP\", \"CPU_TEMP\", \"FAN_RPM\", \"PSU_WATT\"];\n\n    // C style: for (int i = 0; i < 4; i++) printf(\"[%d] %s\\n\", i, sensors[i]);\n    for (i, name) in sensors.iter().enumerate() {\n        println!(\"[{i}] {name}\");\n    }\n\n    // Find the index of a specific sensor\n    let gpu_idx = sensors.iter().position(|&s| s == \"GPU_TEMP\");\n    println!(\"GPU sensor at index: {gpu_idx:?}\");  // Some(0)\n}\n```\n\n### `zip` — Parallel Iteration (replaces parallel array loops)\n\n```rust\nfn main() {\n    let names = [\"accel_diag\", \"nic_diag\", \"cpu_diag\"];\n    let statuses = [true, false, true];\n    let durations_ms = [1200, 850, 3400];\n\n    // C: for (int i=0; i<3; i++) printf(\"%s: %s (%d ms)\\n\", names[i], ...);\n    for ((name, passed), ms) in names.iter().zip(&statuses).zip(&durations_ms) {\n        let status = if *passed { \"PASS\" } else { \"FAIL\" };\n        println!(\"{name}: {status} ({ms} ms)\");\n    }\n}\n```\n\n### `chain` — Concatenate Iterators\n\n```rust\nfn main() {\n    let critical = vec![\"ECC error\", \"Thermal shutdown\"];\n    let warnings = vec![\"Link degraded\", \"Fan slow\"];\n\n    // Process all events in priority order\n    let all_events: Vec<_> = critical.iter().chain(warnings.iter()).collect();\n    println!(\"{all_events:?}\");\n    // [\"ECC error\", \"Thermal shutdown\", \"Link degraded\", \"Fan slow\"]\n}\n```\n\n### `flat_map` — Flatten Nested Results\n\n```rust\nfn main() {\n    let lines = vec![\"gpu:42:ok\", \"nic:99:fail\", \"cpu:7:ok\"];\n\n    // Extract all numeric values from colon-separated lines\n    let numbers: Vec<u32> = lines.iter()\n        .flat_map(|line| line.split(':'))\n        .filter_map(|token| token.parse::<u32>().ok())\n        .collect();\n    println!(\"{numbers:?}\");  // [42, 99, 7]\n}\n```\n\n### `windows` and `chunks` — Sliding and Fixed-Size Groups\n\n```rust\nfn main() {\n    let temps = [65, 68, 72, 71, 75, 80, 78, 76];\n\n    // windows(3): overlapping groups of 3 (like a sliding average)\n    // C: for (int i = 0; i <= len-3; i++) avg(arr[i], arr[i+1], arr[i+2]);\n    let moving_avg: Vec<f64> = temps.windows(3)\n        .map(|w| w.iter().sum::<i32>() as f64 / 3.0)\n        .collect();\n    println!(\"Moving avg: {moving_avg:.1?}\");\n\n    // chunks(2): non-overlapping groups of 2\n    // C: for (int i = 0; i < len; i += 2) process(arr[i], arr[i+1]);\n    for pair in temps.chunks(2) {\n        println!(\"Chunk: {pair:?}\");\n    }\n\n    // chunks_exact(2): same but panics if remainder exists\n    // Also: .remainder() gives leftover elements\n}\n```\n\n### `fold` and `scan` — Accumulation\n\n```rust\nfn main() {\n    let values = [10, 20, 30, 40, 50];\n\n    // fold: single final result (like C's accumulator loop)\n    let sum = values.iter().fold(0, |acc, &x| acc + x);\n    println!(\"Sum: {sum}\");  // 150\n\n    // Build a string with fold\n    let csv = values.iter()\n        .fold(String::new(), |acc, x| {\n            if acc.is_empty() { format!(\"{x}\") }\n            else { format!(\"{acc},{x}\") }\n        });\n    println!(\"CSV: {csv}\");  // \"10,20,30,40,50\"\n\n    // scan: like fold but yields intermediate results\n    let running_sum: Vec<i32> = values.iter()\n        .scan(0, |state, &x| {\n            *state += x;\n            Some(*state)\n        })\n        .collect();\n    println!(\"Running sum: {running_sum:?}\");  // [10, 30, 60, 100, 150]\n}\n```\n\n### Exercise: Sensor Data Pipeline\n\nGiven raw sensor readings (one per line, format `\"sensor_name:value:unit\"`), write an\niterator pipeline that:\n1. Parses each line into `(name, f64, unit)`\n2. Filters out readings below a threshold\n3. Groups by sensor name using `fold` into a `HashMap`\n4. Prints the average reading per sensor\n\n```rust\n// Starter code\nfn main() {\n    let raw_data = vec![\n        \"gpu_temp:72.5:C\",\n        \"cpu_temp:65.0:C\",\n        \"gpu_temp:74.2:C\",\n        \"fan_rpm:1200.0:RPM\",\n        \"cpu_temp:63.8:C\",\n        \"gpu_temp:80.1:C\",\n        \"fan_rpm:1150.0:RPM\",\n    ];\n    let threshold = 70.0;\n    // TODO: Parse, filter values >= threshold, group by name, compute averages\n}\n```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nuse std::collections::HashMap;\n\nfn main() {\n    let raw_data = vec![\n        \"gpu_temp:72.5:C\",\n        \"cpu_temp:65.0:C\",\n        \"gpu_temp:74.2:C\",\n        \"fan_rpm:1200.0:RPM\",\n        \"cpu_temp:63.8:C\",\n        \"gpu_temp:80.1:C\",\n        \"fan_rpm:1150.0:RPM\",\n    ];\n    let threshold = 70.0;\n\n    // Parse → filter → group → average\n    let grouped = raw_data.iter()\n        .filter_map(|line| {\n            let parts: Vec<&str> = line.splitn(3, ':').collect();\n            if parts.len() == 3 {\n                let value: f64 = parts[1].parse().ok()?;\n                Some((parts[0], value, parts[2]))\n            } else {\n                None\n            }\n        })\n        .filter(|(_, value, _)| *value >= threshold)\n        .fold(HashMap::<&str, Vec<f64>>::new(), |mut acc, (name, value, _)| {\n            acc.entry(name).or_default().push(value);\n            acc\n        });\n\n    for (name, values) in &grouped {\n        let avg = values.iter().sum::<f64>() / values.len() as f64;\n        println!(\"{name}: avg={avg:.1} ({} readings)\", values.len());\n    }\n}\n// Output (order may vary):\n// gpu_temp: avg=75.6 (3 readings)\n// fan_rpm: avg=1175.0 (2 readings)\n```\n\n</details>\n\n\n# Rust iterators\n- The ```Iterator``` trait is used to implement iteration over user defined types (https://doc.rust-lang.org/std/iter/trait.IntoIterator.html)\n    - In the example, we'll implement an iterator for the Fibonacci sequence, which starts with 1, 1, 2, ... and the successor is the sum of the previous two numbers\n    - The ```associated type``` in the ```Iterator``` (```type Item = u32;```) defines the output type from our iterator (```u32```)\n    - The ```next()``` method simply contains the logic for implementing our iterator. In this case, all state information is available in the ```Fibonacci``` structure\n    - We could have implemented another trait called ```IntoIterator``` to implement the ```into_iter()``` method for more specialized iterators\n    - https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&gist=ab367dc2611e1b5a0bf98f1185b38f3f\n\n\n",
+  "contentPlain": "Iterator Power Tools Reference What you'll learn: Advanced iterator combinators beyond filter/map/collect — enumerate, zip, chain, flatmap, scan, windows, and chunks. Essential for replacing C-style indexed for loops with safe, expressive Rust iterators. The basic filter/map/collect chain covers many cases, but Rust's iterator library is far richer. This section covers the tools you'll reach for daily — especially when translating C loops that manually track indices, accumulate results, or process data in fixed-size chunks. Quick Reference Table | Method | C Equivalent | What it does | Returns | |--------|-------------|-------------|---------| | enumerate() | for (int i=0; ...) | Pairs each element with its index | (usize, T) | | zip(other) | Parallel arrays with same index | Pairs elements from two iterators | (A, B) | | chain(other) | Process array1 then array2 | Concatenates two iterators | T | | flatmap(f) | Nested loops | Maps then flattens one level | U | | windows(n) | for (int i=0; i | | take(n) / skip(n) | Start loop at offset / limit | First n / skip first n elements | T | | takewhile(f) / skipwhile(f) | while (pred) {...} | Take/skip while predicate holds | T | | peekable() | Lookahead with arr[i+1] | Allows .peek() without consuming | T | | stepby(n) | for (i=0; i | Option | | any(f) / all(f) | bool found = false; for (...) ... | Short-circuit boolean search | bool | | position(f) | for (i=0; ...) if (pred) return i; | Index of first match | Option | enumerate — Index + Value (replaces C index loops) zip — Parallel Iteration (replaces parallel array loops) chain — Concatenate Iterators flatmap — Flatten Nested Results windows and chunks — Sliding and Fixed-Size Groups fold and scan — Accumulation Exercise: Sensor Data Pipeline Given raw sensor readings (one per line, format \"sensorname:value:unit\"), write an iterator pipeline that: 1. Parses each line into (name, f64, unit) 2. Filters out readings below a threshold 3. Groups by sensor name using fold into a HashMap 4. Prints the average reading per sensor Solution (click to expand) Rust iterators - The trait is used to implement iteration over user defined types (https://doc.rust-lang.org/std/iter/trait.IntoIterator.html) - In the example, we'll implement an iterator for the Fibonacci sequence, which starts with 1, 1, 2, ... and the successor is the sum of the previous two numbers - The in the ( ) defines the output type from our iterator ( ) - The method simply contains the logic for implementing our iterator. In this case, all state information is available in the structure - We could have implemented another trait called to implement the method for more specialized iterators - https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&gist=ab367dc2611e1b5a0bf98f1185b38f3f",
+  "contentType": "reference",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "The basic filter/map/collect chain covers many cases, but Rust's iterator library",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "iterator-power-tools-reference",
+      "text": "Iterator Power Tools Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-table",
+      "text": "Quick Reference Table"
+    },
+    {
+      "depth": 3,
+      "slug": "enumerate--index--value-replaces-c-index-loops",
+      "text": "enumerate — Index + Value (replaces C index loops)"
+    },
+    {
+      "depth": 3,
+      "slug": "zip--parallel-iteration-replaces-parallel-array-loops",
+      "text": "zip — Parallel Iteration (replaces parallel array loops)"
+    },
+    {
+      "depth": 3,
+      "slug": "chain--concatenate-iterators",
+      "text": "chain — Concatenate Iterators"
+    },
+    {
+      "depth": 3,
+      "slug": "flat_map--flatten-nested-results",
+      "text": "flat_map — Flatten Nested Results"
+    },
+    {
+      "depth": 3,
+      "slug": "windows-and-chunks--sliding-and-fixed-size-groups",
+      "text": "windows and chunks — Sliding and Fixed-Size Groups"
+    },
+    {
+      "depth": 3,
+      "slug": "fold-and-scan--accumulation",
+      "text": "fold and scan — Accumulation"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-sensor-data-pipeline",
+      "text": "Exercise: Sensor Data Pipeline"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-iterators",
+      "text": "Rust iterators"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 20,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [
+    "https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&gist=ab367dc2611e1b5a0bf98f1185b38f3f"
+  ],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 8,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "iterator-power-tools-reference",
+      "text": "Iterator Power Tools Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-table",
+      "text": "Quick Reference Table"
+    },
+    {
+      "depth": 3,
+      "slug": "enumerate--index--value-replaces-c-index-loops",
+      "text": "enumerate — Index + Value (replaces C index loops)"
+    },
+    {
+      "depth": 3,
+      "slug": "zip--parallel-iteration-replaces-parallel-array-loops",
+      "text": "zip — Parallel Iteration (replaces parallel array loops)"
+    },
+    {
+      "depth": 3,
+      "slug": "chain--concatenate-iterators",
+      "text": "chain — Concatenate Iterators"
+    },
+    {
+      "depth": 3,
+      "slug": "flat_map--flatten-nested-results",
+      "text": "flat_map — Flatten Nested Results"
+    },
+    {
+      "depth": 3,
+      "slug": "windows-and-chunks--sliding-and-fixed-size-groups",
+      "text": "windows and chunks — Sliding and Fixed-Size Groups"
+    },
+    {
+      "depth": 3,
+      "slug": "fold-and-scan--accumulation",
+      "text": "fold and scan — Accumulation"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-sensor-data-pipeline",
+      "text": "Exercise: Sensor Data Pipeline"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "c-cpp-book/src/ch12-1-iterator-power-tools.md",
+  "summaryLabel": "Iterator Power Tools",
+  "title": "Iterator Power Tools Reference",
+  "titleRaw": "Iterator Power Tools Reference",
+  "totalCodeBlockCount": 16,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 453
+}

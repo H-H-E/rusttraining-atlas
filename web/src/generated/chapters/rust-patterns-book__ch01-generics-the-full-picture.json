@@ -1,0 +1,115 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch01-generics-the-full-picture",
+  "chapterSlug": "ch01-generics-the-full-picture",
+  "codeLanguages": [
+    "rust",
+    "mermaid"
+  ],
+  "content": "# 1. Generics — The Full Picture 🟢\n\n> **What you'll learn:**\n> - How monomorphization gives zero-cost generics — and when it causes code bloat\n> - The decision framework: generics vs enums vs trait objects\n> - Const generics for compile-time array sizes and `const fn` for compile-time evaluation\n> - When to trade static dispatch for dynamic dispatch on cold paths\n\n## Monomorphization and Zero Cost\n\nGenerics in Rust are **monomorphized** — the compiler generates a specialized copy of each generic function for every concrete type it's used with. This is the opposite of Java/C# where generics are erased at runtime.\n\n```rust\nfn max_of<T: PartialOrd>(a: T, b: T) -> T {\n    if a >= b { a } else { b }\n}\n\nfn main() {\n    max_of(3_i32, 5_i32);     // Compiler generates max_of_i32\n    max_of(2.0_f64, 7.0_f64); // Compiler generates max_of_f64\n    max_of(\"a\", \"z\");         // Compiler generates max_of_str\n}\n```\n\n**What the compiler actually produces** (conceptually):\n\n```rust\n// Three separate functions — no runtime dispatch, no vtable:\nfn max_of_i32(a: i32, b: i32) -> i32 { if a >= b { a } else { b } }\nfn max_of_f64(a: f64, b: f64) -> f64 { if a >= b { a } else { b } }\nfn max_of_str<'a>(a: &'a str, b: &'a str) -> &'a str { if a >= b { a } else { b } }\n```\n\n> **Why does `max_of_str` need `<'a>` but `max_of_i32` doesn't?**  `i32` and `f64`\n> are `Copy` types — the function returns an owned value. But `&str` is a reference,\n> so the compiler must know the returned reference's lifetime. The `<'a>` annotation\n> says \"the returned `&str` lives at least as long as both inputs.\"\n\n**Advantages**: Zero runtime cost — identical to hand-written specialized code. The optimizer can inline, vectorize, and specialize each copy independently.\n\n**Comparison with C++**: Rust generics work like C++ templates but with one crucial difference — **bounds checking happens at definition, not instantiation**. In C++, a template compiles only when used with a specific type, leading to cryptic error messages deep in library code. In Rust, `T: PartialOrd` is checked when you define the function, so errors are caught early and messages are clear.\n\n```rust\n// Rust: error at definition site — \"T doesn't implement Display\"\nfn broken<T>(val: T) {\n    println!(\"{val}\"); // ❌ Error: T doesn't implement Display\n}\n\n// Fix: add the bound\nfn fixed<T: std::fmt::Display>(val: T) {\n    println!(\"{val}\"); // ✅\n}\n```\n\n### When Generics Hurt: Code Bloat\n\nMonomorphization has a cost — binary size. Each unique instantiation duplicates the function body:\n\n```rust\n// This innocent function...\nfn serialize<T: serde::Serialize>(value: &T) -> Vec<u8> {\n    serde_json::to_vec(value).unwrap()\n}\n\n// ...used with 50 different types → 50 copies in the binary.\n```\n\n**Mitigation strategies**:\n\n```rust\n// 1. Extract the non-generic core (\"outline\" pattern)\nfn serialize<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, serde_json::Error> {\n    // Generic part: only the serialization call\n    let json_value = serde_json::to_value(value)?;\n    // Non-generic part: extracted into a separate function\n    serialize_value(json_value)\n}\n\nfn serialize_value(value: serde_json::Value) -> Result<Vec<u8>, serde_json::Error> {\n    // This function exists only ONCE in the binary\n    serde_json::to_vec(&value)\n}\n\n// 2. Use trait objects (dynamic dispatch) when inlining isn't critical\nfn log_item(item: &dyn std::fmt::Display) {\n    // One copy — uses vtable for dispatch\n    println!(\"[LOG] {item}\");\n}\n```\n\n> **Rule of thumb**: Use generics for hot paths where inlining matters.\n> Use `dyn Trait` for cold paths (error handling, logging, configuration)\n> where a vtable call is negligible.\n\n### Generics vs Enums vs Trait Objects — Decision Guide\n\nThree ways to handle \"different types, same interface\" in Rust:\n\n| Approach | Dispatch | Known at | Extensible? | Overhead |\n|----------|----------|----------|-------------|----------|\n| **Generics** (`impl Trait` / `<T: Trait>`) | Static (monomorphized) | Compile time | ✅ (open set) | Zero — inlined |\n| **Enum** | Match arm | Compile time | ❌ (closed set) | Zero — no vtable |\n| **Trait object** (`dyn Trait`) | Dynamic (vtable) | Runtime | ✅ (open set) | Vtable pointer + indirect call |\n\n```rust\n// --- GENERICS: Open set, zero cost, compile-time ---\nfn process<H: Handler>(handler: H, request: Request) -> Response {\n    handler.handle(request) // Monomorphized — one copy per H\n}\n\n// --- ENUM: Closed set, zero cost, exhaustive matching ---\nenum Shape {\n    Circle(f64),\n    Rect(f64, f64),\n    Triangle(f64, f64, f64),\n}\n\nimpl Shape {\n    fn area(&self) -> f64 {\n        match self {\n            Shape::Circle(r) => std::f64::consts::PI * r * r,\n            Shape::Rect(w, h) => w * h,\n            Shape::Triangle(a, b, c) => {\n                let s = (a + b + c) / 2.0;\n                (s * (s - a) * (s - b) * (s - c)).sqrt()\n            }\n        }\n    }\n}\n// Adding a new variant forces updating ALL match arms — the compiler\n// enforces exhaustiveness. Great for \"I control all the variants.\"\n\n// --- TRAIT OBJECT: Open set, runtime cost, extensible ---\nfn log_all(items: &[Box<dyn std::fmt::Display>]) {\n    for item in items {\n        println!(\"{item}\"); // vtable dispatch\n    }\n}\n```\n\n**Decision flowchart**:\n\n```mermaid\nflowchart TD\n    A[\"Do you know ALL<br>possible types at<br>compile time?\"]\n    A -->|\"Yes, small<br>closed set\"| B[\"Enum\"]\n    A -->|\"Yes, but set<br>is open\"| C[\"Generics<br>(monomorphized)\"]\n    A -->|\"No — types<br>determined at runtime\"| D[\"dyn Trait\"]\n\n    C --> E{\"Hot path?<br>(millions of calls)\"}\n    E -->|Yes| F[\"Generics<br>(inlineable)\"]\n    E -->|No| G[\"dyn Trait<br>is fine\"]\n\n    D --> H{\"Need mixed types<br>in one collection?\"}\n    H -->|Yes| I[\"Vec&lt;Box&lt;dyn Trait&gt;&gt;\"]\n    H -->|No| C\n\n    style A fill:#e8f4f8,stroke:#2980b9,color:#000\n    style B fill:#d4efdf,stroke:#27ae60,color:#000\n    style C fill:#d4efdf,stroke:#27ae60,color:#000\n    style D fill:#fdebd0,stroke:#e67e22,color:#000\n    style F fill:#d4efdf,stroke:#27ae60,color:#000\n    style G fill:#fdebd0,stroke:#e67e22,color:#000\n    style I fill:#fdebd0,stroke:#e67e22,color:#000\n    style E fill:#fef9e7,stroke:#f1c40f,color:#000\n    style H fill:#fef9e7,stroke:#f1c40f,color:#000\n```\n\n### Const Generics\n\nSince Rust 1.51, you can parameterize types and functions over *constant values*, not just types:\n\n```rust\n// Array wrapper parameterized over size\nstruct Matrix<const ROWS: usize, const COLS: usize> {\n    data: [[f64; COLS]; ROWS],\n}\n\nimpl<const ROWS: usize, const COLS: usize> Matrix<ROWS, COLS> {\n    fn new() -> Self {\n        Matrix { data: [[0.0; COLS]; ROWS] }\n    }\n\n    fn transpose(&self) -> Matrix<COLS, ROWS> {\n        let mut result = Matrix::<COLS, ROWS>::new();\n        for r in 0..ROWS {\n            for c in 0..COLS {\n                result.data[c][r] = self.data[r][c];\n            }\n        }\n        result\n    }\n}\n\n// The compiler enforces dimensional correctness:\nfn multiply<const M: usize, const N: usize, const P: usize>(\n    a: &Matrix<M, N>,\n    b: &Matrix<N, P>, // N must match!\n) -> Matrix<M, P> {\n    let mut result = Matrix::<M, P>::new();\n    for i in 0..M {\n        for j in 0..P {\n            for k in 0..N {\n                result.data[i][j] += a.data[i][k] * b.data[k][j];\n            }\n        }\n    }\n    result\n}\n\n// Usage:\nlet a = Matrix::<2, 3>::new(); // 2×3\nlet b = Matrix::<3, 4>::new(); // 3×4\nlet c = multiply(&a, &b);      // 2×4 ✅\n\n// let d = Matrix::<5, 5>::new();\n// multiply(&a, &d); // ❌ Compile error: expected Matrix<3, _>, got Matrix<5, 5>\n```\n\n> **C++ comparison**: This is similar to `template<int N>` in C++, but Rust\n> const generics are type-checked eagerly and don't suffer from SFINAE complexity.\n\n### Const Functions (const fn)\n\n`const fn` marks a function as evaluable at compile time — Rust's equivalent\nof C++ `constexpr`. The result can be used in `const` and `static` contexts:\n\n```rust\n// Basic const fn — evaluated at compile time when used in const context\nconst fn celsius_to_fahrenheit(c: f64) -> f64 {\n    c * 9.0 / 5.0 + 32.0\n}\n\nconst BOILING_F: f64 = celsius_to_fahrenheit(100.0); // Computed at compile time\nconst FREEZING_F: f64 = celsius_to_fahrenheit(0.0);  // 32.0\n\n// Const constructors — create statics without lazy_static!\nstruct BitMask(u32);\n\nimpl BitMask {\n    const fn new(bit: u32) -> Self {\n        BitMask(1 << bit)\n    }\n\n    const fn or(self, other: BitMask) -> Self {\n        BitMask(self.0 | other.0)\n    }\n\n    const fn contains(&self, bit: u32) -> bool {\n        self.0 & (1 << bit) != 0\n    }\n}\n\n// Static lookup table — no runtime cost, no lazy initialization\nconst GPIO_INPUT:  BitMask = BitMask::new(0);\nconst GPIO_OUTPUT: BitMask = BitMask::new(1);\nconst GPIO_IRQ:    BitMask = BitMask::new(2);\nconst GPIO_IO:     BitMask = GPIO_INPUT.or(GPIO_OUTPUT);\n\n// Register maps as const arrays:\nconst SENSOR_THRESHOLDS: [u16; 4] = {\n    let mut table = [0u16; 4];\n    table[0] = 50;   // Warning\n    table[1] = 70;   // High\n    table[2] = 85;   // Critical\n    table[3] = 100;  // Shutdown\n    table\n};\n// The entire table exists in the binary — no heap, no runtime init.\n```\n\n**What you CAN do in `const fn`** (as of Rust 1.79+):\n- Arithmetic, bit operations, comparisons\n- `if`/`else`, `match`, `loop`, `while` (control flow)\n- Creating and modifying local variables (`let mut`)\n- Calling other `const fn`s\n- References (`&`, `&mut` — within the const context)\n- `panic!()` (becomes a compile error if reached at compile time)\n\n**What you CANNOT do** (yet):\n- Heap allocation (`Box`, `Vec`, `String`)\n- Trait method calls (only inherent methods)\n- Floating-point in some contexts (stabilized for basic ops)\n- I/O or side effects\n\n```rust\n// const fn with panic — becomes a compile-time error:\nconst fn checked_div(a: u32, b: u32) -> u32 {\n    if b == 0 {\n        panic!(\"division by zero\"); // Compile error if b is 0 at const time\n    }\n    a / b\n}\n\nconst RESULT: u32 = checked_div(100, 4);  // ✅ 25\n// const BAD: u32 = checked_div(100, 0);  // ❌ Compile error: \"division by zero\"\n```\n\n> **C++ comparison**: `const fn` is Rust's `constexpr`. The key difference:\n> Rust's version is opt-in and the compiler rigorously verifies that only\n> const-compatible operations are used. In C++, `constexpr` functions can\n> silently fall back to runtime evaluation — in Rust, a `const` context\n> *requires* compile-time evaluation or it's a hard error.\n\n> **Practical advice**: Make constructors and simple utility functions `const fn`\n> whenever possible — it costs nothing and enables callers to use them in const\n> contexts. For hardware diagnostic code, `const fn` is ideal for register\n> definitions, bitmask construction, and threshold tables.\n\n> **Key Takeaways — Generics**\n> - Monomorphization gives zero-cost abstractions but can cause code bloat — use `dyn Trait` for cold paths\n> - Const generics (`[T; N]`) replace C++ template tricks with compile-time–checked array sizes\n> - `const fn` eliminates `lazy_static!` for compile-time–computable values\n\n> **See also:** [Ch 2 — Traits In Depth](ch02-traits-in-depth.md) for trait bounds, associated types, and trait objects. [Ch 4 — PhantomData](ch04-phantomdata-types-that-carry-no-data.md) for zero-sized generic markers.\n\n---\n\n### Exercise: Generic Cache with Eviction ★★ (~30 min)\n\nBuild a generic `Cache<K, V>` struct that stores key-value pairs with a configurable maximum capacity. When full, the oldest entry is evicted (FIFO). Requirements:\n\n- `fn new(capacity: usize) -> Self`\n- `fn insert(&mut self, key: K, value: V)` — evicts the oldest if at capacity\n- `fn get(&self, key: &K) -> Option<&V>`\n- `fn len(&self) -> usize`\n- Constrain `K: Eq + Hash + Clone`\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::collections::{HashMap, VecDeque};\nuse std::hash::Hash;\n\nstruct Cache<K, V> {\n    map: HashMap<K, V>,\n    order: VecDeque<K>,\n    capacity: usize,\n}\n\nimpl<K: Eq + Hash + Clone, V> Cache<K, V> {\n    fn new(capacity: usize) -> Self {\n        Cache {\n            map: HashMap::with_capacity(capacity),\n            order: VecDeque::with_capacity(capacity),\n            capacity,\n        }\n    }\n\n    fn insert(&mut self, key: K, value: V) {\n        if self.map.contains_key(&key) {\n            self.map.insert(key, value);\n            return;\n        }\n        if self.map.len() >= self.capacity {\n            if let Some(oldest) = self.order.pop_front() {\n                self.map.remove(&oldest);\n            }\n        }\n        self.order.push_back(key.clone());\n        self.map.insert(key, value);\n    }\n\n    fn get(&self, key: &K) -> Option<&V> {\n        self.map.get(key)\n    }\n\n    fn len(&self) -> usize {\n        self.map.len()\n    }\n}\n\nfn main() {\n    let mut cache = Cache::new(3);\n    cache.insert(\"a\", 1);\n    cache.insert(\"b\", 2);\n    cache.insert(\"c\", 3);\n    assert_eq!(cache.len(), 3);\n\n    cache.insert(\"d\", 4); // Evicts \"a\"\n    assert_eq!(cache.get(&\"a\"), None);\n    assert_eq!(cache.get(&\"d\"), Some(&4));\n    println!(\"Cache works! len = {}\", cache.len());\n}\n```\n\n</details>\n\n***\n\n",
+  "contentPlain": "1. Generics — The Full Picture 🟢 What you'll learn: - How monomorphization gives zero-cost generics — and when it causes code bloat - The decision framework: generics vs enums vs trait objects - Const generics for compile-time array sizes and const fn for compile-time evaluation - When to trade static dispatch for dynamic dispatch on cold paths Monomorphization and Zero Cost Generics in Rust are monomorphized — the compiler generates a specialized copy of each generic function for every concrete type it's used with. This is the opposite of Java/C# where generics are erased at runtime. What the compiler actually produces (conceptually): Why does maxofstr need but maxofi32 doesn't? i32 and f64 are Copy types — the function returns an owned value. But &str is a reference, so the compiler must know the returned reference's lifetime. The annotation says \"the returned &str lives at least as long as both inputs.\" Advantages: Zero runtime cost — identical to hand-written specialized code. The optimizer can inline, vectorize, and specialize each copy independently. Comparison with C++: Rust generics work like C++ templates but with one crucial difference — bounds checking happens at definition, not instantiation. In C++, a template compiles only when used with a specific type, leading to cryptic error messages deep in library code. In Rust, T: PartialOrd is checked when you define the function, so errors are caught early and messages are clear. When Generics Hurt: Code Bloat Monomorphization has a cost — binary size. Each unique instantiation duplicates the function body: Mitigation strategies: Rule of thumb: Use generics for hot paths where inlining matters. Use dyn Trait for cold paths (error handling, logging, configuration) where a vtable call is negligible. Generics vs Enums vs Trait Objects — Decision Guide Three ways to handle \"different types, same interface\" in Rust: | Approach | Dispatch | Known at | Extensible? | Overhead | |----------|----------|----------|-------------|----------| | Generics (impl Trait / ) | Static (monomorphized) | Compile time | ✅ (open set) | Zero — inlined | | Enum | Match arm | Compile time | ❌ (closed set) | Zero — no vtable | | Trait object (dyn Trait) | Dynamic (vtable) | Runtime | ✅ (open set) | Vtable pointer + indirect call | Decision flowchart: Const Generics Since Rust 1.51, you can parameterize types and functions over constant values, not just types: C++ comparison: This is similar to template in C++, but Rust const generics are type-checked eagerly and don't suffer from SFINAE complexity. Const Functions (const fn) const fn marks a function as evaluable at compile time — Rust's equivalent of C++ constexpr. The result can be used in const and static contexts: What you CAN do in const fn (as of Rust 1.79+): - Arithmetic, bit operations, comparisons - if/else, match, loop, while (control flow) - Creating and modifying local variables (let mut) - Calling other const fns - References (&, &mut — within the const context) - panic!() (becomes a compile error if reached at compile time) What you CANNOT do (yet): - Heap allocation (Box, Vec, String) - Trait method calls (only inherent methods) - Floating-point in some contexts (stabilized for basic ops) - I/O or side effects C++ comparison: const fn is Rust's constexpr. The key difference: Rust's version is opt-in and the compiler rigorously verifies that only const-compatible operations are used. In C++, constexpr functions can silently fall back to runtime evaluation — in Rust, a const context requires compile-time evaluation or it's a hard error. Practical advice: Make constructors and simple utility functions const fn whenever possible — it costs nothing and enables callers to use them in const contexts. For hardware diagnostic code, const fn is ideal for register definitions, bitmask construction, and threshold tables. Key Takeaways — Generics - Monomorphization gives zero-cost abstractions but can cause code bloat — use dyn Trait for cold paths - Const generics ([T; N]) replace C++ template tricks with compile-time–checked array sizes - const fn eliminates lazystatic! for compile-time–computable values See also: Ch 2 — Traits In Depth for trait bounds, associated types, and trait objects. Ch 4 — PhantomData for zero-sized generic markers. --- Exercise: Generic Cache with Eviction ★★ (30 min) Build a generic Cache struct that stores key-value pairs with a configurable maximum capacity. When full, the oldest entry is evicted (FIFO). Requirements: - fn new(capacity: usize) -> Self - fn insert(&mut self, key: K, value: V) — evicts the oldest if at capacity - fn get(&self, key: &K) -> Option - fn len(&self) -> usize - Constrain K: Eq + Hash + Clone 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": "Generics in Rust are monomorphized — the compiler generates a specialized copy of each generic function for every concrete type it's used with. This is the opposite of Java/C# where generics are erased at runtime.",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "1-generics--the-full-picture-",
+      "text": "1. Generics — The Full Picture 🟢"
+    },
+    {
+      "depth": 2,
+      "slug": "monomorphization-and-zero-cost",
+      "text": "Monomorphization and Zero Cost"
+    },
+    {
+      "depth": 3,
+      "slug": "when-generics-hurt-code-bloat",
+      "text": "When Generics Hurt: Code Bloat"
+    },
+    {
+      "depth": 3,
+      "slug": "generics-vs-enums-vs-trait-objects--decision-guide",
+      "text": "Generics vs Enums vs Trait Objects — Decision Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "const-generics",
+      "text": "Const Generics"
+    },
+    {
+      "depth": 3,
+      "slug": "const-functions-const-fn",
+      "text": "Const Functions (const fn)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-generic-cache-with-eviction--30-min",
+      "text": "Exercise: Generic Cache with Eviction ★★ (~30 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch02-traits-in-depth",
+    "/books/rust-patterns-book/ch04-phantomdata-types-that-carry-no-data"
+  ],
+  "mermaidCount": 1,
+  "order": 2,
+  "partTitle": "Part I: Type-Level Patterns",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 10,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "monomorphization-and-zero-cost",
+      "text": "Monomorphization and Zero Cost"
+    },
+    {
+      "depth": 3,
+      "slug": "when-generics-hurt-code-bloat",
+      "text": "When Generics Hurt: Code Bloat"
+    },
+    {
+      "depth": 3,
+      "slug": "generics-vs-enums-vs-trait-objects--decision-guide",
+      "text": "Generics vs Enums vs Trait Objects — Decision Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "const-generics",
+      "text": "Const Generics"
+    },
+    {
+      "depth": 3,
+      "slug": "const-functions-const-fn",
+      "text": "Const Functions (const fn)"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-generic-cache-with-eviction--30-min",
+      "text": "Exercise: Generic Cache with Eviction ★★ (~30 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch01-generics-the-full-picture.md",
+  "summaryLabel": "1. Generics — The Full Picture",
+  "title": "Generics — The Full Picture",
+  "titleRaw": "1. Generics — The Full Picture 🟢",
+  "totalCodeBlockCount": 22,
+  "whatYouWillLearn": [
+    "How monomorphization gives zero-cost generics — and when it causes code bloat",
+    "The decision framework: generics vs enums vs trait objects",
+    "Const generics for compile-time array sizes and const fn for compile-time evaluation",
+    "When to trade static dispatch for dynamic dispatch on cold paths"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 765
+}

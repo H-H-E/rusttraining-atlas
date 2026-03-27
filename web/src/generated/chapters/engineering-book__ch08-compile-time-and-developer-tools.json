@@ -1,0 +1,623 @@
+{
+  "bookSlug": "engineering-book",
+  "bookTitle": "Rust Engineering Practices — Beyond cargo build",
+  "chapterId": "engineering-book:ch08-compile-time-and-developer-tools",
+  "chapterSlug": "ch08-compile-time-and-developer-tools",
+  "codeLanguages": [
+    "bash",
+    "toml",
+    "yaml",
+    "rust",
+    "mermaid"
+  ],
+  "content": "# Compile-Time and Developer Tools 🟡\n\n> **What you'll learn:**\n> - Compilation caching with `sccache` for local and CI builds\n> - Faster linking with `mold` (3-10× faster than the default linker)\n> - `cargo-nextest`: a faster, more informative test runner\n> - Developer visibility tools: `cargo-expand`, `cargo-geiger`, `cargo-watch`\n> - Workspace lints, MSRV policy, and documentation-as-CI\n>\n> **Cross-references:** [Release Profiles](ch07-release-profiles-and-binary-size.md) — LTO and binary size optimization · [CI/CD Pipeline](ch11-putting-it-all-together-a-production-cic.md) — these tools integrate into your pipeline · [Dependencies](ch06-dependency-management-and-supply-chain-s.md) — fewer deps = faster compiles\n\n### Compile-Time Optimization: sccache, mold, cargo-nextest\n\nLong compile times are the #1 developer pain point in Rust. These tools\ncollectively can cut iteration time by 50-80%:\n\n**`sccache` — Shared compilation cache:**\n\n```bash\n# Install\ncargo install sccache\n\n# Configure as the Rust wrapper\nexport RUSTC_WRAPPER=sccache\n\n# Or set permanently in .cargo/config.toml:\n# [build]\n# rustc-wrapper = \"sccache\"\n\n# First build: normal speed (populates cache)\ncargo build --release  # 3 minutes\n\n# Clean + rebuild: cache hits for unchanged crates\ncargo clean && cargo build --release  # 45 seconds\n\n# Check cache statistics\nsccache --show-stats\n# Compile requests        1,234\n# Cache hits               987 (80%)\n# Cache misses             247\n```\n\n`sccache` supports shared caches (S3, GCS, Azure Blob) for team-wide and CI\ncache sharing.\n\n**`mold` — A faster linker:**\n\nLinking is often the slowest phase. `mold` is 3-5× faster than `lld` and\n10-20× faster than the default GNU `ld`:\n\n```bash\n# Install\nsudo apt install mold  # Ubuntu 22.04+\n# Note: mold is for ELF targets (Linux). macOS uses Mach-O, not ELF.\n# The macOS linker (ld64) is already quite fast; if you need faster:\n# brew install sold     # sold = mold for Mach-O (experimental, less mature)\n# In practice, macOS link times are rarely a bottleneck.\n```\n\n```toml\n# Use mold for linking\n# .cargo/config.toml\n[target.x86_64-unknown-linux-gnu]\nrustflags = [\"-C\", \"link-arg=-fuse-ld=mold\"]\n```\n\n```bash\n# See https://github.com/rui314/mold/blob/main/docs/mold.md#environment-variables\nexport MOLD_JOBS=1\n\n# Verify mold is being used\ncargo build -v 2>&1 | grep mold\n```\n\n**`cargo-nextest` — A faster test runner:**\n\n```bash\n# Install\ncargo install cargo-nextest\n\n# Run tests (parallel by default, per-test timeout, retry)\ncargo nextest run\n\n# Key advantages over cargo test:\n# - Each test runs in its own process → better isolation\n# - Parallel execution with smart scheduling\n# - Per-test timeouts (no more hanging CI)\n# - JUnit XML output for CI\n# - Retry failed tests\n\n# Configuration\ncargo nextest run --retries 2 --fail-fast\n\n# Archive test binaries (useful for CI: build once, test on multiple machines)\ncargo nextest archive --archive-file tests.tar.zst\ncargo nextest run --archive-file tests.tar.zst\n```\n\n```toml\n# .config/nextest.toml\n[profile.default]\nretries = 0\nslow-timeout = { period = \"60s\", terminate-after = 3 }\nfail-fast = true\n\n[profile.ci]\nretries = 2\nfail-fast = false\njunit = { path = \"test-results.xml\" }\n```\n\n**Combined dev configuration:**\n\n```toml\n# .cargo/config.toml — optimize the development inner loop\n[build]\nrustc-wrapper = \"sccache\"       # Cache compilation artifacts\n\n[target.x86_64-unknown-linux-gnu]\nrustflags = [\"-C\", \"link-arg=-fuse-ld=mold\"]  # Faster linking\n\n# Dev profile: optimize deps but not your code\n# (put in Cargo.toml)\n# [profile.dev.package.\"*\"]\n# opt-level = 2\n```\n\n### cargo-expand and cargo-geiger — Visibility Tools\n\n**`cargo-expand`** — see what macros generate:\n\n```bash\ncargo install cargo-expand\n\n# Expand all macros in a specific module\ncargo expand --lib accel_diag::vendor\n\n# Expand a specific derive\n# Given: #[derive(Debug, Serialize, Deserialize)]\n# cargo expand shows the generated impl blocks\ncargo expand --lib --tests\n```\n\nInvaluable for debugging `#[derive]` macro output, `macro_rules!` expansions,\nand understanding what `serde` generates for your types.\n\nIn addition to `cargo-expand`, you can also use rust-analyzer to expand macros:\n\n1. Move cursor to the macro you want to check.\n2. Open command palette (e.g. `F1` on VSCode).\n3. Search for `rust-analyzer: Expand macro recursively at caret`.\n\n**`cargo-geiger`** — count `unsafe` usage across your dependency tree:\n\n```bash\ncargo install cargo-geiger\n\ncargo geiger\n# Output:\n# Metric output format: x/y\n#   x = unsafe code used by the build\n#   y = total unsafe code found in the crate\n#\n# Functions  Expressions  Impls  Traits  Methods\n# 0/0        0/0          0/0    0/0     0/0      ✅ my_crate\n# 0/5        0/23         0/2    0/0     0/3      ✅ serde\n# 3/3        14/14        0/0    0/0     2/2      ❗ libc\n# 15/15      142/142      4/4    0/0     12/12    ☢️ ring\n\n# The symbols:\n# ✅ = no unsafe used\n# ❗ = some unsafe used\n# ☢️ = heavily unsafe\n```\n\nFor the project's zero-unsafe policy, `cargo geiger` verifies that no\ndependency introduces unsafe code into the call graph that your code actually\nexercises.\n\n### Workspace Lints — `[workspace.lints]`\n\nSince Rust 1.74, you can configure Clippy and compiler lints centrally in\n`Cargo.toml` — no more `#![deny(...)]` at the top of every crate:\n\n```toml\n# Root Cargo.toml — lint configuration for all crates\n[workspace.lints.clippy]\nunwrap_used = \"warn\"         # Prefer ? or expect(\"reason\")\ndbg_macro = \"deny\"           # No dbg!() in committed code\ntodo = \"warn\"                # Track incomplete implementations\nlarge_enum_variant = \"warn\"  # Catch accidental size bloat\n\n[workspace.lints.rust]\nunsafe_code = \"deny\"         # Enforce zero-unsafe policy\nmissing_docs = \"warn\"        # Encourage documentation\n```\n\n```toml\n# Each crate's Cargo.toml — opt into workspace lints\n[lints]\nworkspace = true\n```\n\nThis replaces scattered `#![deny(clippy::unwrap_used)]` attributes and ensures\nconsistent policy across the entire workspace.\n\n**Auto-fixing Clippy warnings:**\n\n```bash\n# Let Clippy automatically fix machine-applicable suggestions\ncargo clippy --fix --workspace --all-targets --allow-dirty\n\n# Fix and also apply suggestions that may change behavior (review carefully!)\ncargo clippy --fix --workspace --all-targets --allow-dirty -- -W clippy::pedantic\n```\n\n> **Tip**: Run `cargo clippy --fix` before committing. It handles trivial\n> issues (unused imports, redundant clones, type simplifications) that are\n> tedious to fix by hand.\n\n### MSRV Policy and rust-version\n\nMinimum Supported Rust Version (MSRV) ensures your crate compiles on older\ntoolchains. This matters when deploying to systems with frozen Rust versions.\n\n```toml\n# Cargo.toml\n[package]\nname = \"diag_tool\"\nversion = \"0.1.0\"\nrust-version = \"1.75\"    # Minimum Rust version required\n```\n\n```bash\n# Verify MSRV compliance\ncargo +1.75.0 check --workspace\n\n# Automated MSRV discovery\ncargo install cargo-msrv\ncargo msrv find\n# Output: Minimum Supported Rust Version is 1.75.0\n\n# Verify in CI\ncargo msrv verify\n```\n\n**MSRV in CI:**\n\n```yaml\njobs:\n  msrv:\n    name: Check MSRV\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@master\n        with:\n          toolchain: \"1.75.0\"    # Match rust-version in Cargo.toml\n      - run: cargo check --workspace\n```\n\n**MSRV strategy:**\n- **Binary applications** (like a large project): Use latest stable. No MSRV needed.\n- **Library crates** (published to crates.io): Set MSRV to oldest Rust version\n  that supports all features you use. Commonly `N-2` (two versions behind current).\n- **Enterprise deployments**: Set MSRV to match the oldest Rust version installed\n  on your fleet.\n\n### Application: Production Binary Profile\n\nThe project already has an excellent [release profile](ch07-release-profiles-and-binary-size.md):\n\n```toml\n# Current workspace Cargo.toml\n[profile.release]\nlto = true           # ✅ Full cross-crate optimization\ncodegen-units = 1    # ✅ Maximum optimization\npanic = \"abort\"      # ✅ No unwinding overhead\nstrip = true         # ✅ Remove symbols for deployment\n\n[profile.dev]\nopt-level = 0        # ✅ Fast compilation\ndebug = true         # ✅ Full debug info\n```\n\n**Recommended additions:**\n\n```toml\n# Optimize dependencies in dev mode (faster test execution)\n[profile.dev.package.\"*\"]\nopt-level = 2\n\n# Test profile: some optimization to prevent timeout in slow tests\n[profile.test]\nopt-level = 1\n\n# Keep overflow checks in release (safety)\n[profile.release]\nlto = true\ncodegen-units = 1\npanic = \"abort\"\nstrip = true\noverflow-checks = true    # ← add this: catch integer overflows\ndebug = \"line-tables-only\" # ← add this: backtraces without full DWARF\n```\n\n**Recommended developer tooling:**\n\n```toml\n# .cargo/config.toml (proposed)\n[build]\nrustc-wrapper = \"sccache\"  # 80%+ cache hit after first build\n\n[target.x86_64-unknown-linux-gnu]\nrustflags = [\"-C\", \"link-arg=-fuse-ld=mold\"]  # 3-5× faster linking\n```\n\n**Expected impact on the project:**\n\n| Metric | Current | With Additions |\n|--------|---------|----------------|\n| Release binary | ~10 MB (stripped, LTO) | Same |\n| Dev build time | ~45s | ~25s (sccache + mold) |\n| Rebuild (1 file change) | ~15s | ~5s (sccache + mold) |\n| Test execution | `cargo test` | `cargo nextest` — 2× faster |\n| Dep vulnerability scanning | None | `cargo audit` in CI |\n| License compliance | Manual | `cargo deny` automated |\n| Unused dependency detection | Manual | `cargo udeps` in CI |\n\n### `cargo-watch` — Auto-Rebuild on File Changes\n\n[`cargo-watch`](https://github.com/watchexec/cargo-watch) re-runs a command\nevery time a source file changes — essential for tight feedback loops:\n\n```bash\n# Install\ncargo install cargo-watch\n\n# Re-check on every save (instant feedback)\ncargo watch -x check\n\n# Run clippy + tests on change\ncargo watch -x 'clippy --workspace --all-targets' -x 'test --workspace --lib'\n\n# Watch only specific crates (faster for large workspaces)\ncargo watch -w accel_diag/src -x 'test -p accel_diag'\n\n# Clear screen between runs\ncargo watch -c -x check\n```\n\n> **Tip**: Combine with `mold` + `sccache` from above for sub-second\n> re-check times on incremental changes.\n\n### `cargo doc` and Workspace Documentation\n\nFor a large workspace, generated documentation is essential for\ndiscoverability. `cargo doc` uses rustdoc to produce HTML docs from\ndoc-comments and type signatures:\n\n```bash\n# Generate docs for all workspace crates (opens in browser)\ncargo doc --workspace --no-deps --open\n\n# Include private items (useful during development)\ncargo doc --workspace --no-deps --document-private-items\n\n# Check doc-links without generating HTML (fast CI check)\ncargo doc --workspace --no-deps 2>&1 | grep -E 'warning|error'\n```\n\n**Intra-doc links** — link between types across crates without URLs:\n\n```rust\n/// Runs GPU diagnostics using [`GpuConfig`] settings.\n///\n/// See [`crate::accel_diag::run_diagnostics`] for the implementation.\n/// Returns [`DiagResult`] which can be serialized to the\n/// [`DerReport`](crate::core_lib::DerReport) format.\npub fn run_accel_diag(config: &GpuConfig) -> DiagResult {\n    // ...\n}\n```\n\n**Show platform-specific APIs in docs:**\n\n```rust\n// Cargo.toml: [package.metadata.docs.rs]\n// all-features = true\n// rustdoc-args = [\"--cfg\", \"docsrs\"]\n\n/// Windows-only: read battery status via Win32 API.\n///\n/// Only available on `cfg(windows)` builds.\n#[cfg(windows)]\n#[doc(cfg(windows))]  // Shows \"Available on Windows only\" badge in docs\npub fn get_battery_status() -> Option<u8> {\n    // ...\n}\n```\n\n**CI documentation check:**\n\n```yaml\n# Add to CI workflow\n- name: Check documentation\n  run: RUSTDOCFLAGS=\"-D warnings\" cargo doc --workspace --no-deps\n  # Treats broken intra-doc links as errors\n```\n\n> **For the project**: With many crates, `cargo doc --workspace` is the best\n> way for new team members to discover the API surface. Add\n> `RUSTDOCFLAGS=\"-D warnings\"` to CI to catch broken doc-links before merge.\n\n### Compile-Time Decision Tree\n\n```mermaid\nflowchart TD\n    START[\"Compile too slow?\"] --> WHERE{\"Where's the time?\"}\n\n    WHERE -->|\"Recompiling\\nunchanged crates\"| SCCACHE[\"sccache\\nShared compilation cache\"]\n    WHERE -->|\"Linking phase\"| MOLD[\"mold linker\\n3-10× faster linking\"]\n    WHERE -->|\"Running tests\"| NEXTEST[\"cargo-nextest\\nParallel test runner\"]\n    WHERE -->|\"Everything\"| COMBO[\"All of the above +\\ncargo-udeps to trim deps\"]\n\n    SCCACHE --> CI_CACHE{\"CI or local?\"}\n    CI_CACHE -->|\"CI\"| S3[\"S3/GCS shared cache\"]\n    CI_CACHE -->|\"Local\"| LOCAL[\"Local disk cache\\nauto-configured\"]\n\n    style SCCACHE fill:#91e5a3,color:#000\n    style MOLD fill:#e3f2fd,color:#000\n    style NEXTEST fill:#ffd43b,color:#000\n    style COMBO fill:#b39ddb,color:#000\n```\n\n### 🏋️ Exercises\n\n#### 🟢 Exercise 1: Set Up sccache + mold\n\nInstall `sccache` and `mold`, configure them in `.cargo/config.toml`, then measure the compile time improvement on a clean rebuild.\n\n<details>\n<summary>Solution</summary>\n\n```bash\n# Install\ncargo install sccache\nsudo apt install mold  # Ubuntu 22.04+\n\n# Configure .cargo/config.toml:\ncat > .cargo/config.toml << 'EOF'\n[build]\nrustc-wrapper = \"sccache\"\n\n[target.x86_64-unknown-linux-gnu]\nlinker = \"clang\"\nrustflags = [\"-C\", \"link-arg=-fuse-ld=mold\"]\nEOF\n\n# First build (populates cache)\ntime cargo build --release  # e.g., 180s\n\n# Clean + rebuild (cache hits)\ncargo clean\ntime cargo build --release  # e.g., 45s\n\nsccache --show-stats\n# Cache hits should be 60-80%+\n```\n</details>\n\n#### 🟡 Exercise 2: Switch to cargo-nextest\n\nInstall `cargo-nextest` and run your test suite. Compare wall-clock time with `cargo test`. What's the speedup?\n\n<details>\n<summary>Solution</summary>\n\n```bash\ncargo install cargo-nextest\n\n# Standard test runner\ntime cargo test --workspace 2>&1 | tail -5\n\n# nextest (parallel per-test-binary execution)\ntime cargo nextest run --workspace 2>&1 | tail -5\n\n# Typical speedup: 2-5× for large workspaces\n# nextest also provides:\n# - Per-test timing\n# - Retries for flaky tests\n# - JUnit XML output for CI\ncargo nextest run --workspace --retries 2\n```\n</details>\n\n### Key Takeaways\n\n- `sccache` with S3/GCS backend shares compilation cache across team and CI\n- `mold` is the fastest ELF linker — link times drop from seconds to milliseconds\n- `cargo-nextest` runs tests in parallel per-binary with better output and retry support\n- `cargo-geiger` counts `unsafe` usage — run it before accepting new dependencies\n- `[workspace.lints]` centralizes Clippy and rustc lint configuration across a multi-crate workspace\n\n---\n",
+  "contentPlain": "Compile-Time and Developer Tools 🟡 What you'll learn: - Compilation caching with sccache for local and CI builds - Faster linking with mold (3-10× faster than the default linker) - cargo-nextest: a faster, more informative test runner - Developer visibility tools: cargo-expand, cargo-geiger, cargo-watch - Workspace lints, MSRV policy, and documentation-as-CI Cross-references: Release Profiles — LTO and binary size optimization · CI/CD Pipeline — these tools integrate into your pipeline · Dependencies — fewer deps = faster compiles Compile-Time Optimization: sccache, mold, cargo-nextest Long compile times are the #1 developer pain point in Rust. These tools collectively can cut iteration time by 50-80%: sccache — Shared compilation cache: sccache supports shared caches (S3, GCS, Azure Blob) for team-wide and CI cache sharing. mold — A faster linker: Linking is often the slowest phase. mold is 3-5× faster than lld and 10-20× faster than the default GNU ld: cargo-nextest — A faster test runner: Combined dev configuration: cargo-expand and cargo-geiger — Visibility Tools cargo-expand — see what macros generate: Invaluable for debugging #[derive] macro output, macrorules! expansions, and understanding what serde generates for your types. In addition to cargo-expand, you can also use rust-analyzer to expand macros: 1. Move cursor to the macro you want to check. 2. Open command palette (e.g. F1 on VSCode). 3. Search for rust-analyzer: Expand macro recursively at caret. cargo-geiger — count unsafe usage across your dependency tree: For the project's zero-unsafe policy, cargo geiger verifies that no dependency introduces unsafe code into the call graph that your code actually exercises. Workspace Lints — [workspace.lints] Since Rust 1.74, you can configure Clippy and compiler lints centrally in Cargo.toml — no more #![deny(...)] at the top of every crate: This replaces scattered #![deny(clippy::unwrapused)] attributes and ensures consistent policy across the entire workspace. Auto-fixing Clippy warnings: Tip: Run cargo clippy --fix before committing. It handles trivial issues (unused imports, redundant clones, type simplifications) that are tedious to fix by hand. MSRV Policy and rust-version Minimum Supported Rust Version (MSRV) ensures your crate compiles on older toolchains. This matters when deploying to systems with frozen Rust versions. MSRV in CI: MSRV strategy: - Binary applications (like a large project): Use latest stable. No MSRV needed. - Library crates (published to crates.io): Set MSRV to oldest Rust version that supports all features you use. Commonly N-2 (two versions behind current). - Enterprise deployments: Set MSRV to match the oldest Rust version installed on your fleet. Application: Production Binary Profile The project already has an excellent release profile: Recommended additions: Recommended developer tooling: Expected impact on the project: | Metric | Current | With Additions | |--------|---------|----------------| | Release binary | 10 MB (stripped, LTO) | Same | | Dev build time | 45s | 25s (sccache + mold) | | Rebuild (1 file change) | 15s | 5s (sccache + mold) | | Test execution | cargo test | cargo nextest — 2× faster | | Dep vulnerability scanning | None | cargo audit in CI | | License compliance | Manual | cargo deny automated | | Unused dependency detection | Manual | cargo udeps in CI | cargo-watch — Auto-Rebuild on File Changes cargo-watch re-runs a command every time a source file changes — essential for tight feedback loops: Tip: Combine with mold + sccache from above for sub-second re-check times on incremental changes. cargo doc and Workspace Documentation For a large workspace, generated documentation is essential for discoverability. cargo doc uses rustdoc to produce HTML docs from doc-comments and type signatures: Intra-doc links — link between types across crates without URLs: Show platform-specific APIs in docs: CI documentation check: For the project: With many crates, cargo doc --workspace is the best way for new team members to discover the API surface. Add RUSTDOCFLAGS=\"-D warnings\" to CI to catch broken doc-links before merge. Compile-Time Decision Tree 🏋️ Exercises 🟢 Exercise 1: Set Up sccache + mold Install sccache and mold, configure them in .cargo/config.toml, then measure the compile time improvement on a clean rebuild. Solution 🟡 Exercise 2: Switch to cargo-nextest Install cargo-nextest and run your test suite. Compare wall-clock time with cargo test. What's the speedup? Solution Key Takeaways - sccache with S3/GCS backend shares compilation cache across team and CI - mold is the fastest ELF linker — link times drop from seconds to milliseconds - cargo-nextest runs tests in parallel per-binary with better output and retry support - cargo-geiger counts unsafe usage — run it before accepting new dependencies - [workspace.lints] centralizes Clippy and rustc lint configuration across a multi-crate workspace ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://github.com/watchexec/cargo-watch"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "compile-time-and-developer-tools-",
+      "text": "Compile-Time and Developer Tools 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "compile-time-optimization-sccache-mold-cargo-nextest",
+      "text": "Compile-Time Optimization: sccache, mold, cargo-nextest"
+    },
+    {
+      "depth": 1,
+      "slug": "install",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "configure-as-the-rust-wrapper",
+      "text": "Configure as the Rust wrapper"
+    },
+    {
+      "depth": 1,
+      "slug": "or-set-permanently-in-cargoconfigtoml",
+      "text": "Or set permanently in .cargo/config.toml:"
+    },
+    {
+      "depth": 1,
+      "slug": "build",
+      "text": "[build]"
+    },
+    {
+      "depth": 1,
+      "slug": "rustc-wrapper--sccache",
+      "text": "rustc-wrapper = \"sccache\""
+    },
+    {
+      "depth": 1,
+      "slug": "first-build-normal-speed-populates-cache",
+      "text": "First build: normal speed (populates cache)"
+    },
+    {
+      "depth": 1,
+      "slug": "clean--rebuild-cache-hits-for-unchanged-crates",
+      "text": "Clean + rebuild: cache hits for unchanged crates"
+    },
+    {
+      "depth": 1,
+      "slug": "check-cache-statistics",
+      "text": "Check cache statistics"
+    },
+    {
+      "depth": 1,
+      "slug": "compile-requests--------1234",
+      "text": "Compile requests        1,234"
+    },
+    {
+      "depth": 1,
+      "slug": "cache-hits---------------987-80",
+      "text": "Cache hits               987 (80%)"
+    },
+    {
+      "depth": 1,
+      "slug": "cache-misses-------------247",
+      "text": "Cache misses             247"
+    },
+    {
+      "depth": 1,
+      "slug": "install-1",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "note-mold-is-for-elf-targets-linux-macos-uses-mach-o-not-elf",
+      "text": "Note: mold is for ELF targets (Linux). macOS uses Mach-O, not ELF."
+    },
+    {
+      "depth": 1,
+      "slug": "the-macos-linker-ld64-is-already-quite-fast-if-you-need-faster",
+      "text": "The macOS linker (ld64) is already quite fast; if you need faster:"
+    },
+    {
+      "depth": 1,
+      "slug": "brew-install-sold------sold--mold-for-mach-o-experimental-less-mature",
+      "text": "brew install sold     # sold = mold for Mach-O (experimental, less mature)"
+    },
+    {
+      "depth": 1,
+      "slug": "in-practice-macos-link-times-are-rarely-a-bottleneck",
+      "text": "In practice, macOS link times are rarely a bottleneck."
+    },
+    {
+      "depth": 1,
+      "slug": "use-mold-for-linking",
+      "text": "Use mold for linking"
+    },
+    {
+      "depth": 1,
+      "slug": "cargoconfigtoml",
+      "text": ".cargo/config.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "see-httpsgithubcomrui314moldblobmaindocsmoldmdenvironment-variables",
+      "text": "See https://github.com/rui314/mold/blob/main/docs/mold.md#environment-variables"
+    },
+    {
+      "depth": 1,
+      "slug": "verify-mold-is-being-used",
+      "text": "Verify mold is being used"
+    },
+    {
+      "depth": 1,
+      "slug": "install-2",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "run-tests-parallel-by-default-per-test-timeout-retry",
+      "text": "Run tests (parallel by default, per-test timeout, retry)"
+    },
+    {
+      "depth": 1,
+      "slug": "key-advantages-over-cargo-test",
+      "text": "Key advantages over cargo test:"
+    },
+    {
+      "depth": 1,
+      "slug": "--each-test-runs-in-its-own-process--better-isolation",
+      "text": "- Each test runs in its own process → better isolation"
+    },
+    {
+      "depth": 1,
+      "slug": "--parallel-execution-with-smart-scheduling",
+      "text": "- Parallel execution with smart scheduling"
+    },
+    {
+      "depth": 1,
+      "slug": "--per-test-timeouts-no-more-hanging-ci",
+      "text": "- Per-test timeouts (no more hanging CI)"
+    },
+    {
+      "depth": 1,
+      "slug": "--junit-xml-output-for-ci",
+      "text": "- JUnit XML output for CI"
+    },
+    {
+      "depth": 1,
+      "slug": "--retry-failed-tests",
+      "text": "- Retry failed tests"
+    },
+    {
+      "depth": 1,
+      "slug": "configuration",
+      "text": "Configuration"
+    },
+    {
+      "depth": 1,
+      "slug": "archive-test-binaries-useful-for-ci-build-once-test-on-multiple-machines",
+      "text": "Archive test binaries (useful for CI: build once, test on multiple machines)"
+    },
+    {
+      "depth": 1,
+      "slug": "confignextesttoml",
+      "text": ".config/nextest.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "cargoconfigtoml--optimize-the-development-inner-loop",
+      "text": ".cargo/config.toml — optimize the development inner loop"
+    },
+    {
+      "depth": 1,
+      "slug": "dev-profile-optimize-deps-but-not-your-code",
+      "text": "Dev profile: optimize deps but not your code"
+    },
+    {
+      "depth": 1,
+      "slug": "put-in-cargotoml",
+      "text": "(put in Cargo.toml)"
+    },
+    {
+      "depth": 1,
+      "slug": "profiledevpackage",
+      "text": "[profile.dev.package.\"*\"]"
+    },
+    {
+      "depth": 1,
+      "slug": "opt-level--2",
+      "text": "opt-level = 2"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-expand-and-cargo-geiger--visibility-tools",
+      "text": "cargo-expand and cargo-geiger — Visibility Tools"
+    },
+    {
+      "depth": 1,
+      "slug": "expand-all-macros-in-a-specific-module",
+      "text": "Expand all macros in a specific module"
+    },
+    {
+      "depth": 1,
+      "slug": "expand-a-specific-derive",
+      "text": "Expand a specific derive"
+    },
+    {
+      "depth": 1,
+      "slug": "given-derivedebug-serialize-deserialize",
+      "text": "Given: #[derive(Debug, Serialize, Deserialize)]"
+    },
+    {
+      "depth": 1,
+      "slug": "cargo-expand-shows-the-generated-impl-blocks",
+      "text": "cargo expand shows the generated impl blocks"
+    },
+    {
+      "depth": 1,
+      "slug": "output",
+      "text": "Output:"
+    },
+    {
+      "depth": 1,
+      "slug": "metric-output-format-xy",
+      "text": "Metric output format: x/y"
+    },
+    {
+      "depth": 1,
+      "slug": "x--unsafe-code-used-by-the-build",
+      "text": "x = unsafe code used by the build"
+    },
+    {
+      "depth": 1,
+      "slug": "y--total-unsafe-code-found-in-the-crate",
+      "text": "y = total unsafe code found in the crate"
+    },
+    {
+      "depth": 1,
+      "slug": "functions--expressions--impls--traits--methods",
+      "text": "Functions  Expressions  Impls  Traits  Methods"
+    },
+    {
+      "depth": 1,
+      "slug": "00--------00----------00----00-----00-------my_crate",
+      "text": "0/0        0/0          0/0    0/0     0/0      ✅ my_crate"
+    },
+    {
+      "depth": 1,
+      "slug": "05--------023---------02----00-----03-------serde",
+      "text": "0/5        0/23         0/2    0/0     0/3      ✅ serde"
+    },
+    {
+      "depth": 1,
+      "slug": "33--------1414--------00----00-----22-------libc",
+      "text": "3/3        14/14        0/0    0/0     2/2      ❗ libc"
+    },
+    {
+      "depth": 1,
+      "slug": "1515------142142------44----00-----1212----️-ring",
+      "text": "15/15      142/142      4/4    0/0     12/12    ☢️ ring"
+    },
+    {
+      "depth": 1,
+      "slug": "the-symbols",
+      "text": "The symbols:"
+    },
+    {
+      "depth": 1,
+      "slug": "--no-unsafe-used",
+      "text": "✅ = no unsafe used"
+    },
+    {
+      "depth": 1,
+      "slug": "--some-unsafe-used",
+      "text": "❗ = some unsafe used"
+    },
+    {
+      "depth": 1,
+      "slug": "️--heavily-unsafe",
+      "text": "☢️ = heavily unsafe"
+    },
+    {
+      "depth": 3,
+      "slug": "workspace-lints--workspacelints",
+      "text": "Workspace Lints — [workspace.lints]"
+    },
+    {
+      "depth": 1,
+      "slug": "root-cargotoml--lint-configuration-for-all-crates",
+      "text": "Root Cargo.toml — lint configuration for all crates"
+    },
+    {
+      "depth": 1,
+      "slug": "each-crates-cargotoml--opt-into-workspace-lints",
+      "text": "Each crate's Cargo.toml — opt into workspace lints"
+    },
+    {
+      "depth": 1,
+      "slug": "let-clippy-automatically-fix-machine-applicable-suggestions",
+      "text": "Let Clippy automatically fix machine-applicable suggestions"
+    },
+    {
+      "depth": 1,
+      "slug": "fix-and-also-apply-suggestions-that-may-change-behavior-review-carefully",
+      "text": "Fix and also apply suggestions that may change behavior (review carefully!)"
+    },
+    {
+      "depth": 3,
+      "slug": "msrv-policy-and-rust-version",
+      "text": "MSRV Policy and rust-version"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "verify-msrv-compliance",
+      "text": "Verify MSRV compliance"
+    },
+    {
+      "depth": 1,
+      "slug": "automated-msrv-discovery",
+      "text": "Automated MSRV discovery"
+    },
+    {
+      "depth": 1,
+      "slug": "output-minimum-supported-rust-version-is-1750",
+      "text": "Output: Minimum Supported Rust Version is 1.75.0"
+    },
+    {
+      "depth": 1,
+      "slug": "verify-in-ci",
+      "text": "Verify in CI"
+    },
+    {
+      "depth": 3,
+      "slug": "application-production-binary-profile",
+      "text": "Application: Production Binary Profile"
+    },
+    {
+      "depth": 1,
+      "slug": "current-workspace-cargotoml",
+      "text": "Current workspace Cargo.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "optimize-dependencies-in-dev-mode-faster-test-execution",
+      "text": "Optimize dependencies in dev mode (faster test execution)"
+    },
+    {
+      "depth": 1,
+      "slug": "test-profile-some-optimization-to-prevent-timeout-in-slow-tests",
+      "text": "Test profile: some optimization to prevent timeout in slow tests"
+    },
+    {
+      "depth": 1,
+      "slug": "keep-overflow-checks-in-release-safety",
+      "text": "Keep overflow checks in release (safety)"
+    },
+    {
+      "depth": 1,
+      "slug": "cargoconfigtoml-proposed",
+      "text": ".cargo/config.toml (proposed)"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-watch--auto-rebuild-on-file-changes",
+      "text": "cargo-watch — Auto-Rebuild on File Changes"
+    },
+    {
+      "depth": 1,
+      "slug": "install-3",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "re-check-on-every-save-instant-feedback",
+      "text": "Re-check on every save (instant feedback)"
+    },
+    {
+      "depth": 1,
+      "slug": "run-clippy--tests-on-change",
+      "text": "Run clippy + tests on change"
+    },
+    {
+      "depth": 1,
+      "slug": "watch-only-specific-crates-faster-for-large-workspaces",
+      "text": "Watch only specific crates (faster for large workspaces)"
+    },
+    {
+      "depth": 1,
+      "slug": "clear-screen-between-runs",
+      "text": "Clear screen between runs"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-doc-and-workspace-documentation",
+      "text": "cargo doc and Workspace Documentation"
+    },
+    {
+      "depth": 1,
+      "slug": "generate-docs-for-all-workspace-crates-opens-in-browser",
+      "text": "Generate docs for all workspace crates (opens in browser)"
+    },
+    {
+      "depth": 1,
+      "slug": "include-private-items-useful-during-development",
+      "text": "Include private items (useful during development)"
+    },
+    {
+      "depth": 1,
+      "slug": "check-doc-links-without-generating-html-fast-ci-check",
+      "text": "Check doc-links without generating HTML (fast CI check)"
+    },
+    {
+      "depth": 1,
+      "slug": "add-to-ci-workflow",
+      "text": "Add to CI workflow"
+    },
+    {
+      "depth": 3,
+      "slug": "compile-time-decision-tree",
+      "text": "Compile-Time Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-set-up-sccache--mold",
+      "text": "🟢 Exercise 1: Set Up sccache + mold"
+    },
+    {
+      "depth": 1,
+      "slug": "install-4",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "configure-cargoconfigtoml",
+      "text": "Configure .cargo/config.toml:"
+    },
+    {
+      "depth": 1,
+      "slug": "first-build-populates-cache",
+      "text": "First build (populates cache)"
+    },
+    {
+      "depth": 1,
+      "slug": "clean--rebuild-cache-hits",
+      "text": "Clean + rebuild (cache hits)"
+    },
+    {
+      "depth": 1,
+      "slug": "cache-hits-should-be-60-80",
+      "text": "Cache hits should be 60-80%+"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-switch-to-cargo-nextest",
+      "text": "🟡 Exercise 2: Switch to cargo-nextest"
+    },
+    {
+      "depth": 1,
+      "slug": "standard-test-runner",
+      "text": "Standard test runner"
+    },
+    {
+      "depth": 1,
+      "slug": "nextest-parallel-per-test-binary-execution",
+      "text": "nextest (parallel per-test-binary execution)"
+    },
+    {
+      "depth": 1,
+      "slug": "typical-speedup-2-5-for-large-workspaces",
+      "text": "Typical speedup: 2-5× for large workspaces"
+    },
+    {
+      "depth": 1,
+      "slug": "nextest-also-provides",
+      "text": "nextest also provides:"
+    },
+    {
+      "depth": 1,
+      "slug": "--per-test-timing",
+      "text": "- Per-test timing"
+    },
+    {
+      "depth": 1,
+      "slug": "--retries-for-flaky-tests",
+      "text": "- Retries for flaky tests"
+    },
+    {
+      "depth": 1,
+      "slug": "--junit-xml-output-for-ci-1",
+      "text": "- JUnit XML output for CI"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/engineering-book/ch07-release-profiles-and-binary-size",
+    "/books/engineering-book/ch11-putting-it-all-together-a-production-cic",
+    "/books/engineering-book/ch06-dependency-management-and-supply-chain-s",
+    "crate::core_lib::DerReport"
+  ],
+  "mermaidCount": 1,
+  "order": 9,
+  "partTitle": "Part III — Harden & Optimize",
+  "pathSlug": "engineering",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 2,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "compile-time-optimization-sccache-mold-cargo-nextest",
+      "text": "Compile-Time Optimization: sccache, mold, cargo-nextest"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-expand-and-cargo-geiger--visibility-tools",
+      "text": "cargo-expand and cargo-geiger — Visibility Tools"
+    },
+    {
+      "depth": 3,
+      "slug": "workspace-lints--workspacelints",
+      "text": "Workspace Lints — [workspace.lints]"
+    },
+    {
+      "depth": 3,
+      "slug": "msrv-policy-and-rust-version",
+      "text": "MSRV Policy and rust-version"
+    },
+    {
+      "depth": 3,
+      "slug": "application-production-binary-profile",
+      "text": "Application: Production Binary Profile"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-watch--auto-rebuild-on-file-changes",
+      "text": "cargo-watch — Auto-Rebuild on File Changes"
+    },
+    {
+      "depth": 3,
+      "slug": "cargo-doc-and-workspace-documentation",
+      "text": "cargo doc and Workspace Documentation"
+    },
+    {
+      "depth": 3,
+      "slug": "compile-time-decision-tree",
+      "text": "Compile-Time Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-set-up-sccache--mold",
+      "text": "🟢 Exercise 1: Set Up sccache + mold"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-switch-to-cargo-nextest",
+      "text": "🟡 Exercise 2: Switch to cargo-nextest"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "engineering-book/src/ch08-compile-time-and-developer-tools.md",
+  "summaryLabel": "8. Compile-Time and Developer Tools",
+  "title": "Compile-Time and Developer Tools",
+  "titleRaw": "Compile-Time and Developer Tools 🟡",
+  "totalCodeBlockCount": 52,
+  "whatYouWillLearn": [
+    "Compilation caching with sccache for local and CI builds",
+    "Faster linking with mold (3-10× faster than the default linker)",
+    "cargo-nextest: a faster, more informative test runner",
+    "Developer visibility tools: cargo-expand, cargo-geiger, cargo-watch",
+    "Workspace lints, MSRV policy, and documentation-as-CI"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 757
+}

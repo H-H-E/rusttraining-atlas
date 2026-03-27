@@ -1,0 +1,290 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch10-traits-and-generics",
+  "chapterSlug": "ch10-traits-and-generics",
+  "codeLanguages": [
+    "python",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Traits vs Duck Typing\n\n> **What you'll learn:** Traits as explicit contracts (vs Python duck typing), `Protocol` (PEP 544) ≈ Trait,\n> generic type bounds with `where` clauses, trait objects (`dyn Trait`) vs static dispatch, and common std traits.\n>\n> **Difficulty:** 🟡 Intermediate\n\nThis is where Rust's type system really shines for Python developers. Python's\n\"duck typing\" says: \"if it walks like a duck and quacks like a duck, it's a duck.\"\nRust's traits say: \"I'll tell you exactly which duck behaviors I need, at compile time.\"\n\n### Python Duck Typing\n```python\n# Python — duck typing: anything with the right methods works\ndef total_area(shapes):\n    \"\"\"Works with anything that has an .area() method.\"\"\"\n    return sum(shape.area() for shape in shapes)\n\nclass Circle:\n    def __init__(self, radius): self.radius = radius\n    def area(self): return 3.14159 * self.radius ** 2\n\nclass Rectangle:\n    def __init__(self, w, h): self.w, self.h = w, h\n    def area(self): return self.w * self.h\n\n# Works at runtime — no inheritance needed!\nshapes = [Circle(5), Rectangle(3, 4)]\nprint(total_area(shapes))  # 90.54\n\n# But what if something doesn't have .area()?\nclass Dog:\n    def bark(self): return \"Woof!\"\n\ntotal_area([Dog()])  # 💥 AttributeError: 'Dog' has no attribute 'area'\n# Error happens at RUNTIME, not at definition time\n```\n\n### Rust Traits — Explicit Duck Typing\n```rust\n// Rust — traits make the \"duck\" contract explicit\ntrait HasArea {\n    fn area(&self) -> f64;      // Any type that implements this trait has .area()\n}\n\nstruct Circle { radius: f64 }\nstruct Rectangle { width: f64, height: f64 }\n\nimpl HasArea for Circle {\n    fn area(&self) -> f64 {\n        std::f64::consts::PI * self.radius * self.radius\n    }\n}\n\nimpl HasArea for Rectangle {\n    fn area(&self) -> f64 {\n        self.width * self.height\n    }\n}\n\n// The trait constraint is explicit — compiler checks at compile time\nfn total_area(shapes: &[&dyn HasArea]) -> f64 {\n    shapes.iter().map(|s| s.area()).sum()\n}\n\n// Using it:\nlet shapes: Vec<&dyn HasArea> = vec![&Circle { radius: 5.0 }, &Rectangle { width: 3.0, height: 4.0 }];\nprintln!(\"{}\", total_area(&shapes));  // 90.54\n\n// struct Dog;\n// total_area(&[&Dog {}]);  // ❌ Compile error: Dog doesn't implement HasArea\n```\n\n> **Key insight**: Python's duck typing defers errors to runtime. Rust's traits catch\n> them at compile time. Same flexibility, earlier error detection.\n\n***\n\n## Protocols (PEP 544) vs Traits\n\nPython 3.8 introduced `Protocol` (PEP 544) for structural subtyping — it's the\nclosest Python concept to Rust traits.\n\n### Python Protocol\n```python\n# Python — Protocol (structural typing, like Rust traits)\nfrom typing import Protocol, runtime_checkable\n\n@runtime_checkable\nclass Printable(Protocol):\n    def to_string(self) -> str: ...\n\nclass User:\n    def __init__(self, name: str):\n        self.name = name\n    def to_string(self) -> str:\n        return f\"User({self.name})\"\n\nclass Product:\n    def __init__(self, name: str, price: float):\n        self.name = name\n        self.price = price\n    def to_string(self) -> str:\n        return f\"Product({self.name}, ${self.price:.2f})\"\n\ndef print_all(items: list[Printable]) -> None:\n    for item in items:\n        print(item.to_string())\n\n# Works because User and Product both have to_string()\nprint_all([User(\"Alice\"), Product(\"Widget\", 9.99)])\n\n# BUT: mypy checks this, Python runtime does NOT enforce it\n# print_all([42])  # mypy warns, but Python runs it and crashes\n```\n\n### Rust Trait (Equivalent, but enforced!)\n```rust\n// Rust — traits are enforced at compile time\ntrait Printable {\n    fn to_string(&self) -> String;\n}\n\nstruct User { name: String }\nstruct Product { name: String, price: f64 }\n\nimpl Printable for User {\n    fn to_string(&self) -> String {\n        format!(\"User({})\", self.name)\n    }\n}\n\nimpl Printable for Product {\n    fn to_string(&self) -> String {\n        format!(\"Product({}, ${:.2})\", self.name, self.price)\n    }\n}\n\nfn print_all(items: &[&dyn Printable]) {\n    for item in items {\n        println!(\"{}\", item.to_string());\n    }\n}\n\n// print_all(&[&42i32]);  // ❌ Compile error: i32 doesn't implement Printable\n```\n\n### Comparison Table\n\n| Feature | Python Protocol | Rust Trait |\n|---------|-----------------|------------|\n| Structural typing | ✅ (implicit) | ❌ (explicit `impl`) |\n| Checked at | Runtime (or mypy) | Compile time (always) |\n| Default implementations | ❌ | ✅ |\n| Can add to foreign types | ❌ | ✅ (within limits) |\n| Multiple protocols | ✅ | ✅ (multiple traits) |\n| Associated types | ❌ | ✅ |\n| Generic constraints | ✅ (with `TypeVar`) | ✅ (trait bounds) |\n\n***\n\n## Generic Constraints\n\n### Python Generics\n```python\n# Python — TypeVar for generic functions\nfrom typing import TypeVar, Sequence\n\nT = TypeVar('T')\n\ndef first(items: Sequence[T]) -> T | None:\n    return items[0] if items else None\n\n# Bounded TypeVar\nfrom typing import SupportsFloat\nT = TypeVar('T', bound=SupportsFloat)\n\ndef average(items: Sequence[T]) -> float:\n    return sum(float(x) for x in items) / len(items)\n```\n\n### Rust Generics with Trait Bounds\n```rust\n// Rust — generics with trait bounds\nfn first<T>(items: &[T]) -> Option<&T> {\n    items.first()\n}\n\n// With trait bounds — \"T must implement these traits\"\nfn average<T>(items: &[T]) -> f64\nwhere\n    T: Into<f64> + Copy,   // T must convert to f64 and be copyable\n{\n    let sum: f64 = items.iter().map(|&x| x.into()).sum();\n    sum / items.len() as f64\n}\n\n// Multiple bounds — \"T must implement Display AND Debug AND Clone\"\nfn log_and_clone<T: std::fmt::Display + std::fmt::Debug + Clone>(item: &T) -> T {\n    println!(\"Display: {}\", item);\n    println!(\"Debug: {:?}\", item);\n    item.clone()\n}\n\n// Shorthand with impl Trait (for simple cases)\nfn print_it(item: &impl std::fmt::Display) {\n    println!(\"{}\", item);\n}\n```\n\n### Generics Quick Reference\n\n| Python | Rust | Notes |\n|--------|------|-------|\n| `TypeVar('T')` | `<T>` | Unbounded generic |\n| `TypeVar('T', bound=X)` | `<T: X>` | Bounded generic |\n| `Union[int, str]` | `enum` or trait object | Rust has no union types |\n| `Sequence[T]` | `&[T]` (slice) | Borrowed sequence |\n| `Callable[[A], R]` | `Fn(A) -> R` | Function trait |\n| `Optional[T]` | `Option<T>` | Built into the language |\n\n***\n\n## Common Standard Library Traits\n\nThese are Rust's version of Python's \"dunder methods\" — they define how types\nbehave in common situations.\n\n### Display and Debug (Printing)\n```rust\nuse std::fmt;\n\n// Debug — like __repr__ (auto-derivable)\n#[derive(Debug)]\nstruct Point { x: f64, y: f64 }\n// Now you can: println!(\"{:?}\", point);\n\n// Display — like __str__ (must implement manually)\nimpl fmt::Display for Point {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"({}, {})\", self.x, self.y)\n    }\n}\n// Now you can: println!(\"{}\", point);\n```\n\n### Comparison Traits\n```rust\n// PartialEq — like __eq__\n// Eq — total equality (f64 is PartialEq but not Eq because NaN != NaN)\n// PartialOrd — like __lt__, __le__, etc.\n// Ord — total ordering\n\n#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone)]\nstruct Student {\n    name: String,\n    grade: i32,\n}\n\n// Now students can be: compared, sorted, used as HashMap keys, cloned\nlet mut students = vec![\n    Student { name: \"Charlie\".into(), grade: 85 },\n    Student { name: \"Alice\".into(), grade: 92 },\n];\nstudents.sort();  // Uses Ord — sorts by name then grade (struct field order)\n```\n\n### Iterator Trait\n```rust\n// Implementing Iterator — like Python's __iter__/__next__\nstruct Countdown { value: i32 }\n\nimpl Iterator for Countdown {\n    type Item = i32;       // What the iterator yields\n\n    fn next(&mut self) -> Option<Self::Item> {\n        if self.value > 0 {\n            self.value -= 1;\n            Some(self.value + 1)\n        } else {\n            None             // Iteration complete\n        }\n    }\n}\n\n// Usage:\nfor n in (Countdown { value: 5 }) {\n    println!(\"{n}\");  // 5, 4, 3, 2, 1\n}\n```\n\n### Common Traits at a Glance\n\n| Rust Trait | Python Equivalent | Purpose |\n|-----------|-------------------|---------|\n| `Display` | `__str__` | Human-readable string |\n| `Debug` | `__repr__` | Debug string (derivable) |\n| `Clone` | `copy.deepcopy` | Deep copy |\n| `Copy` | (int/float auto-copy) | Implicit copy for simple types |\n| `PartialEq` / `Eq` | `__eq__` | Equality comparison |\n| `PartialOrd` / `Ord` | `__lt__` etc. | Ordering |\n| `Hash` | `__hash__` | Hashable (for dict keys) |\n| `Default` | Default `__init__` | Default values |\n| `From` / `Into` | `__init__` overloads | Type conversions |\n| `Iterator` | `__iter__` / `__next__` | Iteration |\n| `Drop` | `__del__` / `__exit__` | Cleanup |\n| `Add`, `Sub`, `Mul` | `__add__`, `__sub__`, `__mul__` | Operator overloading |\n| `Index` | `__getitem__` | Indexing with `[]` |\n| `Deref` | (no equivalent) | Smart pointer dereferencing |\n| `Send` / `Sync` | (no equivalent) | Thread safety markers |\n\n```mermaid\nflowchart TB\n    subgraph Static [\"Static Dispatch (impl Trait)\"]\n        G[\"fn notify(item: &impl Summary)\"] --> M1[\"Compiled: notify_Article()\"]\n        G --> M2[\"Compiled: notify_Tweet()\"]\n        M1 --> O1[\"Inlined, zero-cost\"]\n        M2 --> O2[\"Inlined, zero-cost\"]\n    end\n    subgraph Dynamic [\"Dynamic Dispatch (dyn Trait)\"]\n        D[\"fn notify(item: &dyn Summary)\"] --> VT[\"vtable lookup\"]\n        VT --> I1[\"Article::summarize()\"]\n        VT --> I2[\"Tweet::summarize()\"]\n    end\n    style Static fill:#d4edda\n    style Dynamic fill:#fff3cd\n```\n\n> **Python equivalent**: Python *always* uses dynamic dispatch (`getattr` at runtime). Rust defaults to static dispatch (monomorphization — the compiler generates specialized code for each concrete type). Use `dyn Trait` only when you need runtime polymorphism.\n>\n> 📌 **See also**: [Ch. 11 — From/Into Traits](ch11-from-and-into-traits.md) covers the conversion traits (`From`, `Into`, `TryFrom`) in depth.\n\n### Associated Types\n\nRust traits can define *associated types* — type placeholders that each implementor fills in. Python has no equivalent:\n\n```rust\n// Iterator defines an associated type 'Item'\ntrait Iterator {\n    type Item;\n    fn next(&mut self) -> Option<Self::Item>;\n}\n\nstruct Countdown { remaining: u32 }\n\nimpl Iterator for Countdown {\n    type Item = u32;  // This iterator yields u32 values\n    fn next(&mut self) -> Option<u32> {\n        if self.remaining > 0 {\n            self.remaining -= 1;\n            Some(self.remaining)\n        } else {\n            None\n        }\n    }\n}\n```\n\nIn Python, `__iter__` / `__next__` return `Any` — there's no way to declare \"this iterator yields `int`\" and have it enforced (type hints with `Iterator[int]` are advisory only).\n\n### Operator Overloading: `__add__` → `impl Add`\n\nPython uses magic methods (`__add__`, `__mul__`). Rust uses trait implementations — same idea, but type-checked at compile time:\n\n```python\n# Python\nclass Vec2:\n    def __init__(self, x, y):\n        self.x, self.y = x, y\n    def __add__(self, other):\n        return Vec2(self.x + other.x, self.y + other.y)  # No type checking on 'other'\n```\n\n```rust\nuse std::ops::Add;\n\n#[derive(Debug, Clone, Copy)]\nstruct Vec2 { x: f64, y: f64 }\n\nimpl Add for Vec2 {\n    type Output = Vec2;  // Associated type: what does + return?\n    fn add(self, rhs: Vec2) -> Vec2 {\n        Vec2 { x: self.x + rhs.x, y: self.y + rhs.y }\n    }\n}\n\nlet a = Vec2 { x: 1.0, y: 2.0 };\nlet b = Vec2 { x: 3.0, y: 4.0 };\nlet c = a + b;  // Type-safe: only Vec2 + Vec2 is allowed\n```\n\nKey difference: Python's `__add__` accepts *any* `other` at runtime (you check types manually or get a `TypeError`). Rust's `Add` trait enforces the operand types at compile time — `Vec2 + i32` is a compile error unless you explicitly `impl Add<i32> for Vec2`.\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Generic Summary Trait</strong> (click to expand)</summary>\n\n**Challenge**: Define a trait `Summary` with a method `fn summarize(&self) -> String`. Implement it for two structs: `Article { title: String, body: String }` and `Tweet { username: String, content: String }`. Then write a function `fn notify(item: &impl Summary)` that prints the summary.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\ntrait Summary {\n    fn summarize(&self) -> String;\n}\n\nstruct Article { title: String, body: String }\nstruct Tweet { username: String, content: String }\n\nimpl Summary for Article {\n    fn summarize(&self) -> String {\n        format!(\"{} — {}...\", self.title, &self.body[..20.min(self.body.len())])\n    }\n}\n\nimpl Summary for Tweet {\n    fn summarize(&self) -> String {\n        format!(\"@{}: {}\", self.username, self.content)\n    }\n}\n\nfn notify(item: &impl Summary) {\n    println!(\"📢 {}\", item.summarize());\n}\n\nfn main() {\n    let article = Article {\n        title: \"Rust is great\".into(),\n        body: \"Here is why Rust beats Python for systems...\".into(),\n    };\n    let tweet = Tweet {\n        username: \"rustacean\".into(),\n        content: \"Just shipped my first crate!\".into(),\n    };\n    notify(&article);\n    notify(&tweet);\n}\n```\n\n**Key takeaway**: `&impl Summary` is the Rust equivalent of Python's `Protocol` with a `summarize` method. But Rust checks it at compile time — passing a type that doesn't implement `Summary` is a compile error, not a runtime `AttributeError`.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Traits vs Duck Typing What you'll learn: Traits as explicit contracts (vs Python duck typing), Protocol (PEP 544) ≈ Trait, generic type bounds with where clauses, trait objects (dyn Trait) vs static dispatch, and common std traits. Difficulty: 🟡 Intermediate This is where Rust's type system really shines for Python developers. Python's \"duck typing\" says: \"if it walks like a duck and quacks like a duck, it's a duck.\" Rust's traits say: \"I'll tell you exactly which duck behaviors I need, at compile time.\" Python Duck Typing Rust Traits — Explicit Duck Typing Key insight: Python's duck typing defers errors to runtime. Rust's traits catch them at compile time. Same flexibility, earlier error detection. Protocols (PEP 544) vs Traits Python 3.8 introduced Protocol (PEP 544) for structural subtyping — it's the closest Python concept to Rust traits. Python Protocol Rust Trait (Equivalent, but enforced!) Comparison Table | Feature | Python Protocol | Rust Trait | |---------|-----------------|------------| | Structural typing | ✅ (implicit) | ❌ (explicit impl) | | Checked at | Runtime (or mypy) | Compile time (always) | | Default implementations | ❌ | ✅ | | Can add to foreign types | ❌ | ✅ (within limits) | | Multiple protocols | ✅ | ✅ (multiple traits) | | Associated types | ❌ | ✅ | | Generic constraints | ✅ (with TypeVar) | ✅ (trait bounds) | Generic Constraints Python Generics Rust Generics with Trait Bounds Generics Quick Reference | Python | Rust | Notes | |--------|------|-------| | TypeVar('T') | | Unbounded generic | | TypeVar('T', bound=X) | | Bounded generic | | Union[int, str] | enum or trait object | Rust has no union types | | Sequence[T] | &[T] (slice) | Borrowed sequence | | Callable[[A], R] | Fn(A) -> R | Function trait | | Optional[T] | Option | Built into the language | Common Standard Library Traits These are Rust's version of Python's \"dunder methods\" — they define how types behave in common situations. Display and Debug (Printing) Comparison Traits Iterator Trait Common Traits at a Glance | Rust Trait | Python Equivalent | Purpose | |-----------|-------------------|---------| | Display | str | Human-readable string | | Debug | repr | Debug string (derivable) | | Clone | copy.deepcopy | Deep copy | | Copy | (int/float auto-copy) | Implicit copy for simple types | | PartialEq / Eq | eq | Equality comparison | | PartialOrd / Ord | lt etc. | Ordering | | Hash | hash | Hashable (for dict keys) | | Default | Default init | Default values | | From / Into | init overloads | Type conversions | | Iterator | iter / next | Iteration | | Drop | del / exit | Cleanup | | Add, Sub, Mul | add, sub, mul | Operator overloading | | Index | getitem | Indexing with [] | | Deref | (no equivalent) | Smart pointer dereferencing | | Send / Sync | (no equivalent) | Thread safety markers | Python equivalent: Python always uses dynamic dispatch (getattr at runtime). Rust defaults to static dispatch (monomorphization — the compiler generates specialized code for each concrete type). Use dyn Trait only when you need runtime polymorphism. 📌 See also: Ch. 11 — From/Into Traits covers the conversion traits (From, Into, TryFrom) in depth. Associated Types Rust traits can define associated types — type placeholders that each implementor fills in. Python has no equivalent: In Python, iter / next return Any — there's no way to declare \"this iterator yields int\" and have it enforced (type hints with Iterator[int] are advisory only). Operator Overloading: add → impl Add Python uses magic methods (add, mul). Rust uses trait implementations — same idea, but type-checked at compile time: Key difference: Python's add accepts any other at runtime (you check types manually or get a TypeError). Rust's Add trait enforces the operand types at compile time — Vec2 + i32 is a compile error unless you explicitly impl Add for Vec2. --- Exercises 🏋️ Exercise: Generic Summary Trait (click to expand) Challenge: Define a trait Summary with a method fn summarize(&self) -> String. Implement it for two structs: Article { title: String, body: String } and Tweet { username: String, content: String }. Then write a function fn notify(item: &impl Summary) that prints the summary. 🔑 Solution Key takeaway: &impl Summary is the Rust equivalent of Python's Protocol with a summarize method. But Rust checks it at compile time — passing a type that doesn't implement Summary is a compile error, not a runtime AttributeError.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "traits-vs-duck-typing",
+      "text": "Traits vs Duck Typing"
+    },
+    {
+      "depth": 3,
+      "slug": "python-duck-typing",
+      "text": "Python Duck Typing"
+    },
+    {
+      "depth": 1,
+      "slug": "python--duck-typing-anything-with-the-right-methods-works",
+      "text": "Python — duck typing: anything with the right methods works"
+    },
+    {
+      "depth": 1,
+      "slug": "works-at-runtime--no-inheritance-needed",
+      "text": "Works at runtime — no inheritance needed!"
+    },
+    {
+      "depth": 1,
+      "slug": "but-what-if-something-doesnt-have-area",
+      "text": "But what if something doesn't have .area()?"
+    },
+    {
+      "depth": 1,
+      "slug": "error-happens-at-runtime-not-at-definition-time",
+      "text": "Error happens at RUNTIME, not at definition time"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-traits--explicit-duck-typing",
+      "text": "Rust Traits — Explicit Duck Typing"
+    },
+    {
+      "depth": 2,
+      "slug": "protocols-pep-544-vs-traits",
+      "text": "Protocols (PEP 544) vs Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "python-protocol",
+      "text": "Python Protocol"
+    },
+    {
+      "depth": 1,
+      "slug": "python--protocol-structural-typing-like-rust-traits",
+      "text": "Python — Protocol (structural typing, like Rust traits)"
+    },
+    {
+      "depth": 1,
+      "slug": "works-because-user-and-product-both-have-to_string",
+      "text": "Works because User and Product both have to_string()"
+    },
+    {
+      "depth": 1,
+      "slug": "but-mypy-checks-this-python-runtime-does-not-enforce-it",
+      "text": "BUT: mypy checks this, Python runtime does NOT enforce it"
+    },
+    {
+      "depth": 1,
+      "slug": "print_all42---mypy-warns-but-python-runs-it-and-crashes",
+      "text": "print_all([42])  # mypy warns, but Python runs it and crashes"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-trait-equivalent-but-enforced",
+      "text": "Rust Trait (Equivalent, but enforced!)"
+    },
+    {
+      "depth": 3,
+      "slug": "comparison-table",
+      "text": "Comparison Table"
+    },
+    {
+      "depth": 2,
+      "slug": "generic-constraints",
+      "text": "Generic Constraints"
+    },
+    {
+      "depth": 3,
+      "slug": "python-generics",
+      "text": "Python Generics"
+    },
+    {
+      "depth": 1,
+      "slug": "python--typevar-for-generic-functions",
+      "text": "Python — TypeVar for generic functions"
+    },
+    {
+      "depth": 1,
+      "slug": "bounded-typevar",
+      "text": "Bounded TypeVar"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-generics-with-trait-bounds",
+      "text": "Rust Generics with Trait Bounds"
+    },
+    {
+      "depth": 3,
+      "slug": "generics-quick-reference",
+      "text": "Generics Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "common-standard-library-traits",
+      "text": "Common Standard Library Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "display-and-debug-printing",
+      "text": "Display and Debug (Printing)"
+    },
+    {
+      "depth": 3,
+      "slug": "comparison-traits",
+      "text": "Comparison Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "iterator-trait",
+      "text": "Iterator Trait"
+    },
+    {
+      "depth": 3,
+      "slug": "common-traits-at-a-glance",
+      "text": "Common Traits at a Glance"
+    },
+    {
+      "depth": 3,
+      "slug": "associated-types",
+      "text": "Associated Types"
+    },
+    {
+      "depth": 3,
+      "slug": "operator-overloading-__add__--impl-add",
+      "text": "Operator Overloading: __add__ → impl Add"
+    },
+    {
+      "depth": 1,
+      "slug": "python",
+      "text": "Python"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [
+    "/books/python-book/ch11-from-and-into-traits"
+  ],
+  "mermaidCount": 1,
+  "order": 11,
+  "partTitle": "Part II — Core Concepts",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 9,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "traits-vs-duck-typing",
+      "text": "Traits vs Duck Typing"
+    },
+    {
+      "depth": 3,
+      "slug": "python-duck-typing",
+      "text": "Python Duck Typing"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-traits--explicit-duck-typing",
+      "text": "Rust Traits — Explicit Duck Typing"
+    },
+    {
+      "depth": 2,
+      "slug": "protocols-pep-544-vs-traits",
+      "text": "Protocols (PEP 544) vs Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "python-protocol",
+      "text": "Python Protocol"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-trait-equivalent-but-enforced",
+      "text": "Rust Trait (Equivalent, but enforced!)"
+    },
+    {
+      "depth": 3,
+      "slug": "comparison-table",
+      "text": "Comparison Table"
+    },
+    {
+      "depth": 2,
+      "slug": "generic-constraints",
+      "text": "Generic Constraints"
+    },
+    {
+      "depth": 3,
+      "slug": "python-generics",
+      "text": "Python Generics"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-generics-with-trait-bounds",
+      "text": "Rust Generics with Trait Bounds"
+    },
+    {
+      "depth": 3,
+      "slug": "generics-quick-reference",
+      "text": "Generics Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "common-standard-library-traits",
+      "text": "Common Standard Library Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "display-and-debug-printing",
+      "text": "Display and Debug (Printing)"
+    },
+    {
+      "depth": 3,
+      "slug": "comparison-traits",
+      "text": "Comparison Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "iterator-trait",
+      "text": "Iterator Trait"
+    },
+    {
+      "depth": 3,
+      "slug": "common-traits-at-a-glance",
+      "text": "Common Traits at a Glance"
+    },
+    {
+      "depth": 3,
+      "slug": "associated-types",
+      "text": "Associated Types"
+    },
+    {
+      "depth": 3,
+      "slug": "operator-overloading-__add__--impl-add",
+      "text": "Operator Overloading: __add__ → impl Add"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch10-traits-and-generics.md",
+  "summaryLabel": "10. Traits and Generics",
+  "title": "Traits vs Duck Typing",
+  "titleRaw": "Traits vs Duck Typing",
+  "totalCodeBlockCount": 28,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 762
+}

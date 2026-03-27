@@ -1,0 +1,95 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch02-the-future-trait",
+  "chapterSlug": "ch02-the-future-trait",
+  "codeLanguages": [
+    "rust",
+    "mermaid"
+  ],
+  "content": "# 2. The Future Trait 🟡\n\n> **What you'll learn:**\n> - The `Future` trait: `Output`, `poll()`, `Context`, `Waker`\n> - How a waker tells the executor \"poll me again\"\n> - The contract: never call `wake()` = your program silently hangs\n> - Implementing a real future by hand (`Delay`)\n\n## Anatomy of a Future\n\nEverything in async Rust ultimately implements this trait:\n\n```rust\npub trait Future {\n    type Output;\n\n    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output>;\n}\n\npub enum Poll<T> {\n    Ready(T),   // The future has completed with value T\n    Pending,    // The future is not ready yet — call me back later\n}\n```\n\nThat's it. A `Future` is anything that can be *polled* — asked \"are you done yet?\" — and responds with either \"yes, here's the result\" or \"not yet, I'll wake you up when I'm ready.\"\n\n### Output, poll(), Context, Waker\n\n```mermaid\nsequenceDiagram\n    participant E as Executor\n    participant F as Future\n    participant R as Resource (I/O)\n\n    E->>F: poll(cx)\n    F->>R: Check: is data ready?\n    R-->>F: Not yet\n    F->>R: Register waker from cx\n    F-->>E: Poll::Pending\n\n    Note over R: ... time passes, data arrives ...\n\n    R->>E: waker.wake() — \"I'm ready!\"\n    E->>F: poll(cx) — try again\n    F->>R: Check: is data ready?\n    R-->>F: Yes! Here's the data\n    F-->>E: Poll::Ready(data)\n```\n\nLet's break down each piece:\n\n```rust\nuse std::future::Future;\nuse std::pin::Pin;\nuse std::task::{Context, Poll};\n\n// A future that returns 42 immediately\nstruct Ready42;\n\nimpl Future for Ready42 {\n    type Output = i32; // What the future eventually produces\n\n    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<i32> {\n        Poll::Ready(42) // Always ready — no waiting\n    }\n}\n```\n\n**The components**:\n- **`Output`** — the type of value produced when the future completes\n- **`poll()`** — called by the executor to check progress; returns `Ready(value)` or `Pending`\n- **`Pin<&mut Self>`** — ensures the future won't be moved in memory (we'll cover why in Ch. 4)\n- **`Context`** — carries the `Waker` so the future can signal the executor when it's ready to make progress\n\n### The Waker Contract\n\nThe `Waker` is the callback mechanism. When a future returns `Pending`, it *must* arrange for `waker.wake()` to be called later — otherwise the executor will never poll it again and the program hangs.\n\n```rust\nuse std::task::{Context, Poll, Waker};\nuse std::pin::Pin;\nuse std::future::Future;\nuse std::sync::{Arc, Mutex};\nuse std::thread;\nuse std::time::Duration;\n\n/// A future that completes after a delay (toy implementation)\nstruct Delay {\n    completed: Arc<Mutex<bool>>,\n    waker_stored: Arc<Mutex<Option<Waker>>>,\n    duration: Duration,\n    started: bool,\n}\n\nimpl Delay {\n    fn new(duration: Duration) -> Self {\n        Delay {\n            completed: Arc::new(Mutex::new(false)),\n            waker_stored: Arc::new(Mutex::new(None)),\n            duration,\n            started: false,\n        }\n    }\n}\n\nimpl Future for Delay {\n    type Output = ();\n\n    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {\n        // Check if already completed\n        if *self.completed.lock().unwrap() {\n            return Poll::Ready(());\n        }\n\n        // Store the waker so the background thread can wake us\n        *self.waker_stored.lock().unwrap() = Some(cx.waker().clone());\n\n        // Start the background timer on first poll\n        if !self.started {\n            self.started = true;\n            let completed = Arc::clone(&self.completed);\n            let waker = Arc::clone(&self.waker_stored);\n            let duration = self.duration;\n\n            thread::spawn(move || {\n                thread::sleep(duration);\n                *completed.lock().unwrap() = true;\n\n                // CRITICAL: wake the executor so it polls us again\n                if let Some(w) = waker.lock().unwrap().take() {\n                    w.wake(); // \"Hey executor, I'm ready — poll me again!\"\n                }\n            });\n        }\n\n        Poll::Pending // Not done yet\n    }\n}\n```\n\n> **Key insight**: In C#, the TaskScheduler handles waking automatically.\n> In Rust, **you** (or the I/O library you use) are responsible for calling\n> `waker.wake()`. Forget it, and your program silently hangs.\n\n### Exercise: Implement a CountdownFuture\n\n<details>\n<summary>🏋️ Exercise (click to expand)</summary>\n\n**Challenge**: Implement a `CountdownFuture` that counts down from N to 0, printing the current count each time it's polled. When it reaches 0, it completes with `Ready(\"Liftoff!\")`.\n\n*Hint*: The future needs to store the current count and decrement it on each poll. Remember to always re-register the waker!\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::future::Future;\nuse std::pin::Pin;\nuse std::task::{Context, Poll};\n\nstruct CountdownFuture {\n    count: u32,\n}\n\nimpl CountdownFuture {\n    fn new(start: u32) -> Self {\n        CountdownFuture { count: start }\n    }\n}\n\nimpl Future for CountdownFuture {\n    type Output = &'static str;\n\n    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {\n        if self.count == 0 {\n            println!(\"Liftoff!\");\n            Poll::Ready(\"Liftoff!\")\n        } else {\n            println!(\"{}...\", self.count);\n            self.count -= 1;\n            cx.waker().wake_by_ref(); // Schedule re-poll immediately\n            Poll::Pending\n        }\n    }\n}\n```\n\n**Key takeaway**: This future is polled once per count. Each time it returns `Pending`, it immediately wakes itself to be polled again. In production, you'd use a timer instead of busy-polling.\n\n</details>\n</details>\n\n> **Key Takeaways — The Future Trait**\n> - `Future::poll()` returns `Poll::Ready(value)` or `Poll::Pending`\n> - A future must register a `Waker` before returning `Pending` — the executor uses it to know when to re-poll\n> - `Pin<&mut Self>` guarantees the future won't be moved in memory (needed for self-referential state machines — see Ch 4)\n> - Everything in async Rust — `async fn`, `.await`, combinators — is built on this one trait\n\n> **See also:** [Ch 3 — How Poll Works](ch03-how-poll-works.md) for the executor loop, [Ch 6 — Building Futures by Hand](ch06-building-futures-by-hand.md) for more complex implementations\n\n***\n\n\n",
+  "contentPlain": "2. The Future Trait 🟡 What you'll learn: - The Future trait: Output, poll(), Context, Waker - How a waker tells the executor \"poll me again\" - The contract: never call wake() = your program silently hangs - Implementing a real future by hand (Delay) Anatomy of a Future Everything in async Rust ultimately implements this trait: That's it. A Future is anything that can be polled — asked \"are you done yet?\" — and responds with either \"yes, here's the result\" or \"not yet, I'll wake you up when I'm ready.\" Output, poll(), Context, Waker Let's break down each piece: The components: - Output — the type of value produced when the future completes - poll() — called by the executor to check progress; returns Ready(value) or Pending - Pin — ensures the future won't be moved in memory (we'll cover why in Ch. 4) - Context — carries the Waker so the future can signal the executor when it's ready to make progress The Waker Contract The Waker is the callback mechanism. When a future returns Pending, it must arrange for waker.wake() to be called later — otherwise the executor will never poll it again and the program hangs. Key insight: In C#, the TaskScheduler handles waking automatically. In Rust, you (or the I/O library you use) are responsible for calling waker.wake(). Forget it, and your program silently hangs. Exercise: Implement a CountdownFuture 🏋️ Exercise (click to expand) Challenge: Implement a CountdownFuture that counts down from N to 0, printing the current count each time it's polled. When it reaches 0, it completes with Ready(\"Liftoff!\"). Hint: The future needs to store the current count and decrement it on each poll. Remember to always re-register the waker! 🔑 Solution Key takeaway: This future is polled once per count. Each time it returns Pending, it immediately wakes itself to be polled again. In production, you'd use a timer instead of busy-polling. Key Takeaways — The Future Trait - Future::poll() returns Poll::Ready(value) or Poll::Pending - A future must register a Waker before returning Pending — the executor uses it to know when to re-poll - Pin guarantees the future won't be moved in memory (needed for self-referential state machines — see Ch 4) - Everything in async Rust — async fn, .await, combinators — is built on this one trait See also: Ch 3 — How Poll Works for the executor loop, Ch 6 — Building Futures by Hand for more complex implementations",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "Everything in async Rust ultimately implements this trait:",
+  "exerciseCount": 2,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "2-the-future-trait-",
+      "text": "2. The Future Trait 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "anatomy-of-a-future",
+      "text": "Anatomy of a Future"
+    },
+    {
+      "depth": 3,
+      "slug": "output-poll-context-waker",
+      "text": "Output, poll(), Context, Waker"
+    },
+    {
+      "depth": 3,
+      "slug": "the-waker-contract",
+      "text": "The Waker Contract"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-implement-a-countdownfuture",
+      "text": "Exercise: Implement a CountdownFuture"
+    }
+  ],
+  "localLinks": [
+    "/books/async-book/ch03-how-poll-works",
+    "/books/async-book/ch06-building-futures-by-hand"
+  ],
+  "mermaidCount": 1,
+  "order": 3,
+  "partTitle": "Part I: How Async Works",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 4,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "anatomy-of-a-future",
+      "text": "Anatomy of a Future"
+    },
+    {
+      "depth": 3,
+      "slug": "output-poll-context-waker",
+      "text": "Output, poll(), Context, Waker"
+    },
+    {
+      "depth": 3,
+      "slug": "the-waker-contract",
+      "text": "The Waker Contract"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-implement-a-countdownfuture",
+      "text": "Exercise: Implement a CountdownFuture"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "async-book/src/ch02-the-future-trait.md",
+  "summaryLabel": "2. The Future Trait",
+  "title": "The Future Trait",
+  "titleRaw": "2. The Future Trait 🟡",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [
+    "The Future trait: Output, poll(), Context, Waker",
+    "How a waker tells the executor \"poll me again\"",
+    "The contract: never call wake() = your program silently hangs",
+    "Implementing a real future by hand (Delay)"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 412
+}

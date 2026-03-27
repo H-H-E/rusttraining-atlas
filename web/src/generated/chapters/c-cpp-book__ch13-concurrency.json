@@ -1,0 +1,111 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch13-concurrency",
+  "chapterSlug": "ch13-concurrency",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "# Rust concurrency\n\n> **What you'll learn:** Rust's concurrency model — threads, `Send`/`Sync` marker traits, `Mutex<T>`, `Arc<T>`, channels, and how the compiler prevents data races at compile time. No runtime overhead for thread safety you don't use.\n\n- Rust has built-in support for concurrency, similar to `std::thread` in C++\n    - Key difference: Rust **prevents data races at compile time** through `Send` and `Sync` marker traits\n    - In C++, sharing a `std::vector` across threads without a mutex is UB but compiles fine. In Rust, it won't compile.\n    - `Mutex<T>` in Rust wraps the **data**, not just the access — you literally cannot read the data without locking\n- The `thread::spawn()` can be used to create a separate thread that executes the closure `||` in parallel\n```rust\nuse std::thread;\nuse std::time::Duration;\nfn main() {\n    let handle = thread::spawn(|| {\n        for i in 0..10 {\n            println!(\"Count in thread: {i}!\");\n            thread::sleep(Duration::from_millis(5));\n        }\n    });\n\n    for i in 0..5 {\n        println!(\"Main thread: {i}\");\n        thread::sleep(Duration::from_millis(5));\n    }\n\n    handle.join().unwrap(); // The handle.join() ensures that the spawned thread exits\n}\n```\n\n# Rust concurrency\n- ```thread::scope()``` can be used in cases where it is necessary to borrow from the environment. This works because ```thread::scope``` waits until the internal thread returns\n- Try executing this exercise without ```thread::scope``` to see the issue\n```rust\nuse std::thread;\nfn main() {\n  let a = [0, 1, 2];\n  thread::scope(|scope| {\n      scope.spawn(|| {\n          for x in &a {\n            println!(\"{x}\");\n          }\n      });\n  });\n}\n```\n----\n# Rust concurrency\n- We can also use ```move``` to transfer ownership to the thread. For `Copy` types like `[i32; 3]`, the `move` keyword copies the data into the closure, and the original remains usable\n```rust\nuse std::thread;\nfn main() {\n  let mut a = [0, 1, 2];\n  let handle = thread::spawn(move || {\n      for x in a {\n        println!(\"{x}\");\n      }\n  });\n  a[0] = 42;    // Doesn't affect the copy sent to the thread\n  handle.join().unwrap();\n}\n```\n\n# Rust concurrency\n- ```Arc<T>``` can be used to share *read-only* references between multiple threads\n    - ```Arc``` stands for Atomic Reference Counted. The reference isn't released until the reference count reaches 0\n    - ```Arc::clone()``` simply increases the reference count without cloning the data\n```rust\nuse std::sync::Arc;\nuse std::thread;\nfn main() {\n    let a = Arc::new([0, 1, 2]);\n    let mut handles = Vec::new();\n    for i in 0..2 {\n        let arc = Arc::clone(&a);\n        handles.push(thread::spawn(move || {\n            println!(\"Thread: {i} {arc:?}\");\n        }));\n    }\n    handles.into_iter().for_each(|h| h.join().unwrap());\n}\n```\n\n# Rust concurrency\n- ```Arc<T>``` can be combined with ```Mutex<T>``` to provide mutable references.\n    - ```Mutex``` guards the protected data and ensures that only the thread holding the lock has access.\n    - The `MutexGuard` is automatically released when it goes out of scope (RAII). Note: `std::mem::forget` can still leak a guard — so \"impossible to forget to unlock\" is more accurate than \"impossible to leak.\"\n```rust\nuse std::sync::{Arc, Mutex};\nuse std::thread;\n\nfn main() {\n    let counter = Arc::new(Mutex::new(0));\n    let mut handles = Vec::new();\n\n    for _ in 0..5 {\n        let counter = Arc::clone(&counter);\n        handles.push(thread::spawn(move || {\n            let mut num = counter.lock().unwrap();\n            *num += 1;\n            // MutexGuard dropped here — lock released automatically\n        }));\n    }\n\n    for handle in handles {\n        handle.join().unwrap();\n    }\n\n    println!(\"Final count: {}\", *counter.lock().unwrap());\n    // Output: Final count: 5\n}\n```\n\n# Rust concurrency: RwLock\n- `RwLock<T>` allows **multiple concurrent readers** or **one exclusive writer** — the read/write lock pattern from C++ (`std::shared_mutex`)\n    - Use `RwLock` when reads far outnumber writes (e.g., configuration, caches)\n    - Use `Mutex` when read/write frequency is similar or critical sections are short\n```rust\nuse std::sync::{Arc, RwLock};\nuse std::thread;\n\nfn main() {\n    let config = Arc::new(RwLock::new(String::from(\"v1.0\")));\n    let mut handles = Vec::new();\n\n    // Spawn 5 readers — all can run concurrently\n    for i in 0..5 {\n        let config = Arc::clone(&config);\n        handles.push(thread::spawn(move || {\n            let val = config.read().unwrap();  // Multiple readers OK\n            println!(\"Reader {i}: {val}\");\n        }));\n    }\n\n    // One writer — blocks until all readers finish\n    {\n        let config = Arc::clone(&config);\n        handles.push(thread::spawn(move || {\n            let mut val = config.write().unwrap();  // Exclusive access\n            *val = String::from(\"v2.0\");\n            println!(\"Writer: updated to {val}\");\n        }));\n    }\n\n    for handle in handles {\n        handle.join().unwrap();\n    }\n}\n```\n\n# Rust concurrency: Mutex poisoning\n- If a thread **panics** while holding a `Mutex` or `RwLock`, the lock becomes **poisoned**\n    - Subsequent calls to `.lock()` return `Err(PoisonError)` — the data may be in an inconsistent state\n    - You can recover with `.into_inner()` if you're confident the data is still valid\n    - This has no C++ equivalent — `std::mutex` has no poisoning concept; a panicking thread just leaves the lock held\n```rust\nuse std::sync::{Arc, Mutex};\nuse std::thread;\n\nfn main() {\n    let data = Arc::new(Mutex::new(vec![1, 2, 3]));\n\n    let data2 = Arc::clone(&data);\n    let handle = thread::spawn(move || {\n        let mut guard = data2.lock().unwrap();\n        guard.push(4);\n        panic!(\"oops!\");  // Lock is now poisoned\n    });\n\n    let _ = handle.join();  // Thread panicked\n\n    // Subsequent lock attempts return Err(PoisonError)\n    match data.lock() {\n        Ok(guard) => println!(\"Data: {guard:?}\"),\n        Err(poisoned) => {\n            println!(\"Lock was poisoned! Recovering...\");\n            let guard = poisoned.into_inner();  // Access data anyway\n            println!(\"Recovered data: {guard:?}\");  // [1, 2, 3, 4] — push succeeded before panic\n        }\n    }\n}\n```\n\n# Rust concurrency: Atomics\n- For simple counters and flags, `std::sync::atomic` types avoid the overhead of a `Mutex`\n    - `AtomicBool`, `AtomicI32`, `AtomicU64`, `AtomicUsize`, etc.\n    - Equivalent to C++ `std::atomic<T>` — same memory ordering model (`Relaxed`, `Acquire`, `Release`, `SeqCst`)\n```rust\nuse std::sync::atomic::{AtomicU64, Ordering};\nuse std::sync::Arc;\nuse std::thread;\n\nfn main() {\n    let counter = Arc::new(AtomicU64::new(0));\n    let mut handles = Vec::new();\n\n    for _ in 0..10 {\n        let counter = Arc::clone(&counter);\n        handles.push(thread::spawn(move || {\n            for _ in 0..1000 {\n                counter.fetch_add(1, Ordering::Relaxed);\n            }\n        }));\n    }\n\n    for handle in handles {\n        handle.join().unwrap();\n    }\n\n    println!(\"Counter: {}\", counter.load(Ordering::SeqCst));\n    // Output: Counter: 10000\n}\n```\n\n| Primitive | When to use | C++ equivalent |\n|-----------|-------------|----------------|\n| `Mutex<T>` | General mutable shared state | `std::mutex` + manual data association |\n| `RwLock<T>` | Read-heavy workloads | `std::shared_mutex` |\n| `Atomic*` | Simple counters, flags, lock-free patterns | `std::atomic<T>` |\n| `Condvar` | Wait for a condition to become true | `std::condition_variable` |\n\n# Rust concurrency: Condvar\n- `Condvar` (condition variable) lets a thread **sleep until another thread signals** that a condition has changed\n    - Always paired with a `Mutex` — the pattern is: lock, check condition, wait if not ready, act when ready\n    - Equivalent to C++ `std::condition_variable` / `std::condition_variable::wait`\n    - Handles **spurious wakeups** — always re-check the condition in a loop (or use `wait_while`/`wait_until`)\n```rust\nuse std::sync::{Arc, Condvar, Mutex};\nuse std::thread;\n\nfn main() {\n    let pair = Arc::new((Mutex::new(false), Condvar::new()));\n\n    // Spawn a worker that waits for a signal\n    let pair2 = Arc::clone(&pair);\n    let worker = thread::spawn(move || {\n        let (lock, cvar) = &*pair2;\n        let mut ready = lock.lock().unwrap();\n        // wait: sleeps until signaled (always re-check in a loop for spurious wakeups)\n        while !*ready {\n            ready = cvar.wait(ready).unwrap();\n        }\n        println!(\"Worker: condition met, proceeding!\");\n    });\n\n    // Main thread does some work, then signals the worker\n    thread::sleep(std::time::Duration::from_millis(100));\n    {\n        let (lock, cvar) = &*pair;\n        let mut ready = lock.lock().unwrap();\n        *ready = true;\n        cvar.notify_one();  // Wake one waiting thread (notify_all() wakes all)\n    }\n\n    worker.join().unwrap();\n}\n```\n\n> **When to use Condvar vs channels:** Use `Condvar` when threads share mutable state and need to wait for a condition on that state (e.g., \"buffer not empty\"). Use channels (`mpsc`) when threads need to pass *messages*. Channels are generally easier to reason about.\n\n# Rust concurrency\n- Rust channels can be used to exchange messages between ```Sender``` and ```Receiver```\n    - This uses a paradigm called ```mpsc``` or ```Multi-producer, Single-Consumer```\n    - Both ```send()``` and ```recv()``` can block the thread\n```rust\nuse std::sync::mpsc;\n\nfn main() {\n    let (tx, rx) = mpsc::channel();\n    \n    tx.send(10).unwrap();\n    tx.send(20).unwrap();\n    \n    println!(\"Received: {:?}\", rx.recv());\n    println!(\"Received: {:?}\", rx.recv());\n\n    let tx2 = tx.clone();\n    tx2.send(30).unwrap();\n    println!(\"Received: {:?}\", rx.recv());\n}\n```\n\n# Rust concurrency\n- Channels can be combined with threads\n```rust\nuse std::sync::mpsc;\nuse std::thread;\nuse std::time::Duration;\n\nfn main() {\n    let (tx, rx) = mpsc::channel();\n    for _ in 0..2 {\n        let tx2 = tx.clone();\n        thread::spawn(move || {\n            let thread_id = thread::current().id();\n            for i in 0..10 {\n                tx2.send(format!(\"Message {i}\")).unwrap();\n                println!(\"{thread_id:?}: sent Message {i}\");\n            }\n            println!(\"{thread_id:?}: done\");\n        });\n    }\n\n        // Drop the original sender so rx.iter() terminates when all cloned senders are dropped\n    drop(tx);\n\n    thread::sleep(Duration::from_millis(100));\n\n    for msg in rx.iter() {\n        println!(\"Main: got {msg}\");\n    }\n}\n```\n\n\n\n## Why Rust prevents data races: Send and Sync\n\n- Rust uses two marker traits to enforce thread safety at compile time:\n    - `Send`: A type is `Send` if it can be safely **transferred** to another thread\n    - `Sync`: A type is `Sync` if it can be safely **shared** (via `&T`) between threads\n- Most types are automatically `Send + Sync`. Notable exceptions:\n    - `Rc<T>` is **neither** Send nor Sync (use `Arc<T>` for threads)\n    - `Cell<T>` and `RefCell<T>` are **not** Sync (use `Mutex<T>` or `RwLock<T>`)\n    - Raw pointers (`*const T`, `*mut T`) are **neither** Send nor Sync\n- This is why the compiler stops you from using `Rc<T>` across threads -- it literally doesn't implement `Send`\n- `Arc<Mutex<T>>` is the thread-safe equivalent of `Rc<RefCell<T>>`\n\n> **Intuition** *(Jon Gjengset)*: Think of values as toys.\n> **`Send`** = you can **give your toy away** to another child (thread) — transferring ownership is safe.\n> **`Sync`** = you can **let others play with your toy at the same time** — sharing a reference is safe.\n> An `Rc<T>` has a fragile (non-atomic) reference counter; handing it off or sharing it would corrupt the count, so it is neither `Send` nor `Sync`.\n\n\n# Exercise: Multi-threaded word count\n\n🔴 **Challenge** — combines threads, Arc, Mutex, and HashMap\n\n- Given a `Vec<String>` of text lines, spawn one thread per line to count the words in that line\n- Use `Arc<Mutex<HashMap<String, usize>>>` to collect results\n- Print the total word count across all lines\n- **Bonus**: Try implementing this with channels (`mpsc`) instead of shared state\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nuse std::collections::HashMap;\nuse std::sync::{Arc, Mutex};\nuse std::thread;\n\nfn main() {\n    let lines = vec![\n        \"the quick brown fox\".to_string(),\n        \"jumps over the lazy dog\".to_string(),\n        \"the fox is quick\".to_string(),\n    ];\n\n    let word_counts: Arc<Mutex<HashMap<String, usize>>> =\n        Arc::new(Mutex::new(HashMap::new()));\n\n    let mut handles = vec![];\n    for line in &lines {\n        let line = line.clone();\n        let counts = Arc::clone(&word_counts);\n        handles.push(thread::spawn(move || {\n            for word in line.split_whitespace() {\n                let mut map = counts.lock().unwrap();\n                *map.entry(word.to_lowercase()).or_insert(0) += 1;\n            }\n        }));\n    }\n\n    for handle in handles {\n        handle.join().unwrap();\n    }\n\n    let counts = word_counts.lock().unwrap();\n    let total: usize = counts.values().sum();\n    println!(\"Word frequencies: {counts:#?}\");\n    println!(\"Total words: {total}\");\n}\n// Output (order may vary):\n// Word frequencies: {\n//     \"the\": 3,\n//     \"quick\": 2,\n//     \"brown\": 1,\n//     \"fox\": 2,\n//     \"jumps\": 1,\n//     \"over\": 1,\n//     \"lazy\": 1,\n//     \"dog\": 1,\n//     \"is\": 1,\n// }\n// Total words: 13\n```\n\n</details>\n\n\n",
+  "contentPlain": "Rust concurrency What you'll learn: Rust's concurrency model — threads, Send/Sync marker traits, Mutex , Arc , channels, and how the compiler prevents data races at compile time. No runtime overhead for thread safety you don't use. - Rust has built-in support for concurrency, similar to std::thread in C++ - Key difference: Rust prevents data races at compile time through Send and Sync marker traits - In C++, sharing a std::vector across threads without a mutex is UB but compiles fine. In Rust, it won't compile. - Mutex in Rust wraps the data, not just the access — you literally cannot read the data without locking - The thread::spawn() can be used to create a separate thread that executes the closure || in parallel Rust concurrency - can be used in cases where it is necessary to borrow from the environment. This works because waits until the internal thread returns - Try executing this exercise without to see the issue ---- Rust concurrency - We can also use to transfer ownership to the thread. For Copy types like [i32; 3], the move keyword copies the data into the closure, and the original remains usable Rust concurrency - can be used to share read-only references between multiple threads - stands for Atomic Reference Counted. The reference isn't released until the reference count reaches 0 - simply increases the reference count without cloning the data Rust concurrency - can be combined with to provide mutable references. - guards the protected data and ensures that only the thread holding the lock has access. - The MutexGuard is automatically released when it goes out of scope (RAII). Note: std::mem::forget can still leak a guard — so \"impossible to forget to unlock\" is more accurate than \"impossible to leak.\" Rust concurrency: RwLock - RwLock allows multiple concurrent readers or one exclusive writer — the read/write lock pattern from C++ (std::sharedmutex) - Use RwLock when reads far outnumber writes (e.g., configuration, caches) - Use Mutex when read/write frequency is similar or critical sections are short Rust concurrency: Mutex poisoning - If a thread panics while holding a Mutex or RwLock, the lock becomes poisoned - Subsequent calls to .lock() return Err(PoisonError) — the data may be in an inconsistent state - You can recover with .intoinner() if you're confident the data is still valid - This has no C++ equivalent — std::mutex has no poisoning concept; a panicking thread just leaves the lock held Rust concurrency: Atomics - For simple counters and flags, std::sync::atomic types avoid the overhead of a Mutex - AtomicBool, AtomicI32, AtomicU64, AtomicUsize, etc. - Equivalent to C++ std::atomic — same memory ordering model (Relaxed, Acquire, Release, SeqCst) | Primitive | When to use | C++ equivalent | |-----------|-------------|----------------| | Mutex | General mutable shared state | std::mutex + manual data association | | RwLock | Read-heavy workloads | std::sharedmutex | | Atomic | Simple counters, flags, lock-free patterns | std::atomic | | Condvar | Wait for a condition to become true | std::conditionvariable | Rust concurrency: Condvar - Condvar (condition variable) lets a thread sleep until another thread signals that a condition has changed - Always paired with a Mutex — the pattern is: lock, check condition, wait if not ready, act when ready - Equivalent to C++ std::conditionvariable / std::conditionvariable::wait - Handles spurious wakeups — always re-check the condition in a loop (or use waitwhile/waituntil) When to use Condvar vs channels: Use Condvar when threads share mutable state and need to wait for a condition on that state (e.g., \"buffer not empty\"). Use channels (mpsc) when threads need to pass messages. Channels are generally easier to reason about. Rust concurrency - Rust channels can be used to exchange messages between and - This uses a paradigm called or - Both and can block the thread Rust concurrency - Channels can be combined with threads Why Rust prevents data races: Send and Sync - Rust uses two marker traits to enforce thread safety at compile time: - Send: A type is Send if it can be safely transferred to another thread - Sync: A type is Sync if it can be safely shared (via &T) between threads - Most types are automatically Send + Sync. Notable exceptions: - Rc is neither Send nor Sync (use Arc for threads) - Cell and RefCell are not Sync (use Mutex or RwLock ) - Raw pointers (const T, mut T) are neither Send nor Sync - This is why the compiler stops you from using Rc across threads -- it literally doesn't implement Send - Arc > is the thread-safe equivalent of Rc > Intuition (Jon Gjengset): Think of values as toys. Send = you can give your toy away to another child (thread) — transferring ownership is safe. Sync = you can let others play with your toy at the same time — sharing a reference is safe. An Rc has a fragile (non-atomic) reference counter; handing it off or sharing it would corrupt the count, so it is neither Send nor Sync. Exercise: Multi-threaded word count 🔴 Challenge — combines threads, Arc, Mutex, and HashMap - Given a Vec of text lines, spawn one thread per line to count the words in that line - Use Arc >> to collect results - Print the total word count across all lines - Bonus: Try implementing this with channels (mpsc) instead of shared state Solution (click to expand)",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "use std::thread;",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-concurrency",
+      "text": "Rust concurrency"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-concurrency-1",
+      "text": "Rust concurrency"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-concurrency-2",
+      "text": "Rust concurrency"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-concurrency-3",
+      "text": "Rust concurrency"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-concurrency-4",
+      "text": "Rust concurrency"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-concurrency-rwlock",
+      "text": "Rust concurrency: RwLock"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-concurrency-mutex-poisoning",
+      "text": "Rust concurrency: Mutex poisoning"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-concurrency-atomics",
+      "text": "Rust concurrency: Atomics"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-concurrency-condvar",
+      "text": "Rust concurrency: Condvar"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-concurrency-5",
+      "text": "Rust concurrency"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-concurrency-6",
+      "text": "Rust concurrency"
+    },
+    {
+      "depth": 2,
+      "slug": "why-rust-prevents-data-races-send-and-sync",
+      "text": "Why Rust prevents data races: Send and Sync"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-multi-threaded-word-count",
+      "text": "Exercise: Multi-threaded word count"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 21,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 4,
+  "rustBlockCount": 12,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "why-rust-prevents-data-races-send-and-sync",
+      "text": "Why Rust prevents data races: Send and Sync"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "c-cpp-book/src/ch13-concurrency.md",
+  "summaryLabel": "13. Concurrency",
+  "title": "Rust concurrency",
+  "titleRaw": "Rust concurrency",
+  "totalCodeBlockCount": 24,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 903
+}

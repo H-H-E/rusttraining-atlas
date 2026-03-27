@@ -1,0 +1,106 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch09-error-handling",
+  "chapterSlug": "ch09-error-handling",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Exceptions vs `Result<T, E>`\n\n> **What you'll learn:** Why Rust replaces exceptions with `Result<T, E>` and `Option<T>`,\n> the `?` operator for concise error propagation, and how explicit error handling\n> eliminates hidden control flow that plagues C# `try`/`catch` code.\n>\n> **Difficulty:** 🟡 Intermediate\n>\n> **See also**: [Crate-Level Error Types](ch09-1-crate-level-error-types-and-result-alias.md) for production error patterns with `thiserror` and `anyhow`, and [Essential Crates](ch15-1-essential-crates-for-c-developers.md) for the error crate ecosystem.\n\n### C# Exception-Based Error Handling\n```csharp\n// C# - Exception-based error handling\npublic class UserService\n{\n    public User GetUser(int userId)\n    {\n        if (userId <= 0)\n        {\n            throw new ArgumentException(\"User ID must be positive\");\n        }\n        \n        var user = database.FindUser(userId);\n        if (user == null)\n        {\n            throw new UserNotFoundException($\"User {userId} not found\");\n        }\n        \n        return user;\n    }\n    \n    public async Task<string> GetUserEmailAsync(int userId)\n    {\n        try\n        {\n            var user = GetUser(userId);\n            return user.Email ?? throw new InvalidOperationException(\"User has no email\");\n        }\n        catch (UserNotFoundException ex)\n        {\n            logger.Warning(\"User not found: {UserId}\", userId);\n            return \"noreply@company.com\";\n        }\n        catch (Exception ex)\n        {\n            logger.Error(ex, \"Unexpected error getting user email\");\n            throw; // Re-throw\n        }\n    }\n}\n```\n\n### Rust Result-Based Error Handling\n```rust\nuse std::fmt;\n\n#[derive(Debug)]\npub enum UserError {\n    InvalidId(i32),\n    NotFound(i32),\n    NoEmail,\n    DatabaseError(String),\n}\n\nimpl fmt::Display for UserError {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        match self {\n            UserError::InvalidId(id) => write!(f, \"Invalid user ID: {}\", id),\n            UserError::NotFound(id) => write!(f, \"User {} not found\", id),\n            UserError::NoEmail => write!(f, \"User has no email address\"),\n            UserError::DatabaseError(msg) => write!(f, \"Database error: {}\", msg),\n        }\n    }\n}\n\nimpl std::error::Error for UserError {}\n\npub struct UserService {\n    // database connection, etc.\n}\n\nimpl UserService {\n    pub fn get_user(&self, user_id: i32) -> Result<User, UserError> {\n        if user_id <= 0 {\n            return Err(UserError::InvalidId(user_id));\n        }\n        \n        // Simulate database lookup\n        self.database_find_user(user_id)\n            .ok_or(UserError::NotFound(user_id))\n    }\n    \n    pub fn get_user_email(&self, user_id: i32) -> Result<String, UserError> {\n        let user = self.get_user(user_id)?; // ? operator propagates errors\n        \n        user.email\n            .ok_or(UserError::NoEmail)\n    }\n    \n    pub fn get_user_email_or_default(&self, user_id: i32) -> String {\n        match self.get_user_email(user_id) {\n            Ok(email) => email,\n            Err(UserError::NotFound(_)) => {\n                log::warn!(\"User not found: {}\", user_id);\n                \"noreply@company.com\".to_string()\n            }\n            Err(err) => {\n                log::error!(\"Error getting user email: {}\", err);\n                \"error@company.com\".to_string()\n            }\n        }\n    }\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C# Exception Model\"\n        CS_CALL[\"Method Call\"]\n        CS_SUCCESS[\"Success Path\"]\n        CS_EXCEPTION[\"throw Exception\"]\n        CS_STACK[\"Stack unwinding<br/>(Runtime cost)\"]\n        CS_CATCH[\"try/catch block\"]\n        CS_HIDDEN[\"[ERROR] Hidden control flow<br/>[ERROR] Performance cost<br/>[ERROR] Easy to ignore\"]\n        \n        CS_CALL --> CS_SUCCESS\n        CS_CALL --> CS_EXCEPTION\n        CS_EXCEPTION --> CS_STACK\n        CS_STACK --> CS_CATCH\n        CS_EXCEPTION --> CS_HIDDEN\n    end\n    \n    subgraph \"Rust Result Model\"\n        RUST_CALL[\"Function Call\"]\n        RUST_OK[\"Ok(value)\"]\n        RUST_ERR[\"Err(error)\"]\n        RUST_MATCH[\"match result\"]\n        RUST_QUESTION[\"? operator<br/>(early return)\"]\n        RUST_EXPLICIT[\"[OK] Explicit error handling<br/>[OK] Zero runtime cost<br/>[OK] Cannot ignore errors\"]\n        \n        RUST_CALL --> RUST_OK\n        RUST_CALL --> RUST_ERR\n        RUST_OK --> RUST_MATCH\n        RUST_ERR --> RUST_MATCH\n        RUST_ERR --> RUST_QUESTION\n        RUST_MATCH --> RUST_EXPLICIT\n        RUST_QUESTION --> RUST_EXPLICIT\n    end\n    \n    style CS_HIDDEN fill:#ffcdd2,color:#000\n    style RUST_EXPLICIT fill:#c8e6c9,color:#000\n    style CS_STACK fill:#fff3e0,color:#000\n    style RUST_QUESTION fill:#c8e6c9,color:#000\n```\n\n***\n\n### The ? Operator: Propagating Errors Concisely\n```csharp\n// C# - Exception propagation (implicit)\npublic async Task<string> ProcessFileAsync(string path)\n{\n    var content = await File.ReadAllTextAsync(path);  // Throws on error\n    var processed = ProcessContent(content);          // Throws on error\n    return processed;\n}\n```\n\n```rust\n// Rust - Error propagation with ?\nfn process_file(path: &str) -> Result<String, ConfigError> {\n    let content = read_config(path)?;  // ? propagates error if Err\n    let processed = process_content(&content)?;  // ? propagates error if Err\n    Ok(processed)  // Wrap success value in Ok\n}\n\nfn process_content(content: &str) -> Result<String, ConfigError> {\n    if content.is_empty() {\n        Err(ConfigError::InvalidFormat)\n    } else {\n        Ok(content.to_uppercase())\n    }\n}\n```\n\n### `Option<T>` for Nullable Values\n```csharp\n// C# - Nullable reference types\npublic string? FindUserName(int userId)\n{\n    var user = database.FindUser(userId);\n    return user?.Name;  // Returns null if user not found\n}\n\npublic void ProcessUser(int userId)\n{\n    string? name = FindUserName(userId);\n    if (name != null)\n    {\n        Console.WriteLine($\"User: {name}\");\n    }\n    else\n    {\n        Console.WriteLine(\"User not found\");\n    }\n}\n```\n\n```rust\n// Rust - Option<T> for optional values\nfn find_user_name(user_id: u32) -> Option<String> {\n    // Simulate database lookup\n    if user_id == 1 {\n        Some(\"Alice\".to_string())\n    } else {\n        None\n    }\n}\n\nfn process_user(user_id: u32) {\n    match find_user_name(user_id) {\n        Some(name) => println!(\"User: {}\", name),\n        None => println!(\"User not found\"),\n    }\n    \n    // Or use if let (pattern matching shorthand)\n    if let Some(name) = find_user_name(user_id) {\n        println!(\"User: {}\", name);\n    } else {\n        println!(\"User not found\");\n    }\n}\n```\n\n### Combining Option and Result\n```rust\nfn safe_divide(a: f64, b: f64) -> Option<f64> {\n    if b != 0.0 {\n        Some(a / b)\n    } else {\n        None\n    }\n}\n\nfn parse_and_divide(a_str: &str, b_str: &str) -> Result<Option<f64>, ParseFloatError> {\n    let a: f64 = a_str.parse()?;  // Return parse error if invalid\n    let b: f64 = b_str.parse()?;  // Return parse error if invalid\n    Ok(safe_divide(a, b))         // Return Ok(Some(result)) or Ok(None)\n}\n\nuse std::num::ParseFloatError;\n\nfn main() {\n    match parse_and_divide(\"10.0\", \"2.0\") {\n        Ok(Some(result)) => println!(\"Result: {}\", result),\n        Ok(None) => println!(\"Division by zero\"),\n        Err(error) => println!(\"Parse error: {}\", error),\n    }\n}\n```\n\n***\n\n\n<details>\n<summary><strong>🏋️ Exercise: Build a Crate-Level Error Type</strong> (click to expand)</summary>\n\n**Challenge**: Create an `AppError` enum for a file processing application that can fail due to I/O errors, JSON parse errors, and validation errors. Implement `From` conversions for automatic `?` propagation.\n\n```rust\n// Starter code\nuse std::io;\n\n// TODO: Define AppError with variants:\n//   Io(io::Error), Json(serde_json::Error), Validation(String)\n// TODO: Implement Display and Error traits\n// TODO: Implement From<io::Error> and From<serde_json::Error>\n// TODO: Define type alias: type Result<T> = std::result::Result<T, AppError>;\n\nfn load_config(path: &str) -> Result<Config> {\n    let content = std::fs::read_to_string(path)?;  // io::Error → AppError\n    let config: Config = serde_json::from_str(&content)?;  // serde error → AppError\n    if config.name.is_empty() {\n        return Err(AppError::Validation(\"name cannot be empty\".into()));\n    }\n    Ok(config)\n}\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::io;\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\npub enum AppError {\n    #[error(\"I/O error: {0}\")]\n    Io(#[from] io::Error),\n\n    #[error(\"JSON error: {0}\")]\n    Json(#[from] serde_json::Error),\n\n    #[error(\"Validation: {0}\")]\n    Validation(String),\n}\n\npub type Result<T> = std::result::Result<T, AppError>;\n\n#[derive(serde::Deserialize)]\nstruct Config {\n    name: String,\n    port: u16,\n}\n\nfn load_config(path: &str) -> Result<Config> {\n    let content = std::fs::read_to_string(path)?;\n    let config: Config = serde_json::from_str(&content)?;\n    if config.name.is_empty() {\n        return Err(AppError::Validation(\"name cannot be empty\".into()));\n    }\n    Ok(config)\n}\n```\n\n**Key takeaways**:\n- `thiserror` generates `Display` and `Error` impls from attributes\n- `#[from]` generates `From<T>` impls, enabling automatic `?` conversion\n- The `Result<T>` alias eliminates boilerplate throughout your crate\n- Unlike C# exceptions, the error type is visible in every function signature\n\n</details>\n</details>\n\n\n",
+  "contentPlain": "Exceptions vs Result What you'll learn: Why Rust replaces exceptions with Result and Option , the ? operator for concise error propagation, and how explicit error handling eliminates hidden control flow that plagues C# try/catch code. Difficulty: 🟡 Intermediate See also: Crate-Level Error Types for production error patterns with thiserror and anyhow, and Essential Crates for the error crate ecosystem. C# Exception-Based Error Handling Rust Result-Based Error Handling The ? Operator: Propagating Errors Concisely Option for Nullable Values Combining Option and Result 🏋️ Exercise: Build a Crate-Level Error Type (click to expand) Challenge: Create an AppError enum for a file processing application that can fail due to I/O errors, JSON parse errors, and validation errors. Implement From conversions for automatic ? propagation. 🔑 Solution Key takeaways: - thiserror generates Display and Error impls from attributes - #[from] generates From impls, enabling automatic ? conversion - The Result alias eliminates boilerplate throughout your crate - Unlike C# exceptions, the error type is visible in every function signature",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "exceptions-vs-resultt-e",
+      "text": "Exceptions vs Result<T, E>"
+    },
+    {
+      "depth": 3,
+      "slug": "c-exception-based-error-handling",
+      "text": "C# Exception-Based Error Handling"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-result-based-error-handling",
+      "text": "Rust Result-Based Error Handling"
+    },
+    {
+      "depth": 3,
+      "slug": "the--operator-propagating-errors-concisely",
+      "text": "The ? Operator: Propagating Errors Concisely"
+    },
+    {
+      "depth": 3,
+      "slug": "optiont-for-nullable-values",
+      "text": "Option<T> for Nullable Values"
+    },
+    {
+      "depth": 3,
+      "slug": "combining-option-and-result",
+      "text": "Combining Option and Result"
+    }
+  ],
+  "localLinks": [
+    "/books/csharp-book/ch09-1-crate-level-error-types-and-result-alias",
+    "/books/csharp-book/ch15-1-essential-crates-for-c-developers"
+  ],
+  "mermaidCount": 1,
+  "order": 19,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 6,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "exceptions-vs-resultt-e",
+      "text": "Exceptions vs Result<T, E>"
+    },
+    {
+      "depth": 3,
+      "slug": "c-exception-based-error-handling",
+      "text": "C# Exception-Based Error Handling"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-result-based-error-handling",
+      "text": "Rust Result-Based Error Handling"
+    },
+    {
+      "depth": 3,
+      "slug": "the--operator-propagating-errors-concisely",
+      "text": "The ? Operator: Propagating Errors Concisely"
+    },
+    {
+      "depth": 3,
+      "slug": "optiont-for-nullable-values",
+      "text": "Option<T> for Nullable Values"
+    },
+    {
+      "depth": 3,
+      "slug": "combining-option-and-result",
+      "text": "Combining Option and Result"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch09-error-handling.md",
+  "summaryLabel": "9. Error Handling",
+  "title": "Exceptions vs Result<T, E>",
+  "titleRaw": "Exceptions vs Result<T, E>",
+  "totalCodeBlockCount": 20,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 166
+}

@@ -1,0 +1,60 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch04-control-flow",
+  "chapterSlug": "ch04-control-flow",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "# Rust if keyword\n\n> **What you'll learn:** Rust's control flow constructs — `if`/`else` as expressions, `loop`/`while`/`for`, `match`, and how they differ from C/C++ counterparts. The key insight: most Rust control flow returns values.\n\n- In Rust, ```if``` is actually an expression, i.e., it can be used to assign values, but it also behaves like a statement. [▶ Try it](https://play.rust-lang.org/)\n\n```rust\nfn main() {\n    let x = 42;\n    if x < 42 {\n        println!(\"Smaller than the secret of life\");\n    } else if x == 42 {\n        println!(\"Is equal to the secret of life\");\n    } else {\n        println!(\"Larger than the secret of life\");\n    }\n    let is_secret_of_life = if x == 42 {true} else {false};\n    println!(\"{}\", is_secret_of_life);\n}\n```\n\n# Rust loops using while and for\n- The ```while``` keyword can be used to loop while an expression is true\n```rust\nfn main() {\n    let mut x = 40;\n    while x != 42 {\n        x += 1;\n    }\n}\n```\n- The ```for``` keyword can be used to iterate over ranges\n```rust\nfn main() {\n    // Will not print 43; use 40..=43 to include last element\n    for x in 40..43 {\n        println!(\"{}\", x);\n    } \n}\n```\n\n# Rust loops using loop\n- The ```loop``` keyword creates an infinite loop until a ```break``` is encountered\n```rust\nfn main() {\n    let mut x = 40;\n    // Change the below to 'here: loop to specify optional label for the loop\n    loop {\n        if x == 42 {\n            break; // Use break x; to return the value of x\n        }\n        x += 1;\n    }\n}\n```\n- The ```break``` statement can include an optional expression that can be used to assign the value of a ```loop``` expression\n- The ```continue``` keyword can be used to return to the top of the ```loop```\n- Loop labels can be used with ```break``` or ```continue``` and are useful when dealing with nested loops\n\n# Rust expression blocks\n- Rust expression blocks are simply a sequence of expressions enclosed in ```{}```. The evaluated value is simply the last expression in the block\n```rust\nfn main() {\n    let x = {\n        let y = 40;\n        y + 2 // Note: ; must be omitted\n    };\n    // Notice the Python style printing\n    println!(\"{x}\");\n}\n```\n- Rust style is to use this to omit the ```return``` keyword in functions\n```rust\nfn is_secret_of_life(x: u32) -> bool {\n    // Same as if x == 42 {true} else {false}\n    x == 42 // Note: ; must be omitted \n}\nfn main() {\n    println!(\"{}\", is_secret_of_life(42));\n}\n```\n\n\n",
+  "contentPlain": "Rust if keyword What you'll learn: Rust's control flow constructs — if/else as expressions, loop/while/for, match, and how they differ from C/C++ counterparts. The key insight: most Rust control flow returns values. - In Rust, is actually an expression, i.e., it can be used to assign values, but it also behaves like a statement. ▶ Try it Rust loops using while and for - The keyword can be used to loop while an expression is true - The keyword can be used to iterate over ranges Rust loops using loop - The keyword creates an infinite loop until a is encountered - The statement can include an optional expression that can be used to assign the value of a expression - The keyword can be used to return to the top of the - Loop labels can be used with or and are useful when dealing with nested loops Rust expression blocks - Rust expression blocks are simply a sequence of expressions enclosed in . The evaluated value is simply the last expression in the block - Rust style is to use this to omit the keyword in functions",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "fn main() {",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-if-keyword",
+      "text": "Rust if keyword"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-loops-using-while-and-for",
+      "text": "Rust loops using while and for"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-loops-using-loop",
+      "text": "Rust loops using loop"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-expression-blocks",
+      "text": "Rust expression blocks"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 6,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 6,
+  "sectionHeadings": [],
+  "solutionCount": 0,
+  "sourcePath": "c-cpp-book/src/ch04-control-flow.md",
+  "summaryLabel": "4. Control Flow",
+  "title": "Rust if keyword",
+  "titleRaw": "Rust if keyword",
+  "totalCodeBlockCount": 12,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 189
+}

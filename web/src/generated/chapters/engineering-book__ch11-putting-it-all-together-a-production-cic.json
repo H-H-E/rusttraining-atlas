@@ -1,0 +1,315 @@
+{
+  "bookSlug": "engineering-book",
+  "bookTitle": "Rust Engineering Practices — Beyond cargo build",
+  "chapterId": "engineering-book:ch11-putting-it-all-together-a-production-cic",
+  "chapterSlug": "ch11-putting-it-all-together-a-production-cic",
+  "codeLanguages": [
+    "yaml",
+    "text",
+    "bash",
+    "toml",
+    "mermaid"
+  ],
+  "content": "# Putting It All Together — A Production CI/CD Pipeline 🟡\n\n> **What you'll learn:**\n> - Structuring a multi-stage GitHub Actions CI workflow (check → test → coverage → security → cross → release)\n> - Caching strategies with `rust-cache` and `save-if` tuning\n> - Running Miri and sanitizers on a nightly schedule\n> - Task automation with `Makefile.toml` and pre-commit hooks\n> - Automated releases with `cargo-dist`\n>\n> **Cross-references:** [Build Scripts](ch01-build-scripts-buildrs-in-depth.md) · [Cross-Compilation](ch02-cross-compilation-one-source-many-target.md) · [Benchmarking](ch03-benchmarking-measuring-what-matters.md) · [Coverage](ch04-code-coverage-seeing-what-tests-miss.md) · [Miri/Sanitizers](ch05-miri-valgrind-and-sanitizers-verifying-u.md) · [Dependencies](ch06-dependency-management-and-supply-chain-s.md) · [Release Profiles](ch07-release-profiles-and-binary-size.md) · [Compile-Time Tools](ch08-compile-time-and-developer-tools.md) · [`no_std`](ch09-no-std-and-feature-verification.md) · [Windows](ch10-windows-and-conditional-compilation.md)\n\nIndividual tools are useful. A pipeline that orchestrates them automatically on\nevery push is transformative. This chapter assembles the tools from chapters 1–10\ninto a cohesive CI/CD workflow.\n\n### The Complete GitHub Actions Workflow\n\nA single workflow file that runs all verification stages in parallel:\n\n```yaml\n# .github/workflows/ci.yml\nname: CI\n\non:\n  push:\n    branches: [main]\n  pull_request:\n    branches: [main]\n\nenv:\n  CARGO_TERM_COLOR: always\n  CARGO_ENCODED_RUSTFLAGS: \"-Dwarnings\"  # Treat warnings as errors (top-level crate only)\n  # NOTE: Unlike RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS does not affect build scripts\n  # or proc-macros, which avoids false failures from third-party warnings.\n  # Use RUSTFLAGS=\"-Dwarnings\" instead if you want to enforce on build scripts too.\n\njobs:\n  # ─── Stage 1: Fast feedback (< 2 min) ───\n  check:\n    name: Check + Clippy + Format\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          components: clippy, rustfmt\n\n      - uses: Swatinem/rust-cache@v2  # Cache dependencies\n\n      - name: Check Cargo.lock\n        run: cargo fetch --locked\n\n      - name: Check doc\n        run: RUSTDOCFLAGS='-Dwarnings' cargo doc --workspace --all-features --no-deps\n\n      - name: Check compilation\n        run: cargo check --workspace --all-targets --all-features\n\n      - name: Clippy lints\n        run: cargo clippy --workspace --all-targets --all-features -- -D warnings\n\n      - name: Formatting\n        run: cargo fmt --all -- --check\n\n  # ─── Stage 2: Tests (< 5 min) ───\n  test:\n    name: Test (${{ matrix.os }})\n    needs: check\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n    runs-on: ${{ matrix.os }}\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@stable\n      - uses: Swatinem/rust-cache@v2\n\n      - name: Run tests\n        run: cargo test --workspace\n\n      - name: Run doc tests\n        run: cargo test --workspace --doc\n\n  # ─── Stage 3: Cross-compilation (< 10 min) ───\n  cross:\n    name: Cross (${{ matrix.target }})\n    needs: check\n    strategy:\n      matrix:\n        include:\n          - target: x86_64-unknown-linux-musl\n            os: ubuntu-latest\n          - target: aarch64-unknown-linux-gnu\n            os: ubuntu-latest\n            use_cross: true\n    runs-on: ${{ matrix.os }}\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          targets: ${{ matrix.target }}\n\n      - name: Install musl-tools\n        if: contains(matrix.target, 'musl')\n        run: sudo apt-get install -y musl-tools\n\n      - name: Install cross\n        if: matrix.use_cross\n        uses: taiki-e/install-action@cross\n\n      - name: Build (native)\n        if: \"!matrix.use_cross\"\n        run: cargo build --release --target ${{ matrix.target }}\n\n      - name: Build (cross)\n        if: matrix.use_cross\n        run: cross build --release --target ${{ matrix.target }}\n\n      - name: Upload artifact\n        uses: actions/upload-artifact@v4\n        with:\n          name: binary-${{ matrix.target }}\n          path: target/${{ matrix.target }}/release/diag_tool\n\n  # ─── Stage 4: Coverage (< 10 min) ───\n  coverage:\n    name: Code Coverage\n    needs: check\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          components: llvm-tools-preview\n      - uses: taiki-e/install-action@cargo-llvm-cov\n\n      - name: Generate coverage\n        run: cargo llvm-cov --workspace --lcov --output-path lcov.info\n\n      - name: Enforce minimum coverage\n        run: cargo llvm-cov --workspace --fail-under-lines 75\n\n      - name: Upload to Codecov\n        uses: codecov/codecov-action@v4\n        with:\n          files: lcov.info\n          token: ${{ secrets.CODECOV_TOKEN }}\n\n  # ─── Stage 5: Safety verification (< 15 min) ───\n  miri:\n    name: Miri\n    needs: check\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@nightly\n        with:\n          components: miri\n\n      - name: Run Miri\n        run: cargo miri test --workspace\n        env:\n          MIRIFLAGS: \"-Zmiri-backtrace=full\"\n\n  # ─── Stage 6: Benchmarks (PR only, < 10 min) ───\n  bench:\n    name: Benchmarks\n    if: github.event_name == 'pull_request'\n    needs: check\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@stable\n\n      - name: Run benchmarks\n        run: cargo bench -- --output-format bencher | tee bench.txt\n\n      - name: Compare with baseline\n        uses: benchmark-action/github-action-benchmark@v1\n        with:\n          tool: 'cargo'\n          output-file-path: bench.txt\n          github-token: ${{ secrets.GITHUB_TOKEN }}\n          alert-threshold: '115%'\n          comment-on-alert: true\n```\n\n**Pipeline execution flow:**\n\n```text\n                    ┌─────────┐\n                    │  check  │  ← clippy + fmt + cargo check (2 min)\n                    └────┬────┘\n           ┌─────────┬──┴──┬──────────┬──────────┐\n           ▼         ▼     ▼          ▼          ▼\n       ┌──────┐  ┌──────┐ ┌────────┐ ┌──────┐ ┌──────┐\n       │ test │  │cross │ │coverage│ │ miri │ │bench │\n       │ (2×) │  │ (2×) │ │        │ │      │ │(PR)  │\n       └──────┘  └──────┘ └────────┘ └──────┘ └──────┘\n         3 min    8 min     8 min     12 min    5 min\n\nTotal wall-clock: ~14 min (parallel after check gate)\n```\n\n### CI Caching Strategies\n\n[`Swatinem/rust-cache@v2`](https://github.com/Swatinem/rust-cache) is the\nstandard Rust CI cache action. It caches `~/.cargo` and `target/` between\nruns, but large workspaces need tuning:\n\n```yaml\n# Basic (what we use above)\n- uses: Swatinem/rust-cache@v2\n\n# Tuned for a large workspace:\n- uses: Swatinem/rust-cache@v2\n  with:\n    # Separate caches per job — prevents test artifacts bloating build cache\n    prefix-key: \"v1-rust\"\n    key: ${{ matrix.os }}-${{ matrix.target || 'default' }}\n    # Only save cache on main branch (PRs read but don't write)\n    save-if: ${{ github.ref == 'refs/heads/main' }}\n    # Cache Cargo registry + git checkouts + target dir\n    cache-targets: true\n    cache-all-crates: true\n```\n\n**Cache invalidation gotchas:**\n\n| Problem | Fix |\n|---------|-----|\n| Cache grows unbounded (>5 GB) | Set `prefix-key: \"v2-rust\"` to force fresh cache |\n| Different features pollute cache | Use `key: ${{ hashFiles('**/Cargo.lock') }}` |\n| PR cache overwrites main | Set `save-if: ${{ github.ref == 'refs/heads/main' }}` |\n| Cross-compilation targets bloat | Use separate `key` per target triple |\n\n**Sharing cache between jobs:**\n\nThe `check` job saves the cache; downstream jobs (`test`, `cross`, `coverage`)\nread it. With `save-if` on `main` only, PR runs get the benefit of cached\ndependencies without writing stale caches.\n\n> **Measured impact on large-scale workspace**: Cold build ~4 min →\n> cached build ~45 sec. The cache action alone saves ~25 min of CI time per\n> pipeline run (across all parallel jobs).\n\n### Makefile.toml with cargo-make\n\n[`cargo-make`](https://sagiegurari.github.io/cargo-make/) provides a portable\ntask runner that works across platforms (unlike `make`/`Makefile`):\n\n```bash\n# Install\ncargo install cargo-make\n```\n\n```toml\n# Makefile.toml — at workspace root\n\n[config]\ndefault_to_workspace = false\n\n# ─── Developer workflows ───\n\n[tasks.dev]\ndescription = \"Full local verification (same checks as CI)\"\ndependencies = [\"check\", \"test\", \"clippy\", \"fmt-check\"]\n\n[tasks.check]\ncommand = \"cargo\"\nargs = [\"check\", \"--workspace\", \"--all-targets\"]\n\n[tasks.test]\ncommand = \"cargo\"\nargs = [\"test\", \"--workspace\"]\n\n[tasks.clippy]\ncommand = \"cargo\"\nargs = [\"clippy\", \"--workspace\", \"--all-targets\", \"--\", \"-D\", \"warnings\"]\n\n[tasks.fmt]\ncommand = \"cargo\"\nargs = [\"fmt\", \"--all\"]\n\n[tasks.fmt-check]\ncommand = \"cargo\"\nargs = [\"fmt\", \"--all\", \"--\", \"--check\"]\n\n# ─── Coverage ───\n\n[tasks.coverage]\ndescription = \"Generate HTML coverage report\"\ninstall_crate = \"cargo-llvm-cov\"\ncommand = \"cargo\"\nargs = [\"llvm-cov\", \"--workspace\", \"--html\", \"--open\"]\n\n[tasks.coverage-ci]\ndescription = \"Generate LCOV for CI upload\"\ninstall_crate = \"cargo-llvm-cov\"\ncommand = \"cargo\"\nargs = [\"llvm-cov\", \"--workspace\", \"--lcov\", \"--output-path\", \"lcov.info\"]\n\n# ─── Benchmarks ───\n\n[tasks.bench]\ndescription = \"Run all benchmarks\"\ncommand = \"cargo\"\nargs = [\"bench\"]\n\n# ─── Cross-compilation ───\n\n[tasks.build-musl]\ndescription = \"Build static binary (musl)\"\ncommand = \"cargo\"\nargs = [\"build\", \"--release\", \"--target\", \"x86_64-unknown-linux-musl\"]\n\n[tasks.build-arm]\ndescription = \"Build for aarch64 (requires cross)\"\ncommand = \"cross\"\nargs = [\"build\", \"--release\", \"--target\", \"aarch64-unknown-linux-gnu\"]\n\n[tasks.build-all]\ndescription = \"Build for all deployment targets\"\ndependencies = [\"build-musl\", \"build-arm\"]\n\n# ─── Safety verification ───\n\n[tasks.miri]\ndescription = \"Run Miri on all tests\"\ntoolchain = \"nightly\"\ncommand = \"cargo\"\nargs = [\"miri\", \"test\", \"--workspace\"]\n\n[tasks.audit]\ndescription = \"Check for known vulnerabilities\"\ninstall_crate = \"cargo-audit\"\ncommand = \"cargo\"\nargs = [\"audit\"]\n\n# ─── Release ───\n\n[tasks.release-dry]\ndescription = \"Preview what cargo-release would do\"\ninstall_crate = \"cargo-release\"\ncommand = \"cargo\"\nargs = [\"release\", \"--workspace\", \"--dry-run\"]\n```\n\n**Usage:**\n\n```bash\n# Equivalent of CI pipeline, locally\ncargo make dev\n\n# Generate and view coverage\ncargo make coverage\n\n# Build for all targets\ncargo make build-all\n\n# Run safety checks\ncargo make miri\n\n# Check for vulnerabilities\ncargo make audit\n```\n\n### Pre-Commit Hooks: Custom Scripts and `cargo-husky`\n\nCatch issues *before* they reach CI. The recommended approach is a custom\ngit hook — it's simple, transparent, and has no external dependencies:\n\n```bash\n#!/bin/sh\n# .githooks/pre-commit\n\nset -e\n\necho \"=== Pre-commit checks ===\"\n\n# Fast checks first\necho \"→ cargo fmt --check\"\ncargo fmt --all -- --check\n\necho \"→ cargo check\"\ncargo check --workspace --all-targets\n\necho \"→ cargo clippy\"\ncargo clippy --workspace --all-targets -- -D warnings\n\necho \"→ cargo test (lib only, fast)\"\ncargo test --workspace --lib\n\necho \"=== All checks passed ===\"\n```\n\n```bash\n# Install the hook\ngit config core.hooksPath .githooks\nchmod +x .githooks/pre-commit\n```\n\n**Alternative: `cargo-husky`** (auto-installs hooks via build script):\n\n> ⚠️ **Note**: `cargo-husky` has not been updated since 2022. It still works\n> but is effectively unmaintained. Consider the custom hook approach above\n> for new projects.\n\n```bash\ncargo install cargo-husky\n```\n\n```toml\n# Cargo.toml — add to dev-dependencies of root crate\n[dev-dependencies]\ncargo-husky = { version = \"1\", default-features = false, features = [\n    \"precommit-hook\",\n    \"run-cargo-check\",\n    \"run-cargo-clippy\",\n    \"run-cargo-fmt\",\n    \"run-cargo-test\",\n] }\n```\n\n### Release Workflow: `cargo-release` and `cargo-dist`\n\n**`cargo-release`** — automates version bumping, tagging, and publishing:\n\n```bash\n# Install\ncargo install cargo-release\n```\n\n```toml\n# release.toml — at workspace root\n[workspace]\nconsolidate-commits = true\npre-release-commit-message = \"chore: release {{version}}\"\ntag-message = \"v{{version}}\"\ntag-name = \"v{{version}}\"\n\n# Don't publish internal crates\n[[package]]\nname = \"core_lib\"\nrelease = false\n\n[[package]]\nname = \"diag_framework\"\nrelease = false\n\n# Only publish the main binary\n[[package]]\nname = \"diag_tool\"\nrelease = true\n```\n\n```bash\n# Preview release\ncargo release patch --dry-run\n\n# Execute release (bumps version, commits, tags, optionally publishes)\ncargo release patch --execute\n# 0.1.0 → 0.1.1\n\ncargo release minor --execute\n# 0.1.1 → 0.2.0\n```\n\n**`cargo-dist`** — generates downloadable release binaries for GitHub Releases:\n\n```bash\n# Install\ncargo install cargo-dist\n\n# Initialize (creates CI workflow + metadata)\ncargo dist init\n\n# Preview what would be built\ncargo dist plan\n\n# Generate the release (usually done by CI on tag push)\ncargo dist build\n```\n\n```toml\n# Cargo.toml additions from `cargo dist init`\n[workspace.metadata.dist]\ncargo-dist-version = \"0.28.0\"\nci = \"github\"\ntargets = [\n    \"x86_64-unknown-linux-gnu\",\n    \"x86_64-unknown-linux-musl\",\n    \"aarch64-unknown-linux-gnu\",\n    \"x86_64-pc-windows-msvc\",\n]\ninstall-path = \"CARGO_HOME\"\n```\n\nThis generates a GitHub Actions workflow that, on tag push:\n1. Builds the binary for all target platforms\n2. Creates a GitHub Release with downloadable `.tar.gz` / `.zip` archives\n3. Generates shell/PowerShell installer scripts\n4. Publishes to crates.io (if configured)\n\n### Try It Yourself — Capstone Exercise\n\nThis exercise ties together every chapter. You will build a complete\nengineering pipeline for a fresh Rust workspace:\n\n1. **Create a new workspace** with two crates: a library (`core_lib`) and a\n   binary (`cli`). Add a `build.rs` that embeds the git hash and build\n   timestamp using `SOURCE_DATE_EPOCH` (ch01).\n\n2. **Set up cross-compilation** for `x86_64-unknown-linux-musl` and\n   `aarch64-unknown-linux-gnu`. Verify both targets build with\n   `cargo zigbuild` or `cross` (ch02).\n\n3. **Add a benchmark** using Criterion or Divan for a function in `core_lib`.\n   Run it locally and record a baseline (ch03).\n\n4. **Measure code coverage** with `cargo llvm-cov`. Set a minimum threshold\n   of 80% and verify it passes (ch04).\n\n5. **Run `cargo +nightly careful test`** and `cargo miri test`. Add a test\n   that exercises `unsafe` code if you have any (ch05).\n\n6. **Configure `cargo-deny`** with a `deny.toml` that bans `openssl` and\n   enforces MIT/Apache-2.0 licensing (ch06).\n\n7. **Optimize the release profile** with `lto = \"thin\"`, `strip = true`, and\n   `codegen-units = 1`. Measure binary size before/after with `cargo bloat`\n   (ch07).\n\n8. **Add `cargo hack --each-feature`** verification. Create a feature flag\n   for an optional dependency and ensure it compiles alone (ch09).\n\n9. **Write the GitHub Actions workflow** (this chapter) with all 6 stages.\n   Add `Swatinem/rust-cache@v2` with `save-if` tuning.\n\n**Success criteria**: Push to GitHub → all CI stages green → `cargo dist plan`\nshows your release targets. You now have a production-grade Rust pipeline.\n\n### CI Pipeline Architecture\n\n```mermaid\nflowchart LR\n    subgraph \"Stage 1 — Fast Feedback < 2 min\"\n        CHECK[\"cargo check\\ncargo clippy\\ncargo fmt\"]\n    end\n\n    subgraph \"Stage 2 — Tests < 5 min\"\n        TEST[\"cargo nextest\\ncargo test --doc\"]\n    end\n\n    subgraph \"Stage 3 — Coverage\"\n        COV[\"cargo llvm-cov\\nfail-under 80%\"]\n    end\n\n    subgraph \"Stage 4 — Security\"\n        SEC[\"cargo audit\\ncargo deny check\"]\n    end\n\n    subgraph \"Stage 5 — Cross-Build\"\n        CROSS[\"musl static\\naarch64 + x86_64\"]\n    end\n\n    subgraph \"Stage 6 — Release (tag only)\"\n        REL[\"cargo dist\\nGitHub Release\"]\n    end\n\n    CHECK --> TEST --> COV --> SEC --> CROSS --> REL\n\n    style CHECK fill:#91e5a3,color:#000\n    style TEST fill:#91e5a3,color:#000\n    style COV fill:#e3f2fd,color:#000\n    style SEC fill:#ffd43b,color:#000\n    style CROSS fill:#e3f2fd,color:#000\n    style REL fill:#b39ddb,color:#000\n```\n\n### Key Takeaways\n\n- Structure CI as parallel stages: fast checks first, expensive jobs behind gates\n- `Swatinem/rust-cache@v2` with `save-if: ${{ github.ref == 'refs/heads/main' }}` prevents PR cache thrashing\n- Run Miri and heavier sanitizers on a nightly `schedule:` trigger, not on every push\n- `Makefile.toml` (`cargo make`) bundles multi-tool workflows into a single command for local dev\n- `cargo-dist` automates cross-platform release builds — stop writing platform matrix YAML by hand\n\n---\n",
+  "contentPlain": "Putting It All Together — A Production CI/CD Pipeline 🟡 What you'll learn: - Structuring a multi-stage GitHub Actions CI workflow (check → test → coverage → security → cross → release) - Caching strategies with rust-cache and save-if tuning - Running Miri and sanitizers on a nightly schedule - Task automation with Makefile.toml and pre-commit hooks - Automated releases with cargo-dist Cross-references: Build Scripts · Cross-Compilation · Benchmarking · Coverage · Miri/Sanitizers · Dependencies · Release Profiles · Compile-Time Tools · nostd · Windows Individual tools are useful. A pipeline that orchestrates them automatically on every push is transformative. This chapter assembles the tools from chapters 1–10 into a cohesive CI/CD workflow. The Complete GitHub Actions Workflow A single workflow file that runs all verification stages in parallel: Pipeline execution flow: CI Caching Strategies Swatinem/rust-cache@v2 is the standard Rust CI cache action. It caches /.cargo and target/ between runs, but large workspaces need tuning: Cache invalidation gotchas: | Problem | Fix | |---------|-----| | Cache grows unbounded (>5 GB) | Set prefix-key: \"v2-rust\" to force fresh cache | | Different features pollute cache | Use key: ${{ hashFiles('/Cargo.lock') }} | | PR cache overwrites main | Set save-if: ${{ github.ref == 'refs/heads/main' }} | | Cross-compilation targets bloat | Use separate key per target triple | Sharing cache between jobs: The check job saves the cache; downstream jobs (test, cross, coverage) read it. With save-if on main only, PR runs get the benefit of cached dependencies without writing stale caches. Measured impact on large-scale workspace: Cold build 4 min → cached build 45 sec. The cache action alone saves 25 min of CI time per pipeline run (across all parallel jobs). Makefile.toml with cargo-make cargo-make provides a portable task runner that works across platforms (unlike make/Makefile): Usage: Pre-Commit Hooks: Custom Scripts and cargo-husky Catch issues before they reach CI. The recommended approach is a custom git hook — it's simple, transparent, and has no external dependencies: Alternative: cargo-husky (auto-installs hooks via build script): ⚠️ Note: cargo-husky has not been updated since 2022. It still works but is effectively unmaintained. Consider the custom hook approach above for new projects. Release Workflow: cargo-release and cargo-dist cargo-release — automates version bumping, tagging, and publishing: cargo-dist — generates downloadable release binaries for GitHub Releases: This generates a GitHub Actions workflow that, on tag push: 1. Builds the binary for all target platforms 2. Creates a GitHub Release with downloadable .tar.gz / .zip archives 3. Generates shell/PowerShell installer scripts 4. Publishes to crates.io (if configured) Try It Yourself — Capstone Exercise This exercise ties together every chapter. You will build a complete engineering pipeline for a fresh Rust workspace: 1. Create a new workspace with two crates: a library (corelib) and a binary (cli). Add a build.rs that embeds the git hash and build timestamp using SOURCEDATEEPOCH (ch01). 2. Set up cross-compilation for x8664-unknown-linux-musl and aarch64-unknown-linux-gnu. Verify both targets build with cargo zigbuild or cross (ch02). 3. Add a benchmark using Criterion or Divan for a function in corelib. Run it locally and record a baseline (ch03). 4. Measure code coverage with cargo llvm-cov. Set a minimum threshold of 80% and verify it passes (ch04). 5. Run cargo +nightly careful test and cargo miri test. Add a test that exercises unsafe code if you have any (ch05). 6. Configure cargo-deny with a deny.toml that bans openssl and enforces MIT/Apache-2.0 licensing (ch06). 7. Optimize the release profile with lto = \"thin\", strip = true, and codegen-units = 1. Measure binary size before/after with cargo bloat (ch07). 8. Add cargo hack --each-feature verification. Create a feature flag for an optional dependency and ensure it compiles alone (ch09). 9. Write the GitHub Actions workflow (this chapter) with all 6 stages. Add Swatinem/rust-cache@v2 with save-if tuning. Success criteria: Push to GitHub → all CI stages green → cargo dist plan shows your release targets. You now have a production-grade Rust pipeline. CI Pipeline Architecture Key Takeaways - Structure CI as parallel stages: fast checks first, expensive jobs behind gates - Swatinem/rust-cache@v2 with save-if: ${{ github.ref == 'refs/heads/main' }} prevents PR cache thrashing - Run Miri and heavier sanitizers on a nightly schedule: trigger, not on every push - Makefile.toml (cargo make) bundles multi-tool workflows into a single command for local dev - cargo-dist automates cross-platform release builds — stop writing platform matrix YAML by hand ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://github.com/Swatinem/rust-cache",
+    "https://sagiegurari.github.io/cargo-make/"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "putting-it-all-together--a-production-cicd-pipeline-",
+      "text": "Putting It All Together — A Production CI/CD Pipeline 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "the-complete-github-actions-workflow",
+      "text": "The Complete GitHub Actions Workflow"
+    },
+    {
+      "depth": 1,
+      "slug": "githubworkflowsciyml",
+      "text": ".github/workflows/ci.yml"
+    },
+    {
+      "depth": 3,
+      "slug": "ci-caching-strategies",
+      "text": "CI Caching Strategies"
+    },
+    {
+      "depth": 1,
+      "slug": "basic-what-we-use-above",
+      "text": "Basic (what we use above)"
+    },
+    {
+      "depth": 1,
+      "slug": "tuned-for-a-large-workspace",
+      "text": "Tuned for a large workspace:"
+    },
+    {
+      "depth": 3,
+      "slug": "makefiletoml-with-cargo-make",
+      "text": "Makefile.toml with cargo-make"
+    },
+    {
+      "depth": 1,
+      "slug": "install",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "makefiletoml--at-workspace-root",
+      "text": "Makefile.toml — at workspace root"
+    },
+    {
+      "depth": 1,
+      "slug": "-developer-workflows-",
+      "text": "─── Developer workflows ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-coverage-",
+      "text": "─── Coverage ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-benchmarks-",
+      "text": "─── Benchmarks ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-cross-compilation-",
+      "text": "─── Cross-compilation ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-safety-verification-",
+      "text": "─── Safety verification ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-release-",
+      "text": "─── Release ───"
+    },
+    {
+      "depth": 1,
+      "slug": "equivalent-of-ci-pipeline-locally",
+      "text": "Equivalent of CI pipeline, locally"
+    },
+    {
+      "depth": 1,
+      "slug": "generate-and-view-coverage",
+      "text": "Generate and view coverage"
+    },
+    {
+      "depth": 1,
+      "slug": "build-for-all-targets",
+      "text": "Build for all targets"
+    },
+    {
+      "depth": 1,
+      "slug": "run-safety-checks",
+      "text": "Run safety checks"
+    },
+    {
+      "depth": 1,
+      "slug": "check-for-vulnerabilities",
+      "text": "Check for vulnerabilities"
+    },
+    {
+      "depth": 3,
+      "slug": "pre-commit-hooks-custom-scripts-and-cargo-husky",
+      "text": "Pre-Commit Hooks: Custom Scripts and cargo-husky"
+    },
+    {
+      "depth": 1,
+      "slug": "githookspre-commit",
+      "text": ".githooks/pre-commit"
+    },
+    {
+      "depth": 1,
+      "slug": "fast-checks-first",
+      "text": "Fast checks first"
+    },
+    {
+      "depth": 1,
+      "slug": "install-the-hook",
+      "text": "Install the hook"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml--add-to-dev-dependencies-of-root-crate",
+      "text": "Cargo.toml — add to dev-dependencies of root crate"
+    },
+    {
+      "depth": 3,
+      "slug": "release-workflow-cargo-release-and-cargo-dist",
+      "text": "Release Workflow: cargo-release and cargo-dist"
+    },
+    {
+      "depth": 1,
+      "slug": "install-1",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "releasetoml--at-workspace-root",
+      "text": "release.toml — at workspace root"
+    },
+    {
+      "depth": 1,
+      "slug": "dont-publish-internal-crates",
+      "text": "Don't publish internal crates"
+    },
+    {
+      "depth": 1,
+      "slug": "only-publish-the-main-binary",
+      "text": "Only publish the main binary"
+    },
+    {
+      "depth": 1,
+      "slug": "preview-release",
+      "text": "Preview release"
+    },
+    {
+      "depth": 1,
+      "slug": "execute-release-bumps-version-commits-tags-optionally-publishes",
+      "text": "Execute release (bumps version, commits, tags, optionally publishes)"
+    },
+    {
+      "depth": 1,
+      "slug": "010--011",
+      "text": "0.1.0 → 0.1.1"
+    },
+    {
+      "depth": 1,
+      "slug": "011--020",
+      "text": "0.1.1 → 0.2.0"
+    },
+    {
+      "depth": 1,
+      "slug": "install-2",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "initialize-creates-ci-workflow--metadata",
+      "text": "Initialize (creates CI workflow + metadata)"
+    },
+    {
+      "depth": 1,
+      "slug": "preview-what-would-be-built",
+      "text": "Preview what would be built"
+    },
+    {
+      "depth": 1,
+      "slug": "generate-the-release-usually-done-by-ci-on-tag-push",
+      "text": "Generate the release (usually done by CI on tag push)"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml-additions-from-cargo-dist-init",
+      "text": "Cargo.toml additions from cargo dist init"
+    },
+    {
+      "depth": 3,
+      "slug": "try-it-yourself--capstone-exercise",
+      "text": "Try It Yourself — Capstone Exercise"
+    },
+    {
+      "depth": 3,
+      "slug": "ci-pipeline-architecture",
+      "text": "CI Pipeline Architecture"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/engineering-book/ch01-build-scripts-buildrs-in-depth",
+    "/books/engineering-book/ch02-cross-compilation-one-source-many-target",
+    "/books/engineering-book/ch03-benchmarking-measuring-what-matters",
+    "/books/engineering-book/ch04-code-coverage-seeing-what-tests-miss",
+    "/books/engineering-book/ch05-miri-valgrind-and-sanitizers-verifying-u",
+    "/books/engineering-book/ch06-dependency-management-and-supply-chain-s",
+    "/books/engineering-book/ch07-release-profiles-and-binary-size",
+    "/books/engineering-book/ch08-compile-time-and-developer-tools",
+    "/books/engineering-book/ch09-no-std-and-feature-verification",
+    "/books/engineering-book/ch10-windows-and-conditional-compilation"
+  ],
+  "mermaidCount": 1,
+  "order": 12,
+  "partTitle": "Part IV — Integrate",
+  "pathSlug": "engineering",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "the-complete-github-actions-workflow",
+      "text": "The Complete GitHub Actions Workflow"
+    },
+    {
+      "depth": 3,
+      "slug": "ci-caching-strategies",
+      "text": "CI Caching Strategies"
+    },
+    {
+      "depth": 3,
+      "slug": "makefiletoml-with-cargo-make",
+      "text": "Makefile.toml with cargo-make"
+    },
+    {
+      "depth": 3,
+      "slug": "pre-commit-hooks-custom-scripts-and-cargo-husky",
+      "text": "Pre-Commit Hooks: Custom Scripts and cargo-husky"
+    },
+    {
+      "depth": 3,
+      "slug": "release-workflow-cargo-release-and-cargo-dist",
+      "text": "Release Workflow: cargo-release and cargo-dist"
+    },
+    {
+      "depth": 3,
+      "slug": "try-it-yourself--capstone-exercise",
+      "text": "Try It Yourself — Capstone Exercise"
+    },
+    {
+      "depth": 3,
+      "slug": "ci-pipeline-architecture",
+      "text": "CI Pipeline Architecture"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "engineering-book/src/ch11-putting-it-all-together-a-production-cic.md",
+  "summaryLabel": "11. Putting It All Together — A Production CI/CD Pipeline",
+  "title": "Putting It All Together — A Production CI/CD Pipeline",
+  "titleRaw": "Putting It All Together — A Production CI/CD Pipeline 🟡",
+  "totalCodeBlockCount": 32,
+  "whatYouWillLearn": [
+    "Structuring a multi-stage GitHub Actions CI workflow (check → test → coverage → security → cross → release)",
+    "Caching strategies with rust-cache and save-if tuning",
+    "Running Miri and sanitizers on a nightly schedule",
+    "Task automation with Makefile.toml and pre-commit hooks",
+    "Automated releases with cargo-dist"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 728
+}

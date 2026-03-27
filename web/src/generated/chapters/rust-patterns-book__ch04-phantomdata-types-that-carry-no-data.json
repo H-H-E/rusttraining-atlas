@@ -1,0 +1,165 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch04-phantomdata-types-that-carry-no-data",
+  "chapterSlug": "ch04-phantomdata-types-that-carry-no-data",
+  "codeLanguages": [
+    "rust",
+    "mermaid"
+  ],
+  "content": "# 4. PhantomData — Types That Carry No Data 🔴\n\n> **What you'll learn:**\n> - Why `PhantomData<T>` exists and the three problems it solves\n> - Lifetime branding for compile-time scope enforcement\n> - The unit-of-measure pattern for dimension-safe arithmetic\n> - Variance (covariant, contravariant, invariant) and how PhantomData controls it\n\n## What PhantomData Solves\n\n`PhantomData<T>` is a zero-sized type that tells the compiler \"this struct is logically associated with `T`, even though it doesn't contain a `T`.\" It affects variance, drop checking, and auto-trait inference — without using any memory.\n\n```rust\nuse std::marker::PhantomData;\n\n// Without PhantomData:\nstruct Slice<'a, T> {\n    ptr: *const T,\n    len: usize,\n    // Problem: compiler doesn't know this struct borrows from 'a\n    // or that it's associated with T for drop-check purposes\n}\n\n// With PhantomData:\nstruct Slice<'a, T> {\n    ptr: *const T,\n    len: usize,\n    _marker: PhantomData<&'a T>,\n    // Now the compiler knows:\n    // 1. This struct borrows data with lifetime 'a\n    // 2. It's covariant over 'a (lifetimes can shrink)\n    // 3. Drop check considers T\n}\n```\n\n**The three jobs of PhantomData**:\n\n| Job | Example | What It Does |\n|-----|---------|-------------|\n| **Lifetime binding** | `PhantomData<&'a T>` | Struct is treated as borrowing `'a` |\n| **Ownership simulation** | `PhantomData<T>` | Drop check assumes struct owns a `T` |\n| **Variance control** | `PhantomData<fn(T)>` | Makes struct contravariant over `T` |\n\n### Lifetime Branding\n\nUse `PhantomData` to prevent mixing values from different \"sessions\" or \"contexts\":\n\n```rust\nuse std::marker::PhantomData;\n\n/// A handle that's valid only within a specific arena's lifetime\nstruct ArenaHandle<'arena> {\n    index: usize,\n    _brand: PhantomData<&'arena ()>,\n}\n\nstruct Arena {\n    data: Vec<String>,\n}\n\nimpl Arena {\n    fn new() -> Self {\n        Arena { data: Vec::new() }\n    }\n\n    /// Allocate a string and return a branded handle\n    fn alloc<'a>(&'a mut self, value: String) -> ArenaHandle<'a> {\n        let index = self.data.len();\n        self.data.push(value);\n        ArenaHandle { index, _brand: PhantomData }\n    }\n\n    /// Look up by handle — only accepts handles from THIS arena\n    fn get<'a>(&'a self, handle: ArenaHandle<'a>) -> &'a str {\n        &self.data[handle.index]\n    }\n}\n\nfn main() {\n    let mut arena1 = Arena::new();\n    let handle1 = arena1.alloc(\"hello\".to_string());\n\n    // Can't use handle1 with a different arena — lifetimes won't match\n    // let mut arena2 = Arena::new();\n    // arena2.get(handle1); // ❌ Lifetime mismatch\n\n    println!(\"{}\", arena1.get(handle1)); // ✅\n}\n```\n\n### Unit-of-Measure Pattern\n\nPrevent mixing incompatible units at compile time, with zero runtime cost:\n\n```rust\nuse std::marker::PhantomData;\nuse std::ops::{Add, Mul};\n\n// Unit marker types (zero-sized)\nstruct Meters;\nstruct Seconds;\nstruct MetersPerSecond;\n\n#[derive(Debug, Clone, Copy)]\nstruct Quantity<Unit> {\n    value: f64,\n    _unit: PhantomData<Unit>,\n}\n\nimpl<U> Quantity<U> {\n    fn new(value: f64) -> Self {\n        Quantity { value, _unit: PhantomData }\n    }\n}\n\n// Can only add same units:\nimpl<U> Add for Quantity<U> {\n    type Output = Quantity<U>;\n    fn add(self, rhs: Self) -> Self::Output {\n        Quantity::new(self.value + rhs.value)\n    }\n}\n\n// Meters / Seconds = MetersPerSecond (custom trait)\nimpl std::ops::Div<Quantity<Seconds>> for Quantity<Meters> {\n    type Output = Quantity<MetersPerSecond>;\n    fn div(self, rhs: Quantity<Seconds>) -> Quantity<MetersPerSecond> {\n        Quantity::new(self.value / rhs.value)\n    }\n}\n\nfn main() {\n    let dist = Quantity::<Meters>::new(100.0);\n    let time = Quantity::<Seconds>::new(9.58);\n    let speed = dist / time; // Quantity<MetersPerSecond>\n    println!(\"Speed: {:.2} m/s\", speed.value); // 10.44 m/s\n\n    // let nonsense = dist + time; // ❌ Compile error: can't add Meters + Seconds\n}\n```\n\n> **This is pure type-system magic** — `PhantomData<Meters>` is zero-sized,\n> so `Quantity<Meters>` has the same layout as `f64`. No wrapper overhead\n> at runtime, but full unit safety at compile time.\n\n### PhantomData and Drop Check\n\nWhen the compiler checks whether a struct's destructor might access expired data, it uses `PhantomData` to decide:\n\n```rust\nuse std::marker::PhantomData;\n\n// PhantomData<T> — compiler assumes we MIGHT drop a T\n// This means T must outlive our struct\nstruct OwningSemantic<T> {\n    ptr: *const T,\n    _marker: PhantomData<T>,  // \"I logically own a T\"\n}\n\n// PhantomData<*const T> — compiler assumes we DON'T own T\n// More permissive — T doesn't need to outlive us\nstruct NonOwningSemantic<T> {\n    ptr: *const T,\n    _marker: PhantomData<*const T>,  // \"I just point to T\"\n}\n```\n\n**Practical rule**: When wrapping raw pointers, choose PhantomData carefully:\n- Writing a container that owns its data? → `PhantomData<T>`\n- Writing a view/reference type? → `PhantomData<&'a T>` or `PhantomData<*const T>`\n\n### Variance — Why PhantomData's Type Parameter Matters\n\n**Variance** determines whether a generic type can be substituted with a sub- or\nsuper-type (in Rust, \"subtype\" means \"has a longer lifetime\"). Getting variance\nwrong causes either rejected-good-code or unsound-accepted-code.\n\n```mermaid\ngraph LR\n    subgraph Covariant\n        direction TB\n        A1[\"&'long T\"] -->|\"can become\"| A2[\"&'short T\"]\n    end\n\n    subgraph Contravariant\n        direction TB\n        B1[\"fn(&'short T)\"] -->|\"can become\"| B2[\"fn(&'long T)\"]\n    end\n\n    subgraph Invariant\n        direction TB\n        C1[\"&'a mut T\"] ---|\"NO substitution\"| C2[\"&'b mut T\"]\n    end\n\n    style A1 fill:#d4efdf,stroke:#27ae60,color:#000\n    style A2 fill:#d4efdf,stroke:#27ae60,color:#000\n    style B1 fill:#e8daef,stroke:#8e44ad,color:#000\n    style B2 fill:#e8daef,stroke:#8e44ad,color:#000\n    style C1 fill:#fadbd8,stroke:#e74c3c,color:#000\n    style C2 fill:#fadbd8,stroke:#e74c3c,color:#000\n```\n\n#### The Three Variances\n\n| Variance | Meaning | \"Can I substitute…\" | Rust example |\n|----------|---------|---------------------|--------------|\n| **Covariant** | Subtype flows through | `'long` where `'short` expected ✅ | `&'a T`, `Vec<T>`, `Box<T>` |\n| **Contravariant** | Subtype flows *against* | `'short` where `'long` expected ✅ | `fn(T)` (in parameter position) |\n| **Invariant** | No substitution allowed | Neither direction ✅ | `&mut T`, `Cell<T>`, `UnsafeCell<T>` |\n\n#### Why `&'a T` is Covariant Over `'a`\n\n```rust\nfn print_str(s: &str) {\n    println!(\"{s}\");\n}\n\nfn main() {\n    let owned = String::from(\"hello\");\n    // owned lives for the entire function ('long)\n    // print_str expects &'_ str ('short — just for the call)\n    print_str(&owned); // ✅ Covariance: 'long → 'short is safe\n    // A longer-lived reference can always be used where a shorter one is needed.\n}\n```\n\n#### Why `&mut T` is Invariant Over `T`\n\n```rust\n// If &mut T were covariant over T, this would compile:\nfn evil(s: &mut &'static str) {\n    // We could write a shorter-lived &str into a &'static str slot!\n    let local = String::from(\"temporary\");\n    // *s = &local; // ← Would create a dangling &'static str\n}\n\n// Invariance prevents this: &'static str ≠ &'a str when mutating.\n// The compiler rejects the substitution entirely.\n```\n\n#### How PhantomData Controls Variance\n\n`PhantomData<X>` gives your struct the **same variance as `X`**:\n\n```rust\nuse std::marker::PhantomData;\n\n// Covariant over 'a — a Ref<'long> can be used as Ref<'short>\nstruct Ref<'a, T> {\n    ptr: *const T,\n    _marker: PhantomData<&'a T>,  // Covariant over 'a, covariant over T\n}\n\n// Invariant over T — prevents unsound lifetime shortening of T\nstruct MutRef<'a, T> {\n    ptr: *mut T,\n    _marker: PhantomData<&'a mut T>,  // Covariant over 'a, INVARIANT over T\n}\n\n// Contravariant over T — useful for callback containers\nstruct CallbackSlot<T> {\n    _marker: PhantomData<fn(T)>,  // Contravariant over T\n}\n```\n\n**PhantomData variance cheat sheet**:\n\n| PhantomData type | Variance over `T` | Variance over `'a` | Use when |\n|------------------|--------------------|--------------------|-----------|\n| `PhantomData<T>` | Covariant | — | You logically own a `T` |\n| `PhantomData<&'a T>` | Covariant | Covariant | You borrow a `T` with lifetime `'a` |\n| `PhantomData<&'a mut T>` | **Invariant** | Covariant | You mutably borrow `T` |\n| `PhantomData<*const T>` | Covariant | — | Non-owning pointer to `T` |\n| `PhantomData<*mut T>` | **Invariant** | — | Non-owning mutable pointer |\n| `PhantomData<fn(T)>` | **Contravariant** | — | `T` appears in argument position |\n| `PhantomData<fn() -> T>` | Covariant | — | `T` appears in return position |\n| `PhantomData<fn(T) -> T>` | **Invariant** | — | `T` in both positions cancels out |\n\n#### Worked Example: Why This Matters in Practice\n\n```rust\nuse std::marker::PhantomData;\n\n// A token that brands values with a session lifetime.\n// MUST be covariant over 'a — otherwise callers can't shorten\n// the lifetime when passing to functions that need a shorter borrow.\nstruct SessionToken<'a> {\n    id: u64,\n    _brand: PhantomData<&'a ()>,  // ✅ Covariant — callers can shorten 'a\n    // _brand: PhantomData<fn(&'a ())>,  // ❌ Contravariant — breaks ergonomics\n    // _brand: PhantomData<&'a mut ()>;  // Still covariant over 'a (invariant over T, but T is fixed as ())\n}\n\nfn use_token(token: &SessionToken<'_>) {\n    println!(\"Using token {}\", token.id);\n}\n\nfn main() {\n    let token = SessionToken { id: 42, _brand: PhantomData };\n    use_token(&token); // ✅ Works because SessionToken is covariant over 'a\n}\n```\n\n> **Decision rule**: Start with `PhantomData<&'a T>` (covariant). Switch to\n> `PhantomData<&'a mut T>` (invariant) only if your abstraction hands out\n> mutable access to `T`. Use `PhantomData<fn(T)>` (contravariant) almost\n> never — it's only correct for callback-storage scenarios.\n\n> **Key Takeaways — PhantomData**\n> - `PhantomData<T>` carries type/lifetime information without runtime cost\n> - Use it for lifetime branding, variance control, and unit-of-measure patterns\n> - Drop check: `PhantomData<T>` tells the compiler your type logically owns a `T`\n\n> **See also:** [Ch 3 — Newtype & Type-State](ch03-the-newtype-and-type-state-patterns.md) for type-state patterns that use PhantomData. [Ch 11 — Unsafe Rust](ch11-unsafe-rust-controlled-danger.md) for how PhantomData interacts with raw pointers.\n\n---\n\n### Exercise: Unit-of-Measure with PhantomData ★★ (~30 min)\n\nExtend the unit-of-measure pattern to support:\n- `Meters`, `Seconds`, `Kilograms`\n- Addition of same units\n- Multiplication: `Meters * Meters = SquareMeters`\n- Division: `Meters / Seconds = MetersPerSecond`\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::marker::PhantomData;\nuse std::ops::{Add, Mul, Div};\n\n#[derive(Clone, Copy)]\nstruct Meters;\n#[derive(Clone, Copy)]\nstruct Seconds;\n#[derive(Clone, Copy)]\nstruct Kilograms;\n#[derive(Clone, Copy)]\nstruct SquareMeters;\n#[derive(Clone, Copy)]\nstruct MetersPerSecond;\n\n#[derive(Debug, Clone, Copy)]\nstruct Qty<U> {\n    value: f64,\n    _unit: PhantomData<U>,\n}\n\nimpl<U> Qty<U> {\n    fn new(v: f64) -> Self { Qty { value: v, _unit: PhantomData } }\n}\n\nimpl<U> Add for Qty<U> {\n    type Output = Qty<U>;\n    fn add(self, rhs: Self) -> Self::Output { Qty::new(self.value + rhs.value) }\n}\n\nimpl Mul<Qty<Meters>> for Qty<Meters> {\n    type Output = Qty<SquareMeters>;\n    fn mul(self, rhs: Qty<Meters>) -> Qty<SquareMeters> {\n        Qty::new(self.value * rhs.value)\n    }\n}\n\nimpl Div<Qty<Seconds>> for Qty<Meters> {\n    type Output = Qty<MetersPerSecond>;\n    fn div(self, rhs: Qty<Seconds>) -> Qty<MetersPerSecond> {\n        Qty::new(self.value / rhs.value)\n    }\n}\n\nfn main() {\n    let width = Qty::<Meters>::new(5.0);\n    let height = Qty::<Meters>::new(3.0);\n    let area = width * height; // Qty<SquareMeters>\n    println!(\"Area: {:.1} m²\", area.value);\n\n    let dist = Qty::<Meters>::new(100.0);\n    let time = Qty::<Seconds>::new(9.58);\n    let speed = dist / time;\n    println!(\"Speed: {:.2} m/s\", speed.value);\n\n    let sum = width + height; // Same unit ✅\n    println!(\"Sum: {:.1} m\", sum.value);\n\n    // let bad = width + time; // ❌ Compile error: can't add Meters + Seconds\n}\n```\n\n</details>\n\n***\n\n",
+  "contentPlain": "4. PhantomData — Types That Carry No Data 🔴 What you'll learn: - Why PhantomData exists and the three problems it solves - Lifetime branding for compile-time scope enforcement - The unit-of-measure pattern for dimension-safe arithmetic - Variance (covariant, contravariant, invariant) and how PhantomData controls it What PhantomData Solves PhantomData is a zero-sized type that tells the compiler \"this struct is logically associated with T, even though it doesn't contain a T.\" It affects variance, drop checking, and auto-trait inference — without using any memory. The three jobs of PhantomData: | Job | Example | What It Does | |-----|---------|-------------| | Lifetime binding | PhantomData | Struct is treated as borrowing 'a | | Ownership simulation | PhantomData | Drop check assumes struct owns a T | | Variance control | PhantomData | Makes struct contravariant over T | Lifetime Branding Use PhantomData to prevent mixing values from different \"sessions\" or \"contexts\": Unit-of-Measure Pattern Prevent mixing incompatible units at compile time, with zero runtime cost: This is pure type-system magic — PhantomData is zero-sized, so Quantity has the same layout as f64. No wrapper overhead at runtime, but full unit safety at compile time. PhantomData and Drop Check When the compiler checks whether a struct's destructor might access expired data, it uses PhantomData to decide: Practical rule: When wrapping raw pointers, choose PhantomData carefully: - Writing a container that owns its data? → PhantomData - Writing a view/reference type? → PhantomData or PhantomData Variance — Why PhantomData's Type Parameter Matters Variance determines whether a generic type can be substituted with a sub- or super-type (in Rust, \"subtype\" means \"has a longer lifetime\"). Getting variance wrong causes either rejected-good-code or unsound-accepted-code. The Three Variances | Variance | Meaning | \"Can I substitute…\" | Rust example | |----------|---------|---------------------|--------------| | Covariant | Subtype flows through | 'long where 'short expected ✅ | &'a T, Vec , Box | | Contravariant | Subtype flows against | 'short where 'long expected ✅ | fn(T) (in parameter position) | | Invariant | No substitution allowed | Neither direction ✅ | &mut T, Cell , UnsafeCell | Why &'a T is Covariant Over 'a Why &mut T is Invariant Over T How PhantomData Controls Variance PhantomData gives your struct the same variance as X: PhantomData variance cheat sheet: | PhantomData type | Variance over T | Variance over 'a | Use when | |------------------|--------------------|--------------------|-----------| | PhantomData | Covariant | — | You logically own a T | | PhantomData | Covariant | Covariant | You borrow a T with lifetime 'a | | PhantomData | Invariant | Covariant | You mutably borrow T | | PhantomData | Covariant | — | Non-owning pointer to T | | PhantomData | Invariant | — | Non-owning mutable pointer | | PhantomData | Contravariant | — | T appears in argument position | | PhantomData T> | Covariant | — | T appears in return position | | PhantomData T> | Invariant | — | T in both positions cancels out | Worked Example: Why This Matters in Practice Decision rule: Start with PhantomData (covariant). Switch to PhantomData (invariant) only if your abstraction hands out mutable access to T. Use PhantomData (contravariant) almost never — it's only correct for callback-storage scenarios. Key Takeaways — PhantomData - PhantomData carries type/lifetime information without runtime cost - Use it for lifetime branding, variance control, and unit-of-measure patterns - Drop check: PhantomData tells the compiler your type logically owns a T See also: Ch 3 — Newtype & Type-State for type-state patterns that use PhantomData. Ch 11 — Unsafe Rust for how PhantomData interacts with raw pointers. --- Exercise: Unit-of-Measure with PhantomData ★★ (30 min) Extend the unit-of-measure pattern to support: - Meters, Seconds, Kilograms - Addition of same units - Multiplication: Meters Meters = SquareMeters - Division: Meters / Seconds = MetersPerSecond 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "advanced",
+  "excerpt": "PhantomData<T> is a zero-sized type that tells the compiler \"this struct is logically associated with T, even though it doesn't contain a T.\" It affects variance, drop checking, and auto-trait inference — without using a",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "4-phantomdata--types-that-carry-no-data-",
+      "text": "4. PhantomData — Types That Carry No Data 🔴"
+    },
+    {
+      "depth": 2,
+      "slug": "what-phantomdata-solves",
+      "text": "What PhantomData Solves"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetime-branding",
+      "text": "Lifetime Branding"
+    },
+    {
+      "depth": 3,
+      "slug": "unit-of-measure-pattern",
+      "text": "Unit-of-Measure Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "phantomdata-and-drop-check",
+      "text": "PhantomData and Drop Check"
+    },
+    {
+      "depth": 3,
+      "slug": "variance--why-phantomdatas-type-parameter-matters",
+      "text": "Variance — Why PhantomData's Type Parameter Matters"
+    },
+    {
+      "depth": 4,
+      "slug": "the-three-variances",
+      "text": "The Three Variances"
+    },
+    {
+      "depth": 4,
+      "slug": "why-a-t-is-covariant-over-a",
+      "text": "Why &'a T is Covariant Over 'a"
+    },
+    {
+      "depth": 4,
+      "slug": "why-mut-t-is-invariant-over-t",
+      "text": "Why &mut T is Invariant Over T"
+    },
+    {
+      "depth": 4,
+      "slug": "how-phantomdata-controls-variance",
+      "text": "How PhantomData Controls Variance"
+    },
+    {
+      "depth": 4,
+      "slug": "worked-example-why-this-matters-in-practice",
+      "text": "Worked Example: Why This Matters in Practice"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-unit-of-measure-with-phantomdata--30-min",
+      "text": "Exercise: Unit-of-Measure with PhantomData ★★ (~30 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch03-the-newtype-and-type-state-patterns",
+    "/books/rust-patterns-book/ch11-unsafe-rust-controlled-danger"
+  ],
+  "mermaidCount": 1,
+  "order": 5,
+  "partTitle": "Part I: Type-Level Patterns",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 9,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "what-phantomdata-solves",
+      "text": "What PhantomData Solves"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetime-branding",
+      "text": "Lifetime Branding"
+    },
+    {
+      "depth": 3,
+      "slug": "unit-of-measure-pattern",
+      "text": "Unit-of-Measure Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "phantomdata-and-drop-check",
+      "text": "PhantomData and Drop Check"
+    },
+    {
+      "depth": 3,
+      "slug": "variance--why-phantomdatas-type-parameter-matters",
+      "text": "Variance — Why PhantomData's Type Parameter Matters"
+    },
+    {
+      "depth": 4,
+      "slug": "the-three-variances",
+      "text": "The Three Variances"
+    },
+    {
+      "depth": 4,
+      "slug": "why-a-t-is-covariant-over-a",
+      "text": "Why &'a T is Covariant Over 'a"
+    },
+    {
+      "depth": 4,
+      "slug": "why-mut-t-is-invariant-over-t",
+      "text": "Why &mut T is Invariant Over T"
+    },
+    {
+      "depth": 4,
+      "slug": "how-phantomdata-controls-variance",
+      "text": "How PhantomData Controls Variance"
+    },
+    {
+      "depth": 4,
+      "slug": "worked-example-why-this-matters-in-practice",
+      "text": "Worked Example: Why This Matters in Practice"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-unit-of-measure-with-phantomdata--30-min",
+      "text": "Exercise: Unit-of-Measure with PhantomData ★★ (~30 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch04-phantomdata-types-that-carry-no-data.md",
+  "summaryLabel": "4. PhantomData — Types That Carry No Data",
+  "title": "PhantomData — Types That Carry No Data",
+  "titleRaw": "4. PhantomData — Types That Carry No Data 🔴",
+  "totalCodeBlockCount": 20,
+  "whatYouWillLearn": [
+    "Why PhantomData<T> exists and the three problems it solves",
+    "Lifetime branding for compile-time scope enforcement",
+    "The unit-of-measure pattern for dimension-safe arithmetic",
+    "Variance (covariant, contravariant, invariant) and how PhantomData controls it"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 641
+}

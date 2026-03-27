@@ -1,0 +1,121 @@
+{
+  "bookSlug": "type-driven-correctness-book",
+  "bookTitle": "Type-Driven Correctness in Rust",
+  "chapterId": "type-driven-correctness-book:ch00-introduction",
+  "chapterSlug": "ch00-introduction",
+  "codeLanguages": [
+    "text"
+  ],
+  "content": "# Type-Driven Correctness in Rust\n\n## Speaker Intro\n\n- Principal Firmware Architect in Microsoft SCHIE (Silicon and Cloud Hardware Infrastructure Engineering) team\n- Industry veteran with expertise in security, systems programming (firmware, operating systems, hypervisors), CPU and platform architecture, and C++ systems\n- Started programming in Rust in 2017 (@AWS EC2), and have been in love with the language ever since\n\n---\n\nA practical guide to using Rust's type system to make entire classes of bugs **impossible to compile**. While the companion [Rust Patterns](../../rust-patterns-book/src/SUMMARY.md) book covers the mechanics (traits, associated types, type-state), this guide shows how to **apply** those mechanics to real-world domains — hardware diagnostics, cryptography, protocol validation, and embedded systems.\n\nEvery pattern here follows one principle: **push invariants from runtime checks into the type system so the compiler enforces them.**\n\n## How to Use This Book\n\n### Difficulty Legend\n\n| Symbol | Level | Audience |\n|:------:|-------|----------|\n| 🟢 | Introductory | Comfortable with ownership + traits |\n| 🟡 | Intermediate | Familiar with generics + associated types |\n| 🔴 | Advanced | Ready for type-state, phantom types, and session types |\n\n### Pacing Guide\n\n| Goal | Path | Time |\n|------|------|------|\n| **Quick overview** | ch01, ch13 (reference card) | 30 min |\n| **IPMI / BMC developer** | ch02, ch05, ch07, ch10, ch17 | 2.5 hrs |\n| **GPU / PCIe developer** | ch02, ch06, ch09, ch10, ch15 | 2.5 hrs |\n| **Redfish implementer** | ch02, ch05, ch07, ch08, ch17, ch18 | 3 hrs |\n| **Framework / infrastructure** | ch04, ch08, ch11, ch14, ch18 | 2.5 hrs |\n| **New to correct-by-construction** | ch01 → ch10 in order, then ch12 exercises | 4 hrs |\n| **Full deep dive** | All chapters sequentially | 7 hrs |\n\n### Annotated Table of Contents\n\n| Ch | Title | Difficulty | Key Idea |\n|----|-------|:----------:|----------|\n| 1 | The Philosophy — Why Types Beat Tests | 🟢 | Three levels of correctness; types as compiler-checked guarantees |\n| 2 | Typed Command Interfaces | 🟡 | Associated types bind request → response |\n| 3 | Single-Use Types | 🟡 | Move semantics as linear types for crypto |\n| 4 | Capability Tokens | 🟡 | Zero-sized proof-of-authority tokens |\n| 5 | Protocol State Machines | 🔴 | Type-state for IPMI sessions + PCIe LTSSM |\n| 6 | Dimensional Analysis | 🟢 | Newtype wrappers prevent unit mix-ups |\n| 7 | Validated Boundaries | 🟡 | Parse once at the edge, carry proof in types |\n| 8 | Capability Mixins | 🟡 | Ingredient traits + blanket impls |\n| 9 | Phantom Types | 🟡 | PhantomData for register width, DMA direction |\n| 10 | Putting It All Together | 🟡 | All 7 patterns in one diagnostic platform |\n| 11 | Fourteen Tricks from the Trenches | 🟡 | Sentinel→Option, sealed traits, builders, etc. |\n| 12 | Exercises | 🟡 | Six capstone problems with solutions |\n| 13 | Reference Card | — | Pattern catalogue + decision flowchart |\n| 14 | Testing Type-Level Guarantees | 🟡 | trybuild, proptest, cargo-show-asm |\n| 15 | Const Fn | 🟠 | Compile-time proofs for memory maps, registers, bitfields |\n| 16 | Send & Sync | 🟠 | Compile-time concurrency proofs |\n| 17 | Redfish Client Walkthrough | 🟡 | Eight patterns composed into a type-safe Redfish client |\n| 18 | Redfish Server Walkthrough | 🟡 | Builder type-state, source tokens, health rollup, mixins |\n\n## Prerequisites\n\n| Concept | Where to learn it |\n|---------|-------------------|\n| Ownership and borrowing | [Rust Patterns](../rust-patterns-book/src/SUMMARY.md), ch01 |\n| Traits and associated types | [Rust Patterns](../rust-patterns-book/src/SUMMARY.md), ch02 |\n| Newtypes and type-state | [Rust Patterns](../rust-patterns-book/src/SUMMARY.md), ch03 |\n| PhantomData | [Rust Patterns](../rust-patterns-book/src/SUMMARY.md), ch04 |\n| Generics and trait bounds | [Rust Patterns](../rust-patterns-book/src/SUMMARY.md), ch01 |\n\n## The Correct-by-Construction Spectrum\n\n```text\n← Less Safe                                                    More Safe →\n\nRuntime checks      Unit tests        Property tests      Correct by Construction\n─────────────       ──────────        ──────────────      ──────────────────────\n\nif temp > 100 {     #[test]           proptest! {         struct Celsius(f64);\n  panic!(\"too       fn test_temp() {    |t in 0..200| {   // Can't confuse with Rpm\n  hot\");              assert!(          assert!(...)       // at the type level\n}                     check(42));     }\n                    }                 }\n                                                          Invalid program?\nInvalid program?    Invalid program?  Invalid program?    Won't compile.\nCrashes in prod.    Fails in CI.      Fails in CI         Never exists.\n                                      (probabilistic).\n```\n\nThis guide operates at the rightmost position — where bugs don't exist because the type system **cannot express them**.\n\n---\n\n",
+  "contentPlain": "Type-Driven Correctness in Rust Speaker Intro - Principal Firmware Architect in Microsoft SCHIE (Silicon and Cloud Hardware Infrastructure Engineering) team - Industry veteran with expertise in security, systems programming (firmware, operating systems, hypervisors), CPU and platform architecture, and C++ systems - Started programming in Rust in 2017 (@AWS EC2), and have been in love with the language ever since --- A practical guide to using Rust's type system to make entire classes of bugs impossible to compile. While the companion Rust Patterns book covers the mechanics (traits, associated types, type-state), this guide shows how to apply those mechanics to real-world domains — hardware diagnostics, cryptography, protocol validation, and embedded systems. Every pattern here follows one principle: push invariants from runtime checks into the type system so the compiler enforces them. How to Use This Book Difficulty Legend | Symbol | Level | Audience | |:------:|-------|----------| | 🟢 | Introductory | Comfortable with ownership + traits | | 🟡 | Intermediate | Familiar with generics + associated types | | 🔴 | Advanced | Ready for type-state, phantom types, and session types | Pacing Guide | Goal | Path | Time | |------|------|------| | Quick overview | ch01, ch13 (reference card) | 30 min | | IPMI / BMC developer | ch02, ch05, ch07, ch10, ch17 | 2.5 hrs | | GPU / PCIe developer | ch02, ch06, ch09, ch10, ch15 | 2.5 hrs | | Redfish implementer | ch02, ch05, ch07, ch08, ch17, ch18 | 3 hrs | | Framework / infrastructure | ch04, ch08, ch11, ch14, ch18 | 2.5 hrs | | New to correct-by-construction | ch01 → ch10 in order, then ch12 exercises | 4 hrs | | Full deep dive | All chapters sequentially | 7 hrs | Annotated Table of Contents | Ch | Title | Difficulty | Key Idea | |----|-------|:----------:|----------| | 1 | The Philosophy — Why Types Beat Tests | 🟢 | Three levels of correctness; types as compiler-checked guarantees | | 2 | Typed Command Interfaces | 🟡 | Associated types bind request → response | | 3 | Single-Use Types | 🟡 | Move semantics as linear types for crypto | | 4 | Capability Tokens | 🟡 | Zero-sized proof-of-authority tokens | | 5 | Protocol State Machines | 🔴 | Type-state for IPMI sessions + PCIe LTSSM | | 6 | Dimensional Analysis | 🟢 | Newtype wrappers prevent unit mix-ups | | 7 | Validated Boundaries | 🟡 | Parse once at the edge, carry proof in types | | 8 | Capability Mixins | 🟡 | Ingredient traits + blanket impls | | 9 | Phantom Types | 🟡 | PhantomData for register width, DMA direction | | 10 | Putting It All Together | 🟡 | All 7 patterns in one diagnostic platform | | 11 | Fourteen Tricks from the Trenches | 🟡 | Sentinel→Option, sealed traits, builders, etc. | | 12 | Exercises | 🟡 | Six capstone problems with solutions | | 13 | Reference Card | — | Pattern catalogue + decision flowchart | | 14 | Testing Type-Level Guarantees | 🟡 | trybuild, proptest, cargo-show-asm | | 15 | Const Fn | 🟠 | Compile-time proofs for memory maps, registers, bitfields | | 16 | Send & Sync | 🟠 | Compile-time concurrency proofs | | 17 | Redfish Client Walkthrough | 🟡 | Eight patterns composed into a type-safe Redfish client | | 18 | Redfish Server Walkthrough | 🟡 | Builder type-state, source tokens, health rollup, mixins | Prerequisites | Concept | Where to learn it | |---------|-------------------| | Ownership and borrowing | Rust Patterns, ch01 | | Traits and associated types | Rust Patterns, ch02 | | Newtypes and type-state | Rust Patterns, ch03 | | PhantomData | Rust Patterns, ch04 | | Generics and trait bounds | Rust Patterns, ch01 | The Correct-by-Construction Spectrum This guide operates at the rightmost position — where bugs don't exist because the type system cannot express them. ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [
+    "/books/rust-patterns-book"
+  ],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "A practical guide to using Rust's type system to make entire classes of bugs impossible to compile. While the companion [Rust Patterns](../../rust-patterns-book/src/SUMMARY.md) book covers the mechanics (traits, associat",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "type-driven-correctness-in-rust",
+      "text": "Type-Driven Correctness in Rust"
+    },
+    {
+      "depth": 2,
+      "slug": "speaker-intro",
+      "text": "Speaker Intro"
+    },
+    {
+      "depth": 2,
+      "slug": "how-to-use-this-book",
+      "text": "How to Use This Book"
+    },
+    {
+      "depth": 3,
+      "slug": "difficulty-legend",
+      "text": "Difficulty Legend"
+    },
+    {
+      "depth": 3,
+      "slug": "pacing-guide",
+      "text": "Pacing Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "annotated-table-of-contents",
+      "text": "Annotated Table of Contents"
+    },
+    {
+      "depth": 2,
+      "slug": "prerequisites",
+      "text": "Prerequisites"
+    },
+    {
+      "depth": 2,
+      "slug": "the-correct-by-construction-spectrum",
+      "text": "The Correct-by-Construction Spectrum"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book",
+    "/books/type-driven-correctness-book/../rust-patterns-book/src/SUMMARY"
+  ],
+  "mermaidCount": 0,
+  "order": 1,
+  "partTitle": "Summary",
+  "pathSlug": "correctness",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "speaker-intro",
+      "text": "Speaker Intro"
+    },
+    {
+      "depth": 2,
+      "slug": "how-to-use-this-book",
+      "text": "How to Use This Book"
+    },
+    {
+      "depth": 3,
+      "slug": "difficulty-legend",
+      "text": "Difficulty Legend"
+    },
+    {
+      "depth": 3,
+      "slug": "pacing-guide",
+      "text": "Pacing Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "annotated-table-of-contents",
+      "text": "Annotated Table of Contents"
+    },
+    {
+      "depth": 2,
+      "slug": "prerequisites",
+      "text": "Prerequisites"
+    },
+    {
+      "depth": 2,
+      "slug": "the-correct-by-construction-spectrum",
+      "text": "The Correct-by-Construction Spectrum"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "type-driven-correctness-book/src/ch00-introduction.md",
+  "summaryLabel": "Introduction",
+  "title": "Type-Driven Correctness in Rust",
+  "titleRaw": "Type-Driven Correctness in Rust",
+  "totalCodeBlockCount": 2,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 667
+}

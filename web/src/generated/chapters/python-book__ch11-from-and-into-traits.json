@@ -1,0 +1,170 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch11-from-and-into-traits",
+  "chapterSlug": "ch11-from-and-into-traits",
+  "codeLanguages": [
+    "python",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Type Conversions in Rust\n\n> **What you'll learn:** `From` and `Into` traits for zero-cost type conversions, `TryFrom` for fallible conversions,\n> how `impl From<A> for B` auto-generates `Into`, and string conversion patterns.\n>\n> **Difficulty:** 🟡 Intermediate\n\nPython handles type conversions with constructor calls (`int(\"42\")`, `str(42)`,\n`float(\"3.14\")`). Rust uses the `From` and `Into` traits for type-safe conversions.\n\n### Python Type Conversion\n```python\n# Python — explicit constructors for conversion\nx = int(\"42\")           # str → int (can raise ValueError)\ns = str(42)             # int → str\nf = float(\"3.14\")       # str → float\nlst = list((1, 2, 3))   # tuple → list\n\n# Custom conversion via __init__ or class methods\nclass Celsius:\n    def __init__(self, temp: float):\n        self.temp = temp\n\n    @classmethod\n    def from_fahrenheit(cls, f: float) -> \"Celsius\":\n        return cls((f - 32.0) * 5.0 / 9.0)\n\nc = Celsius.from_fahrenheit(212.0)  # 100.0°C\n```\n\n### Rust From/Into\n```rust\n// Rust — From trait defines conversions\n// Implementing From<T> gives you Into<U> automatically!\n\nstruct Celsius(f64);\nstruct Fahrenheit(f64);\n\nimpl From<Fahrenheit> for Celsius {\n    fn from(f: Fahrenheit) -> Self {\n        Celsius((f.0 - 32.0) * 5.0 / 9.0)\n    }\n}\n\n// Now both work:\nlet c1 = Celsius::from(Fahrenheit(212.0));    // Explicit From\nlet c2: Celsius = Fahrenheit(212.0).into();   // Into (automatically derived)\n\n// String conversions:\nlet s: String = String::from(\"hello\");         // &str → String\nlet s: String = \"hello\".to_string();           // Same thing\nlet s: String = \"hello\".into();                // Also works (From is implemented)\n\nlet num: i64 = 42i32.into();                   // i32 → i64 (lossless, so From exists)\n// let small: i32 = 42i64.into();              // ❌ i64 → i32 might lose data — no From\n\n// For fallible conversions, use TryFrom:\nlet n: Result<i32, _> = \"42\".parse();          // str → i32 (might fail)\nlet n: i32 = \"42\".parse().unwrap();            // Panic if not a number\nlet n: i32 = \"42\".parse()?;                    // Propagate error with ?\n```\n\n### The From/Into Relationship\n\n```mermaid\nflowchart LR\n    A[\"impl From&lt;A&gt; for B\"] -->|\"auto-generates\"| B[\"impl Into&lt;B&gt; for A\"]\n    C[\"Celsius::from(Fahrenheit(212.0))\"] ---|\"same as\"| D[\"Fahrenheit(212.0).into()\"]\n    style A fill:#d4edda\n    style B fill:#d4edda\n```\n\n> **Rule of thumb**: Always implement `From`, never implement `Into` directly. Implementing `From<A> for B` gives you `Into<B> for A` for free.\n\n***\n\n### When to Use From/Into\n\n```rust\n// Implement From<T> for your types to enable ergonomic API design:\n\n#[derive(Debug)]\nstruct UserId(i64);\n\nimpl From<i64> for UserId {\n    fn from(id: i64) -> Self {\n        UserId(id)\n    }\n}\n\n// Now functions can accept anything convertible to UserId:\nfn find_user(id: impl Into<UserId>) -> Option<String> {\n    let user_id = id.into();\n    // ... lookup logic\n    Some(format!(\"User #{:?}\", user_id))\n}\n\nfind_user(42i64);              // ✅ i64 auto-converts to UserId\nfind_user(UserId(42));         // ✅ UserId stays as-is\n```\n\n***\n\n## TryFrom — Fallible Conversions\n\nNot all conversions can succeed. Python raises exceptions; Rust uses `TryFrom` which returns a `Result`:\n\n```python\n# Python — fallible conversions raise exceptions\ntry:\n    port = int(\"not_a_number\")   # ValueError\nexcept ValueError as e:\n    print(f\"Invalid: {e}\")\n\n# Custom validation in __init__\nclass Port:\n    def __init__(self, value: int):\n        if not (1 <= value <= 65535):\n            raise ValueError(f\"Invalid port: {value}\")\n        self.value = value\n\ntry:\n    p = Port(99999)  # ValueError at runtime\nexcept ValueError:\n    pass\n```\n\n```rust\nuse std::num::ParseIntError;\n\n// TryFrom for built-in types\nlet n: Result<i32, ParseIntError> = \"42\".try_into();   // Ok(42)\nlet n: Result<i32, ParseIntError> = \"bad\".try_into();  // Err(...)\n\n// Custom TryFrom for validation\n#[derive(Debug)]\nstruct Port(u16);\n\n#[derive(Debug)]\nenum PortError {\n    OutOfRange(u16),\n    Zero,\n}\n\nimpl TryFrom<u16> for Port {\n    type Error = PortError;\n\n    fn try_from(value: u16) -> Result<Self, Self::Error> {\n        match value {\n            0 => Err(PortError::Zero),\n            1..=65535 => Ok(Port(value)),\n            // Note: u16 max is 65535, so this covers all cases\n        }\n    }\n}\n\nimpl std::fmt::Display for PortError {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        match self {\n            PortError::Zero => write!(f, \"port cannot be zero\"),\n            PortError::OutOfRange(v) => write!(f, \"port {v} out of range\"),\n        }\n    }\n}\n\n// Usage:\nlet p: Result<Port, _> = 8080u16.try_into();   // Ok(Port(8080))\nlet p: Result<Port, _> = 0u16.try_into();       // Err(PortError::Zero)\n```\n\n> **Python → Rust mental model**: `TryFrom` = `__init__` that validates and can fail. But instead of raising an exception, it returns `Result` — so callers **must** handle the error case.\n\n***\n\n## String Conversion Patterns\n\nStrings are the most common source of conversion confusion for Python developers:\n\n```rust\n// String → &str (borrowing, free)\nlet s = String::from(\"hello\");\nlet r: &str = &s;              // Automatic Deref coercion\nlet r: &str = s.as_str();     // Explicit\n\n// &str → String (allocating, costs memory)\nlet r: &str = \"hello\";\nlet s1 = String::from(r);     // From trait\nlet s2 = r.to_string();       // ToString trait (via Display)\nlet s3: String = r.into();    // Into trait\n\n// Number → String\nlet s = 42.to_string();       // \"42\" — like Python's str(42)\nlet s = format!(\"{:.2}\", 3.14); // \"3.14\" — like Python's f\"{3.14:.2f}\"\n\n// String → Number\nlet n: i32 = \"42\".parse().unwrap();       // like Python's int(\"42\")\nlet f: f64 = \"3.14\".parse().unwrap();     // like Python's float(\"3.14\")\n\n// Custom types → String (implement Display)\nuse std::fmt;\n\nstruct Point { x: f64, y: f64 }\n\nimpl fmt::Display for Point {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"({}, {})\", self.x, self.y)\n    }\n}\n\nlet p = Point { x: 1.0, y: 2.0 };\nprintln!(\"{p}\");                // (1, 2) — like Python's __str__\nlet s = p.to_string();         // Also works! Display gives you ToString for free.\n```\n\n### Conversion Quick Reference\n\n| Python | Rust | Notes |\n|--------|------|-------|\n| `str(x)` | `x.to_string()` | Requires `Display` impl |\n| `int(\"42\")` | `\"42\".parse::<i32>()` | Returns `Result` |\n| `float(\"3.14\")` | `\"3.14\".parse::<f64>()` | Returns `Result` |\n| `list(iter)` | `iter.collect::<Vec<_>>()` | Type annotation needed |\n| `dict(pairs)` | `pairs.collect::<HashMap<_,_>>()` | Type annotation needed |\n| `bool(x)` | No direct equivalent | Use explicit checks |\n| `MyClass(x)` | `MyClass::from(x)` | Implement `From<T>` |\n| `MyClass(x)` (validates) | `MyClass::try_from(x)?` | Implement `TryFrom<T>` |\n\n***\n\n## Conversion Chains and Error Handling\n\nReal-world code often chains multiple conversions. Compare the approaches:\n\n```python\n# Python — chain of conversions with try/except\ndef parse_config(raw: str) -> tuple[str, int]:\n    try:\n        host, port_str = raw.split(\":\")\n        port = int(port_str)\n        if not (1 <= port <= 65535):\n            raise ValueError(f\"Bad port: {port}\")\n        return (host, port)\n    except (ValueError, AttributeError) as e:\n        raise ConfigError(f\"Invalid config: {e}\") from e\n```\n\n```rust\nfn parse_config(raw: &str) -> Result<(String, u16), String> {\n    let (host, port_str) = raw\n        .split_once(':')\n        .ok_or_else(|| \"missing ':' separator\".to_string())?;\n\n    let port: u16 = port_str\n        .parse()\n        .map_err(|e| format!(\"invalid port: {e}\"))?;\n\n    if port == 0 {\n        return Err(\"port cannot be zero\".to_string());\n    }\n\n    Ok((host.to_string(), port))\n}\n\nfn main() {\n    match parse_config(\"localhost:8080\") {\n        Ok((host, port)) => println!(\"Connecting to {host}:{port}\"),\n        Err(e) => eprintln!(\"Config error: {e}\"),\n    }\n}\n```\n\n> **Key insight**: Each `?` is a visible exit point. In Python, any line inside `try` could be the one that throws — in Rust, only lines ending with `?` can fail.\n>\n> 📌 **See also**: [Ch. 9 — Error Handling](ch09-error-handling.md) covers `Result`, `?`, and custom error types with `thiserror` in depth.\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Temperature Conversion Library</strong> (click to expand)</summary>\n\n**Challenge**: Build a mini temperature conversion library:\n1. Define `Celsius(f64)`, `Fahrenheit(f64)`, and `Kelvin(f64)` structs\n2. Implement `From<Celsius> for Fahrenheit` and `From<Celsius> for Kelvin`\n3. Implement `TryFrom<f64> for Kelvin` that rejects values below absolute zero (-273.15°C = 0K)\n4. Implement `Display` for all three types (e.g., `\"100.00°C\"`)\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::fmt;\n\nstruct Celsius(f64);\nstruct Fahrenheit(f64);\nstruct Kelvin(f64);\n\nimpl From<Celsius> for Fahrenheit {\n    fn from(c: Celsius) -> Self {\n        Fahrenheit(c.0 * 9.0 / 5.0 + 32.0)\n    }\n}\n\nimpl From<Celsius> for Kelvin {\n    fn from(c: Celsius) -> Self {\n        Kelvin(c.0 + 273.15)\n    }\n}\n\n#[derive(Debug)]\nstruct BelowAbsoluteZero;\n\nimpl fmt::Display for BelowAbsoluteZero {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"temperature below absolute zero\")\n    }\n}\n\nimpl TryFrom<f64> for Kelvin {\n    type Error = BelowAbsoluteZero;\n\n    fn try_from(value: f64) -> Result<Self, Self::Error> {\n        if value < 0.0 {\n            Err(BelowAbsoluteZero)\n        } else {\n            Ok(Kelvin(value))\n        }\n    }\n}\n\nimpl fmt::Display for Celsius    { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"{:.2}°C\", self.0) } }\nimpl fmt::Display for Fahrenheit { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"{:.2}°F\", self.0) } }\nimpl fmt::Display for Kelvin     { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, \"{:.2}K\",  self.0) } }\n\nfn main() {\n    let boiling = Celsius(100.0);\n    let f: Fahrenheit = Celsius(100.0).into();\n    let k: Kelvin = Celsius(100.0).into();\n    println!(\"{boiling} = {f} = {k}\");\n\n    match Kelvin::try_from(-10.0) {\n        Ok(k) => println!(\"{k}\"),\n        Err(e) => println!(\"Error: {e}\"),\n    }\n}\n```\n\n**Key takeaway**: `From` handles infallible conversions (Celsius→Fahrenheit always works). `TryFrom` handles fallible ones (negative Kelvin is impossible). Python conflates both in `__init__` — Rust makes the distinction explicit in the type system.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Type Conversions in Rust What you'll learn: From and Into traits for zero-cost type conversions, TryFrom for fallible conversions, how impl From for B auto-generates Into, and string conversion patterns. Difficulty: 🟡 Intermediate Python handles type conversions with constructor calls (int(\"42\"), str(42), float(\"3.14\")). Rust uses the From and Into traits for type-safe conversions. Python Type Conversion Rust From/Into The From/Into Relationship Rule of thumb: Always implement From, never implement Into directly. Implementing From for B gives you Into for A for free. When to Use From/Into TryFrom — Fallible Conversions Not all conversions can succeed. Python raises exceptions; Rust uses TryFrom which returns a Result: Python → Rust mental model: TryFrom = init that validates and can fail. But instead of raising an exception, it returns Result — so callers must handle the error case. String Conversion Patterns Strings are the most common source of conversion confusion for Python developers: Conversion Quick Reference | Python | Rust | Notes | |--------|------|-------| | str(x) | x.tostring() | Requires Display impl | | int(\"42\") | \"42\".parse:: () | Returns Result | | float(\"3.14\") | \"3.14\".parse:: () | Returns Result | | list(iter) | iter.collect:: >() | Type annotation needed | | dict(pairs) | pairs.collect:: >() | Type annotation needed | | bool(x) | No direct equivalent | Use explicit checks | | MyClass(x) | MyClass::from(x) | Implement From | | MyClass(x) (validates) | MyClass::tryfrom(x)? | Implement TryFrom | Conversion Chains and Error Handling Real-world code often chains multiple conversions. Compare the approaches: Key insight: Each ? is a visible exit point. In Python, any line inside try could be the one that throws — in Rust, only lines ending with ? can fail. 📌 See also: Ch. 9 — Error Handling covers Result, ?, and custom error types with thiserror in depth. --- Exercises 🏋️ Exercise: Temperature Conversion Library (click to expand) Challenge: Build a mini temperature conversion library: 1. Define Celsius(f64), Fahrenheit(f64), and Kelvin(f64) structs 2. Implement From for Fahrenheit and From for Kelvin 3. Implement TryFrom for Kelvin that rejects values below absolute zero (-273.15°C = 0K) 4. Implement Display for all three types (e.g., \"100.00°C\") 🔑 Solution Key takeaway: From handles infallible conversions (Celsius→Fahrenheit always works). TryFrom handles fallible ones (negative Kelvin is impossible). Python conflates both in init — Rust makes the distinction explicit in the type system.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "type-conversions-in-rust",
+      "text": "Type Conversions in Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "python-type-conversion",
+      "text": "Python Type Conversion"
+    },
+    {
+      "depth": 1,
+      "slug": "python--explicit-constructors-for-conversion",
+      "text": "Python — explicit constructors for conversion"
+    },
+    {
+      "depth": 1,
+      "slug": "custom-conversion-via-__init__-or-class-methods",
+      "text": "Custom conversion via __init__ or class methods"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-frominto",
+      "text": "Rust From/Into"
+    },
+    {
+      "depth": 3,
+      "slug": "the-frominto-relationship",
+      "text": "The From/Into Relationship"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-frominto",
+      "text": "When to Use From/Into"
+    },
+    {
+      "depth": 2,
+      "slug": "tryfrom--fallible-conversions",
+      "text": "TryFrom — Fallible Conversions"
+    },
+    {
+      "depth": 1,
+      "slug": "python--fallible-conversions-raise-exceptions",
+      "text": "Python — fallible conversions raise exceptions"
+    },
+    {
+      "depth": 1,
+      "slug": "custom-validation-in-__init__",
+      "text": "Custom validation in __init__"
+    },
+    {
+      "depth": 2,
+      "slug": "string-conversion-patterns",
+      "text": "String Conversion Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "conversion-quick-reference",
+      "text": "Conversion Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "conversion-chains-and-error-handling",
+      "text": "Conversion Chains and Error Handling"
+    },
+    {
+      "depth": 1,
+      "slug": "python--chain-of-conversions-with-tryexcept",
+      "text": "Python — chain of conversions with try/except"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [
+    "/books/python-book/ch09-error-handling"
+  ],
+  "mermaidCount": 1,
+  "order": 12,
+  "partTitle": "Part II — Core Concepts",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 6,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "type-conversions-in-rust",
+      "text": "Type Conversions in Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "python-type-conversion",
+      "text": "Python Type Conversion"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-frominto",
+      "text": "Rust From/Into"
+    },
+    {
+      "depth": 3,
+      "slug": "the-frominto-relationship",
+      "text": "The From/Into Relationship"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-frominto",
+      "text": "When to Use From/Into"
+    },
+    {
+      "depth": 2,
+      "slug": "tryfrom--fallible-conversions",
+      "text": "TryFrom — Fallible Conversions"
+    },
+    {
+      "depth": 2,
+      "slug": "string-conversion-patterns",
+      "text": "String Conversion Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "conversion-quick-reference",
+      "text": "Conversion Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "conversion-chains-and-error-handling",
+      "text": "Conversion Chains and Error Handling"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch11-from-and-into-traits.md",
+  "summaryLabel": "11. From and Into Traits",
+  "title": "Type Conversions in Rust",
+  "titleRaw": "Type Conversions in Rust",
+  "totalCodeBlockCount": 20,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 390
+}

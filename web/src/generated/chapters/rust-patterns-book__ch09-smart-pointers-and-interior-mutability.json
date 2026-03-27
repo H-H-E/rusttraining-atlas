@@ -1,0 +1,239 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch09-smart-pointers-and-interior-mutability",
+  "chapterSlug": "ch09-smart-pointers-and-interior-mutability",
+  "codeLanguages": [
+    "rust",
+    "mermaid"
+  ],
+  "content": "# 8. Smart Pointers and Interior Mutability 🟡\n\n> **What you'll learn:**\n> - Box, Rc, Arc for heap allocation and shared ownership\n> - Weak references for breaking Rc/Arc reference cycles\n> - Cell, RefCell, and Cow for interior mutability patterns\n> - Pin for self-referential types and ManuallyDrop for lifecycle control\n\n## Box, Rc, Arc — Heap Allocation and Sharing\n\n```rust\n// --- Box<T>: Single owner, heap allocation ---\n// Use when: recursive types, large values, trait objects\nlet boxed: Box<i32> = Box::new(42);\nprintln!(\"{}\", *boxed); // Deref to i32\n\n// Recursive type requires Box (otherwise infinite size):\nenum List<T> {\n    Cons(T, Box<List<T>>),\n    Nil,\n}\n\n// Trait object (dynamic dispatch):\nlet writer: Box<dyn std::io::Write> = Box::new(std::io::stdout());\n\n// --- Rc<T>: Multiple owners, single-threaded ---\n// Use when: shared ownership within one thread (no Send/Sync)\nuse std::rc::Rc;\n\nlet a = Rc::new(vec![1, 2, 3]);\nlet b = Rc::clone(&a); // Increments reference count (NOT deep clone)\nlet c = Rc::clone(&a);\nprintln!(\"Ref count: {}\", Rc::strong_count(&a)); // 3\n\n// All three point to the same Vec. When the last Rc is dropped,\n// the Vec is deallocated.\n\n// --- Arc<T>: Multiple owners, thread-safe ---\n// Use when: shared ownership across threads\nuse std::sync::Arc;\n\nlet shared = Arc::new(String::from(\"shared data\"));\nlet handles: Vec<_> = (0..5).map(|_| {\n    let shared = Arc::clone(&shared);\n    std::thread::spawn(move || println!(\"{shared}\"))\n}).collect();\nfor h in handles { h.join().unwrap(); }\n```\n\n### Weak References — Breaking Reference Cycles\n\n`Rc` and `Arc` use reference counting, which cannot free cycles (A → B → A).\n`Weak<T>` is a non-owning handle that does **not** increment the strong count:\n\n```rust\nuse std::rc::{Rc, Weak};\nuse std::cell::RefCell;\n\nstruct Node {\n    value: i32,\n    parent: RefCell<Weak<Node>>,   // does NOT keep parent alive\n    children: RefCell<Vec<Rc<Node>>>,\n}\n\nlet parent = Rc::new(Node {\n    value: 0, parent: RefCell::new(Weak::new()), children: RefCell::new(vec![]),\n});\nlet child = Rc::new(Node {\n    value: 1, parent: RefCell::new(Rc::downgrade(&parent)), children: RefCell::new(vec![]),\n});\nparent.children.borrow_mut().push(Rc::clone(&child));\n\n// Access parent from child — returns Option<Rc<Node>>:\nif let Some(p) = child.parent.borrow().upgrade() {\n    println!(\"Child's parent value: {}\", p.value); // 0\n}\n// When `parent` is dropped, strong_count → 0, memory is freed.\n// `child.parent.upgrade()` would then return `None`.\n```\n\n**Rule of thumb**: Use `Rc`/`Arc` for ownership edges, `Weak` for back-references\nand caches. For thread-safe code, use `Arc<T>` with `sync::Weak<T>`.\n\n### Cell and RefCell — Interior Mutability\n\nSometimes you need to mutate data behind a shared (`&`) reference. Rust provides *interior mutability* with runtime borrow checking:\n\n```rust\nuse std::cell::{Cell, RefCell};\n\n// --- Cell<T>: Copy-based interior mutability ---\n// Only for Copy types (or types you swap in/out)\nstruct Counter {\n    count: Cell<u32>,\n}\n\nimpl Counter {\n    fn new() -> Self { Counter { count: Cell::new(0) } }\n\n    fn increment(&self) { // &self, not &mut self!\n        self.count.set(self.count.get() + 1);\n    }\n\n    fn value(&self) -> u32 { self.count.get() }\n}\n\n// --- RefCell<T>: Runtime borrow checking ---\n// Panics if you violate borrow rules at runtime\nstruct Cache {\n    data: RefCell<Vec<String>>,\n}\n\nimpl Cache {\n    fn new() -> Self { Cache { data: RefCell::new(Vec::new()) } }\n\n    fn add(&self, item: String) { // &self — looks immutable from outside\n        self.data.borrow_mut().push(item); // Runtime-checked &mut\n    }\n\n    fn get_all(&self) -> Vec<String> {\n        self.data.borrow().clone() // Runtime-checked &\n    }\n\n    fn bad_example(&self) {\n        let _guard1 = self.data.borrow();\n        // let _guard2 = self.data.borrow_mut();\n        // ❌ PANICS at runtime — can't have &mut while & exists\n    }\n}\n```\n\n> **Cell vs RefCell**: `Cell` never panics (it copies/swaps values) but only\n> works with `Copy` types or via `swap()`/`replace()`. `RefCell` works with any\n> type but panics on double-mutable-borrow. Neither is `Sync` — for multithreaded\n> use, see `Mutex`/`RwLock`.\n\n### Cow — Clone on Write\n\n`Cow` (Clone on Write) holds either a borrowed or owned value. It clones *only* when mutation is needed:\n\n```rust\nuse std::borrow::Cow;\n\n// Avoids allocating when no modification is needed:\nfn normalize(input: &str) -> Cow<'_, str> {\n    if input.contains('\\t') {\n        // Only allocate if tabs need replacing\n        Cow::Owned(input.replace('\\t', \"    \"))\n    } else {\n        // No allocation — just return a reference\n        Cow::Borrowed(input)\n    }\n}\n\nfn main() {\n    let clean = \"no tabs here\";\n    let dirty = \"tabs\\there\";\n\n    let r1 = normalize(clean); // Cow::Borrowed — zero allocation\n    let r2 = normalize(dirty); // Cow::Owned — allocated new String\n\n    println!(\"{r1}\");\n    println!(\"{r2}\");\n}\n\n// Also useful for function parameters that MIGHT need ownership:\nfn process(data: Cow<'_, [u8]>) {\n    // Can read data without copying\n    println!(\"Length: {}\", data.len());\n    // If we need to mutate, Cow auto-clones:\n    let mut owned = data.into_owned(); // Clone only if Borrowed\n    owned.push(0xFF);\n}\n```\n\n#### `Cow<'_, [u8]>` for Binary Data\n\n`Cow` is especially useful for byte-oriented APIs where data may or may not\nneed transformation (checksum insertion, padding, escaping). This avoids\nallocating a `Vec<u8>` on the common fast path:\n\n```rust\nuse std::borrow::Cow;\n\n/// Pads a frame to a minimum length, borrowing when no padding is needed.\nfn pad_frame(frame: &[u8], min_len: usize) -> Cow<'_, [u8]> {\n    if frame.len() >= min_len {\n        Cow::Borrowed(frame)  // Already long enough — zero allocation\n    } else {\n        let mut padded = frame.to_vec();\n        padded.resize(min_len, 0x00);\n        Cow::Owned(padded)    // Allocate only when padding is required\n    }\n}\n\nlet short = pad_frame(&[0xDE, 0xAD], 8);    // Owned — padded to 8 bytes\nlet long  = pad_frame(&[0; 64], 8);          // Borrowed — already ≥ 8\n```\n\n> **Tip**: Combine `Cow<[u8]>` with `bytes::Bytes` (Ch10) when you need\n> reference-counted sharing of potentially-transformed buffers.\n\n### When to Use Which Pointer\n\n| Pointer | Owner Count | Thread-Safe | Mutability | Use When |\n|---------|:-----------:|:-----------:|:----------:|----------|\n| `Box<T>` | 1 | ✅ (if T: Send) | Via `&mut` | Heap allocation, trait objects, recursive types |\n| `Rc<T>` | N | ❌ | None (wrap in Cell/RefCell) | Shared ownership, single thread, graphs/trees |\n| `Arc<T>` | N | ✅ | None (wrap in Mutex/RwLock) | Shared ownership across threads |\n| `Cell<T>` | — | ❌ | `.get()` / `.set()` | Interior mutability for Copy types |\n| `RefCell<T>` | — | ❌ | `.borrow()` / `.borrow_mut()` | Interior mutability for any type, single thread |\n| `Cow<'_, T>` | 0 or 1 | ✅ (if T: Send) | Clone on write | Avoid allocation when data is often unchanged |\n\n### Pin and Self-Referential Types\n\n`Pin<P>` prevents a value from being moved in memory. This is essential for\n**self-referential types** — structs that contain a pointer to their own data —\nand for `Future`s, which may hold references across `.await` points.\n\n```rust\nuse std::pin::Pin;\nuse std::marker::PhantomPinned;\n\n// A self-referential struct (simplified):\nstruct SelfRef {\n    data: String,\n    ptr: *const String, // Points to `data` above\n    _pin: PhantomPinned, // Opts out of Unpin — can't be moved\n}\n\nimpl SelfRef {\n    fn new(s: &str) -> Pin<Box<Self>> {\n        let val = SelfRef {\n            data: s.to_string(),\n            ptr: std::ptr::null(),\n            _pin: PhantomPinned,\n        };\n        let mut boxed = Box::pin(val);\n\n        // SAFETY: we don't move the data after setting the pointer\n        let self_ptr: *const String = &boxed.data;\n        unsafe {\n            let mut_ref = Pin::as_mut(&mut boxed);\n            Pin::get_unchecked_mut(mut_ref).ptr = self_ptr;\n        }\n        boxed\n    }\n\n    fn data(&self) -> &str {\n        &self.data\n    }\n\n    fn ptr_data(&self) -> &str {\n        // SAFETY: ptr was set to point to self.data while pinned\n        unsafe { &*self.ptr }\n    }\n}\n\nfn main() {\n    let pinned = SelfRef::new(\"hello\");\n    assert_eq!(pinned.data(), pinned.ptr_data()); // Both \"hello\"\n    // std::mem::swap would invalidate ptr — but Pin prevents it\n}\n```\n\n**Key concepts**:\n\n| Concept | Meaning |\n|---------|--------|\n| `Unpin` (auto-trait) | \"Moving this type is safe.\" Most types are `Unpin` by default. |\n| `!Unpin` / `PhantomPinned` | \"I have internal pointers — don't move me.\" |\n| `Pin<&mut T>` | A mutable reference that guarantees `T` won't move |\n| `Pin<Box<T>>` | An owned, heap-pinned value |\n\n**Why this matters for async**: Every `async fn` desugars to a `Future` that may\nhold references across `.await` points — making it self-referential. The async\nruntime uses `Pin<&mut Future>` to guarantee the future isn't moved once polled.\n\n```rust\n// When you write:\nasync fn fetch(url: &str) -> String {\n    let response = http_get(url).await; // reference held across await\n    response.text().await\n}\n\n// The compiler generates a state machine struct that is !Unpin,\n// and the runtime pins it before calling Future::poll().\n```\n\n> **When to care about Pin**: (1) Implementing `Future` manually, (2) writing\n> async runtimes or combinators, (3) any struct with self-referential pointers.\n> For normal application code, `async/await` handles pinning transparently.\n> See the companion *Async Rust Training* for deeper coverage.\n>\n> **Crate alternatives**: For self-referential structs without manual `Pin`,\n> consider [`ouroboros`](https://crates.io/crates/ouroboros) or\n> [`self_cell`](https://crates.io/crates/self_cell) — they generate safe\n> wrappers with correct pinning and drop semantics.\n\n### Pin Projections — Structural Pinning\n\nWhen you have a `Pin<&mut MyStruct>`, you often need to access individual fields.\n**Pin projection** is the pattern for safely going from `Pin<&mut Struct>` to\n`Pin<&mut Field>` (for pinned fields) or `&mut Field` (for unpinned fields).\n\n#### The Problem: Field Access on Pinned Types\n\n```rust\nuse std::pin::Pin;\nuse std::marker::PhantomPinned;\n\nstruct MyFuture {\n    data: String,              // Regular field — safe to move\n    state: InternalState,      // Self-referential — must stay pinned\n    _pin: PhantomPinned,\n}\n\nenum InternalState {\n    Waiting { ptr: *const String }, // Points to `data` — self-referential\n    Done,\n}\n\n// Given `Pin<&mut MyFuture>`, how do you access `data` and `state`?\n// You CAN'T just do `pinned.data` — the compiler won't let you\n// get a &mut to a field of a pinned value without unsafe.\n```\n\n#### Manual Pin Projection (unsafe)\n\n```rust\nimpl MyFuture {\n    // Project to `data` — this field is structurally unpinned (safe to move)\n    fn data(self: Pin<&mut Self>) -> &mut String {\n        // SAFETY: `data` is not structurally pinned. Moving `data` alone\n        // doesn't move the whole struct, so Pin's guarantee is preserved.\n        unsafe { &mut self.get_unchecked_mut().data }\n    }\n\n    // Project to `state` — this field IS structurally pinned\n    fn state(self: Pin<&mut Self>) -> Pin<&mut InternalState> {\n        // SAFETY: `state` is structurally pinned — we maintain the\n        // pin invariant by returning Pin<&mut InternalState>.\n        unsafe { Pin::new_unchecked(&mut self.get_unchecked_mut().state) }\n    }\n}\n```\n\n**Structural pinning rules** — a field is \"structurally pinned\" if:\n1. Moving/swapping that field alone could invalidate a self-reference\n2. The struct's `Drop` impl must not move the field\n3. The struct must be `!Unpin` (enforced by `PhantomPinned` or a `!Unpin` field)\n\n#### `pin-project` — Safe Pin Projections (Zero Unsafe)\n\nThe `pin-project` crate generates provably correct projections at compile time,\neliminating the need for manual `unsafe`:\n\n```rust\nuse pin_project::pin_project;\nuse std::pin::Pin;\nuse std::future::Future;\nuse std::task::{Context, Poll};\n\n#[pin_project]                   // <-- Generates projection methods\nstruct TimedFuture<F: Future> {\n    #[pin]                       // <-- Structurally pinned (it's a Future)\n    inner: F,\n    started_at: std::time::Instant, // NOT pinned — plain data\n}\n\nimpl<F: Future> Future for TimedFuture<F> {\n    type Output = (F::Output, std::time::Duration);\n\n    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {\n        let this = self.project();  // Safe! Generated by pin_project\n        //   this.inner   : Pin<&mut F>              — pinned field\n        //   this.started_at : &mut std::time::Instant — unpinned field\n\n        match this.inner.poll(cx) {\n            Poll::Ready(output) => {\n                let elapsed = this.started_at.elapsed();\n                Poll::Ready((output, elapsed))\n            }\n            Poll::Pending => Poll::Pending,\n        }\n    }\n}\n```\n\n#### `pin-project` vs Manual Projection\n\n| Aspect | Manual (`unsafe`) | `pin-project` |\n|--------|-------------------|---------------|\n| Safety | You prove invariants | Compiler-verified |\n| Boilerplate | Low (but error-prone) | Zero — derive macro |\n| `Drop` interaction | Must not move pinned fields | Enforced: `#[pinned_drop]` |\n| Compile-time cost | None | Proc-macro expansion |\n| Use case | Primitives, `no_std` | Application / library code |\n\n#### `#[pinned_drop]` — Drop for Pinned Types\n\nWhen a type has `#[pin]` fields, `pin-project` requires `#[pinned_drop]`\ninstead of a regular `Drop` impl to prevent accidentally moving pinned fields:\n\n```rust\nuse pin_project::{pin_project, pinned_drop};\nuse std::pin::Pin;\n\n#[pin_project(PinnedDrop)]\nstruct Connection<F> {\n    #[pin]\n    future: F,\n    buffer: Vec<u8>,  // Not pinned — can be moved in drop\n}\n\n#[pinned_drop]\nimpl<F> PinnedDrop for Connection<F> {\n    fn drop(self: Pin<&mut Self>) {\n        let this = self.project();\n        // `this.future` is Pin<&mut F> — can't be moved, only dropped in place\n        // `this.buffer` is &mut Vec<u8> — can be drained, cleared, etc.\n        this.buffer.clear();\n        println!(\"Connection dropped, buffer cleared\");\n    }\n}\n```\n\n#### When Pin Projections Matter in Practice\n\n> **Note**: The diagram below uses Mermaid syntax. It renders on GitHub and in\n> tools that support Mermaid (mdBook with `mermaid` plugin, VS Code with\n> Mermaid extension). In plain Markdown viewers, you'll see the raw source.\n\n```mermaid\ngraph TD\n    A[\"Do you implement Future manually?\"] -->|Yes| B[\"Does the future hold references<br/>across .await points?\"]\n    A -->|No| C[\"async/await handles Pin for you<br/>✅ No projections needed\"]\n    B -->|Yes| D[\"Use #[pin_project] on your<br/>future struct\"]\n    B -->|No| E[\"Your future is Unpin<br/>✅ No projections needed\"]\n    D --> F[\"Mark futures/streams as #[pin]<br/>Leave data fields unpinned\"]\n    \n    style C fill:#91e5a3,color:#000\n    style E fill:#91e5a3,color:#000\n    style D fill:#ffa07a,color:#000\n    style F fill:#ffa07a,color:#000\n```\n\n> **Rule of thumb**: If you're wrapping another `Future` or `Stream`, use\n> `pin-project`. If you're writing application code with `async/await`, you'll\n> never need pin projections directly. See the companion\n> *Async Rust Training* for async combinator patterns that use pin projections.\n\n### Drop Ordering and ManuallyDrop\n\nRust's drop order is deterministic but has rules worth knowing:\n\n#### Drop Order Rules\n\n```rust\nstruct Label(&'static str);\n\nimpl Drop for Label {\n    fn drop(&mut self) { println!(\"Dropping {}\", self.0); }\n}\n\nfn main() {\n    let a = Label(\"first\");   // Declared first\n    let b = Label(\"second\");  // Declared second\n    let c = Label(\"third\");   // Declared third\n}\n// Output:\n//   Dropping third    ← locals drop in REVERSE declaration order\n//   Dropping second\n//   Dropping first\n```\n\n**The three rules**:\n\n| What | Drop Order | Rationale |\n|------|-----------|----------|\n| **Local variables** | Reverse declaration order | Later variables might reference earlier ones |\n| **Struct fields** | Declaration order (top to bottom) | Matches construction order (stable since Rust 1.0, guaranteed by [RFC 1857](https://rust-lang.github.io/rfcs/1857-stabilize-drop-order.html)) |\n| **Tuple elements** | Declaration order (left to right) | `(a, b, c)` → drop `a`, then `b`, then `c` |\n\n```rust\nstruct Server {\n    listener: Label,  // Dropped 1st\n    handler: Label,   // Dropped 2nd\n    logger: Label,    // Dropped 3rd\n}\n// Fields drop top-to-bottom (declaration order).\n// This matters when fields reference each other or hold resources.\n```\n\n> **Practical impact**: If your struct has a `JoinHandle` and a `Sender`,\n> field order determines which drops first. If the thread reads from the\n> channel, drop the `Sender` first (close the channel) so the thread exits,\n> then join the handle. Put `Sender` above `JoinHandle` in the struct.\n\n#### `ManuallyDrop<T>` — Suppressing Automatic Drop\n\n`ManuallyDrop<T>` wraps a value and prevents its destructor from running\nautomatically. You take responsibility for dropping it (or intentionally\nleaking it):\n\n```rust\nuse std::mem::ManuallyDrop;\n\n// Use case 1: Prevent double-free in unsafe code\nstruct TwoPhaseBuffer {\n    // We need to drop the Vec ourselves to control timing\n    data: ManuallyDrop<Vec<u8>>,\n    committed: bool,\n}\n\nimpl TwoPhaseBuffer {\n    fn new(capacity: usize) -> Self {\n        TwoPhaseBuffer {\n            data: ManuallyDrop::new(Vec::with_capacity(capacity)),\n            committed: false,\n        }\n    }\n\n    fn write(&mut self, bytes: &[u8]) {\n        self.data.extend_from_slice(bytes);\n    }\n\n    fn commit(&mut self) {\n        self.committed = true;\n        println!(\"Committed {} bytes\", self.data.len());\n    }\n}\n\nimpl Drop for TwoPhaseBuffer {\n    fn drop(&mut self) {\n        if !self.committed {\n            println!(\"Rolling back — dropping uncommitted data\");\n        }\n        // SAFETY: data is always valid here; we only drop it once.\n        unsafe { ManuallyDrop::drop(&mut self.data); }\n    }\n}\n```\n\n```rust\n// Use case 2: Intentional leak (e.g., global singletons)\nfn leaked_string() -> &'static str {\n    // Box::leak() is the idiomatic way to create a &'static reference:\n    let s = String::from(\"lives forever\");\n    Box::leak(s.into_boxed_str())\n    // ⚠️ This is a controlled memory leak. The String's heap allocation\n    // is never freed. Only use for long-lived singletons.\n}\n\n// ManuallyDrop alternative (requires unsafe):\n// ⚠️ Prefer Box::leak() above — this is shown only to illustrate\n// ManuallyDrop semantics (suppressing Drop while the heap data survives).\nfn leaked_string_manual() -> &'static str {\n    use std::mem::ManuallyDrop;\n    let md = ManuallyDrop::new(String::from(\"lives forever\"));\n    // SAFETY: ManuallyDrop prevents deallocation; the heap data lives\n    // forever, so a 'static reference is valid.\n    unsafe { &*(md.as_str() as *const str) }\n}\n```\n\n```rust\n// Use case 3: Union fields (only one variant is valid at a time)\nuse std::mem::ManuallyDrop;\n\nunion IntOrString {\n    i: u64,\n    s: ManuallyDrop<String>,\n    // String has a Drop impl, so it MUST be wrapped in ManuallyDrop\n    // inside a union — the compiler can't know which field is active.\n}\n\n// No automatic Drop — the code that constructs IntOrString must also\n// handle cleanup. If the String variant is active, call:\n//   unsafe { ManuallyDrop::drop(&mut value.s); }\n// without a Drop impl, the union is simply leaked (no UB, just a leak).\n```\n\n**ManuallyDrop vs `mem::forget`**:\n\n| | `ManuallyDrop<T>` | `mem::forget(value)` |\n|---|---|---|\n| When | Wrap at construction | Consume later |\n| Access inner | `&*md` / `&mut *md` | Value is gone |\n| Drop later | `ManuallyDrop::drop(&mut md)` | Not possible |\n| Use case | Fine-grained lifecycle control | Fire-and-forget leak |\n\n> **Rule**: Use `ManuallyDrop` in unsafe abstractions where you need to control\n> *exactly* when a destructor runs. In safe application code, you almost never\n> need it — Rust's automatic drop ordering handles things correctly.\n\n> **Key Takeaways — Smart Pointers**\n> - `Box` for single ownership on heap; `Rc`/`Arc` for shared ownership (single-/multi-threaded)\n> - `Cell`/`RefCell` provide interior mutability; `RefCell` panics on violations at runtime\n> - `Cow` avoids allocation on the common path; `Pin` prevents moves for self-referential types\n> - Drop order: fields drop in declaration order (RFC 1857); locals drop in reverse declaration order\n\n> **See also:** [Ch 6 — Concurrency](ch06-concurrency-vs-parallelism-vs-threads.md) for Arc + Mutex patterns. [Ch 4 — PhantomData](ch04-phantomdata-types-that-carry-no-data.md) for PhantomData used with smart pointers.\n\n```mermaid\ngraph TD\n    Box[\"Box&lt;T&gt;<br>Single owner, heap\"] --> Heap[\"Heap allocation\"]\n    Rc[\"Rc&lt;T&gt;<br>Shared, single-thread\"] --> Heap\n    Arc[\"Arc&lt;T&gt;<br>Shared, multi-thread\"] --> Heap\n\n    Rc --> Weak1[\"Weak&lt;T&gt;<br>Non-owning\"]\n    Arc --> Weak2[\"Weak&lt;T&gt;<br>Non-owning\"]\n\n    Cell[\"Cell&lt;T&gt;<br>Copy interior mut\"] --> Stack[\"Stack / interior\"]\n    RefCell[\"RefCell&lt;T&gt;<br>Runtime borrow check\"] --> Stack\n    Cow[\"Cow&lt;T&gt;<br>Clone on write\"] --> Stack\n\n    style Box fill:#d4efdf,stroke:#27ae60,color:#000\n    style Rc fill:#e8f4f8,stroke:#2980b9,color:#000\n    style Arc fill:#e8f4f8,stroke:#2980b9,color:#000\n    style Weak1 fill:#fef9e7,stroke:#f1c40f,color:#000\n    style Weak2 fill:#fef9e7,stroke:#f1c40f,color:#000\n    style Cell fill:#fdebd0,stroke:#e67e22,color:#000\n    style RefCell fill:#fdebd0,stroke:#e67e22,color:#000\n    style Cow fill:#fdebd0,stroke:#e67e22,color:#000\n    style Heap fill:#f5f5f5,stroke:#999,color:#000\n    style Stack fill:#f5f5f5,stroke:#999,color:#000\n```\n\n---\n\n### Exercise: Reference-Counted Graph ★★ (~30 min)\n\nBuild a directed graph using `Rc<RefCell<Node>>` where each node has a name and a list of children. Create a cycle (A → B → C → A) using `Weak` to break the back-edge. Verify no memory leak with `Rc::strong_count`.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::cell::RefCell;\nuse std::rc::{Rc, Weak};\n\nstruct Node {\n    name: String,\n    children: Vec<Rc<RefCell<Node>>>,\n    back_ref: Option<Weak<RefCell<Node>>>,\n}\n\nimpl Node {\n    fn new(name: &str) -> Rc<RefCell<Self>> {\n        Rc::new(RefCell::new(Node {\n            name: name.to_string(),\n            children: Vec::new(),\n            back_ref: None,\n        }))\n    }\n}\n\nimpl Drop for Node {\n    fn drop(&mut self) {\n        println!(\"Dropping {}\", self.name);\n    }\n}\n\nfn main() {\n    let a = Node::new(\"A\");\n    let b = Node::new(\"B\");\n    let c = Node::new(\"C\");\n\n    // A → B → C, with C back-referencing A via Weak\n    a.borrow_mut().children.push(Rc::clone(&b));\n    b.borrow_mut().children.push(Rc::clone(&c));\n    c.borrow_mut().back_ref = Some(Rc::downgrade(&a)); // Weak ref!\n\n    println!(\"A strong count: {}\", Rc::strong_count(&a)); // 1 (only `a` binding)\n    println!(\"B strong count: {}\", Rc::strong_count(&b)); // 2 (b + A's child)\n    println!(\"C strong count: {}\", Rc::strong_count(&c)); // 2 (c + B's child)\n\n    // Upgrade the weak ref to prove it works:\n    let c_ref = c.borrow();\n    if let Some(back) = &c_ref.back_ref {\n        if let Some(a_ref) = back.upgrade() {\n            println!(\"C points back to: {}\", a_ref.borrow().name);\n        }\n    }\n    // When a, b, c go out of scope, all Nodes drop (no cycle leak!)\n}\n```\n\n</details>\n\n***\n\n",
+  "contentPlain": "8. Smart Pointers and Interior Mutability 🟡 What you'll learn: - Box, Rc, Arc for heap allocation and shared ownership - Weak references for breaking Rc/Arc reference cycles - Cell, RefCell, and Cow for interior mutability patterns - Pin for self-referential types and ManuallyDrop for lifecycle control Box, Rc, Arc — Heap Allocation and Sharing Weak References — Breaking Reference Cycles Rc and Arc use reference counting, which cannot free cycles (A → B → A). Weak is a non-owning handle that does not increment the strong count: Rule of thumb: Use Rc/Arc for ownership edges, Weak for back-references and caches. For thread-safe code, use Arc with sync::Weak . Cell and RefCell — Interior Mutability Sometimes you need to mutate data behind a shared (&) reference. Rust provides interior mutability with runtime borrow checking: Cell vs RefCell: Cell never panics (it copies/swaps values) but only works with Copy types or via swap()/replace(). RefCell works with any type but panics on double-mutable-borrow. Neither is Sync — for multithreaded use, see Mutex/RwLock. Cow — Clone on Write Cow (Clone on Write) holds either a borrowed or owned value. It clones only when mutation is needed: Cow for Binary Data Cow is especially useful for byte-oriented APIs where data may or may not need transformation (checksum insertion, padding, escaping). This avoids allocating a Vec on the common fast path: Tip: Combine Cow with bytes::Bytes (Ch10) when you need reference-counted sharing of potentially-transformed buffers. When to Use Which Pointer | Pointer | Owner Count | Thread-Safe | Mutability | Use When | |---------|:-----------:|:-----------:|:----------:|----------| | Box | 1 | ✅ (if T: Send) | Via &mut | Heap allocation, trait objects, recursive types | | Rc | N | ❌ | None (wrap in Cell/RefCell) | Shared ownership, single thread, graphs/trees | | Arc | N | ✅ | None (wrap in Mutex/RwLock) | Shared ownership across threads | | Cell | — | ❌ | .get() / .set() | Interior mutability for Copy types | | RefCell | — | ❌ | .borrow() / .borrowmut() | Interior mutability for any type, single thread | | Cow | 0 or 1 | ✅ (if T: Send) | Clone on write | Avoid allocation when data is often unchanged | Pin and Self-Referential Types Pin prevents a value from being moved in memory. This is essential for self-referential types — structs that contain a pointer to their own data — and for Futures, which may hold references across .await points. Key concepts: | Concept | Meaning | |---------|--------| | Unpin (auto-trait) | \"Moving this type is safe.\" Most types are Unpin by default. | | !Unpin / PhantomPinned | \"I have internal pointers — don't move me.\" | | Pin | A mutable reference that guarantees T won't move | | Pin > | An owned, heap-pinned value | Why this matters for async: Every async fn desugars to a Future that may hold references across .await points — making it self-referential. The async runtime uses Pin to guarantee the future isn't moved once polled. When to care about Pin: (1) Implementing Future manually, (2) writing async runtimes or combinators, (3) any struct with self-referential pointers. For normal application code, async/await handles pinning transparently. See the companion Async Rust Training for deeper coverage. Crate alternatives: For self-referential structs without manual Pin, consider ouroboros or selfcell — they generate safe wrappers with correct pinning and drop semantics. Pin Projections — Structural Pinning When you have a Pin , you often need to access individual fields. Pin projection is the pattern for safely going from Pin to Pin (for pinned fields) or &mut Field (for unpinned fields). The Problem: Field Access on Pinned Types Manual Pin Projection (unsafe) Structural pinning rules — a field is \"structurally pinned\" if: 1. Moving/swapping that field alone could invalidate a self-reference 2. The struct's Drop impl must not move the field 3. The struct must be !Unpin (enforced by PhantomPinned or a !Unpin field) pin-project — Safe Pin Projections (Zero Unsafe) The pin-project crate generates provably correct projections at compile time, eliminating the need for manual unsafe: pin-project vs Manual Projection | Aspect | Manual (unsafe) | pin-project | |--------|-------------------|---------------| | Safety | You prove invariants | Compiler-verified | | Boilerplate | Low (but error-prone) | Zero — derive macro | | Drop interaction | Must not move pinned fields | Enforced: #[pinneddrop] | | Compile-time cost | None | Proc-macro expansion | | Use case | Primitives, nostd | Application / library code | #[pinneddrop] — Drop for Pinned Types When a type has #[pin] fields, pin-project requires #[pinneddrop] instead of a regular Drop impl to prevent accidentally moving pinned fields: When Pin Projections Matter in Practice Note: The diagram below uses Mermaid syntax. It renders on GitHub and in tools that support Mermaid (mdBook with mermaid plugin, VS Code with Mermaid extension). In plain Markdown viewers, you'll see the raw source. Rule of thumb: If you're wrapping another Future or Stream, use pin-project. If you're writing application code with async/await, you'll never need pin projections directly. See the companion Async Rust Training for async combinator patterns that use pin projections. Drop Ordering and ManuallyDrop Rust's drop order is deterministic but has rules worth knowing: Drop Order Rules The three rules: | What | Drop Order | Rationale | |------|-----------|----------| | Local variables | Reverse declaration order | Later variables might reference earlier ones | | Struct fields | Declaration order (top to bottom) | Matches construction order (stable since Rust 1.0, guaranteed by RFC 1857) | | Tuple elements | Declaration order (left to right) | (a, b, c) → drop a, then b, then c | Practical impact: If your struct has a JoinHandle and a Sender, field order determines which drops first. If the thread reads from the channel, drop the Sender first (close the channel) so the thread exits, then join the handle. Put Sender above JoinHandle in the struct. ManuallyDrop — Suppressing Automatic Drop ManuallyDrop wraps a value and prevents its destructor from running automatically. You take responsibility for dropping it (or intentionally leaking it): ManuallyDrop vs mem::forget: | | ManuallyDrop | mem::forget(value) | |---|---|---| | When | Wrap at construction | Consume later | | Access inner | &md / &mut md | Value is gone | | Drop later | ManuallyDrop::drop(&mut md) | Not possible | | Use case | Fine-grained lifecycle control | Fire-and-forget leak | Rule: Use ManuallyDrop in unsafe abstractions where you need to control exactly when a destructor runs. In safe application code, you almost never need it — Rust's automatic drop ordering handles things correctly. Key Takeaways — Smart Pointers - Box for single ownership on heap; Rc/Arc for shared ownership (single-/multi-threaded) - Cell/RefCell provide interior mutability; RefCell panics on violations at runtime - Cow avoids allocation on the common path; Pin prevents moves for self-referential types - Drop order: fields drop in declaration order (RFC 1857); locals drop in reverse declaration order See also: Ch 6 — Concurrency for Arc + Mutex patterns. Ch 4 — PhantomData for PhantomData used with smart pointers. --- Exercise: Reference-Counted Graph ★★ (30 min) Build a directed graph using Rc > where each node has a name and a list of children. Create a cycle (A → B → C → A) using Weak to break the back-edge. Verify no memory leak with Rc::strongcount. 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "// --- Box<T>: Single owner, heap allocation ---",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://crates.io/crates/ouroboros",
+    "https://crates.io/crates/self_cell",
+    "https://rust-lang.github.io/rfcs/1857-stabilize-drop-order.html"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "8-smart-pointers-and-interior-mutability-",
+      "text": "8. Smart Pointers and Interior Mutability 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "box-rc-arc--heap-allocation-and-sharing",
+      "text": "Box, Rc, Arc — Heap Allocation and Sharing"
+    },
+    {
+      "depth": 3,
+      "slug": "weak-references--breaking-reference-cycles",
+      "text": "Weak References — Breaking Reference Cycles"
+    },
+    {
+      "depth": 3,
+      "slug": "cell-and-refcell--interior-mutability",
+      "text": "Cell and RefCell — Interior Mutability"
+    },
+    {
+      "depth": 3,
+      "slug": "cow--clone-on-write",
+      "text": "Cow — Clone on Write"
+    },
+    {
+      "depth": 4,
+      "slug": "cow_-u8-for-binary-data",
+      "text": "Cow<'_, [u8]> for Binary Data"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-which-pointer",
+      "text": "When to Use Which Pointer"
+    },
+    {
+      "depth": 3,
+      "slug": "pin-and-self-referential-types",
+      "text": "Pin and Self-Referential Types"
+    },
+    {
+      "depth": 3,
+      "slug": "pin-projections--structural-pinning",
+      "text": "Pin Projections — Structural Pinning"
+    },
+    {
+      "depth": 4,
+      "slug": "the-problem-field-access-on-pinned-types",
+      "text": "The Problem: Field Access on Pinned Types"
+    },
+    {
+      "depth": 4,
+      "slug": "manual-pin-projection-unsafe",
+      "text": "Manual Pin Projection (unsafe)"
+    },
+    {
+      "depth": 4,
+      "slug": "pin-project--safe-pin-projections-zero-unsafe",
+      "text": "pin-project — Safe Pin Projections (Zero Unsafe)"
+    },
+    {
+      "depth": 4,
+      "slug": "pin-project-vs-manual-projection",
+      "text": "pin-project vs Manual Projection"
+    },
+    {
+      "depth": 4,
+      "slug": "pinned_drop--drop-for-pinned-types",
+      "text": "#[pinned_drop] — Drop for Pinned Types"
+    },
+    {
+      "depth": 4,
+      "slug": "when-pin-projections-matter-in-practice",
+      "text": "When Pin Projections Matter in Practice"
+    },
+    {
+      "depth": 3,
+      "slug": "drop-ordering-and-manuallydrop",
+      "text": "Drop Ordering and ManuallyDrop"
+    },
+    {
+      "depth": 4,
+      "slug": "drop-order-rules",
+      "text": "Drop Order Rules"
+    },
+    {
+      "depth": 4,
+      "slug": "manuallydropt--suppressing-automatic-drop",
+      "text": "ManuallyDrop<T> — Suppressing Automatic Drop"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-reference-counted-graph--30-min",
+      "text": "Exercise: Reference-Counted Graph ★★ (~30 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch06-concurrency-vs-parallelism-vs-threads",
+    "/books/rust-patterns-book/ch04-phantomdata-types-that-carry-no-data"
+  ],
+  "mermaidCount": 2,
+  "order": 10,
+  "partTitle": "Part II: Concurrency & Runtime",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 6,
+  "rustBlockCount": 17,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "box-rc-arc--heap-allocation-and-sharing",
+      "text": "Box, Rc, Arc — Heap Allocation and Sharing"
+    },
+    {
+      "depth": 3,
+      "slug": "weak-references--breaking-reference-cycles",
+      "text": "Weak References — Breaking Reference Cycles"
+    },
+    {
+      "depth": 3,
+      "slug": "cell-and-refcell--interior-mutability",
+      "text": "Cell and RefCell — Interior Mutability"
+    },
+    {
+      "depth": 3,
+      "slug": "cow--clone-on-write",
+      "text": "Cow — Clone on Write"
+    },
+    {
+      "depth": 4,
+      "slug": "cow_-u8-for-binary-data",
+      "text": "Cow<'_, [u8]> for Binary Data"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-which-pointer",
+      "text": "When to Use Which Pointer"
+    },
+    {
+      "depth": 3,
+      "slug": "pin-and-self-referential-types",
+      "text": "Pin and Self-Referential Types"
+    },
+    {
+      "depth": 3,
+      "slug": "pin-projections--structural-pinning",
+      "text": "Pin Projections — Structural Pinning"
+    },
+    {
+      "depth": 4,
+      "slug": "the-problem-field-access-on-pinned-types",
+      "text": "The Problem: Field Access on Pinned Types"
+    },
+    {
+      "depth": 4,
+      "slug": "manual-pin-projection-unsafe",
+      "text": "Manual Pin Projection (unsafe)"
+    },
+    {
+      "depth": 4,
+      "slug": "pin-project--safe-pin-projections-zero-unsafe",
+      "text": "pin-project — Safe Pin Projections (Zero Unsafe)"
+    },
+    {
+      "depth": 4,
+      "slug": "pin-project-vs-manual-projection",
+      "text": "pin-project vs Manual Projection"
+    },
+    {
+      "depth": 4,
+      "slug": "pinned_drop--drop-for-pinned-types",
+      "text": "#[pinned_drop] — Drop for Pinned Types"
+    },
+    {
+      "depth": 4,
+      "slug": "when-pin-projections-matter-in-practice",
+      "text": "When Pin Projections Matter in Practice"
+    },
+    {
+      "depth": 3,
+      "slug": "drop-ordering-and-manuallydrop",
+      "text": "Drop Ordering and ManuallyDrop"
+    },
+    {
+      "depth": 4,
+      "slug": "drop-order-rules",
+      "text": "Drop Order Rules"
+    },
+    {
+      "depth": 4,
+      "slug": "manuallydropt--suppressing-automatic-drop",
+      "text": "ManuallyDrop<T> — Suppressing Automatic Drop"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-reference-counted-graph--30-min",
+      "text": "Exercise: Reference-Counted Graph ★★ (~30 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch09-smart-pointers-and-interior-mutability.md",
+  "summaryLabel": "9. Smart Pointers and Interior Mutability",
+  "title": "Smart Pointers and Interior Mutability",
+  "titleRaw": "8. Smart Pointers and Interior Mutability 🟡",
+  "totalCodeBlockCount": 38,
+  "whatYouWillLearn": [
+    "Box, Rc, Arc for heap allocation and shared ownership",
+    "Weak references for breaking Rc/Arc reference cycles",
+    "Cell, RefCell, and Cow for interior mutability patterns",
+    "Pin for self-referential types and ManuallyDrop for lifecycle control"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 1234
+}

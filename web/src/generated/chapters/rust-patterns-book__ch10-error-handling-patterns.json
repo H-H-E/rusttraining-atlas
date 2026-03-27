@@ -1,0 +1,115 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch10-error-handling-patterns",
+  "chapterSlug": "ch10-error-handling-patterns",
+  "codeLanguages": [
+    "rust",
+    "mermaid"
+  ],
+  "content": "# 9. Error Handling Patterns 🟢\n\n> **What you'll learn:**\n> - When to use `thiserror` (libraries) vs `anyhow` (applications)\n> - Error conversion chains with `#[from]` and `.context()` wrappers\n> - How the `?` operator desugars and works in `main()`\n> - When to panic vs return errors, and `catch_unwind` for FFI boundaries\n\n## thiserror vs anyhow — Library vs Application\n\nRust error handling centers on the `Result<T, E>` type. Two crates dominate:\n\n```rust,ignore\n// --- thiserror: For LIBRARIES ---\n// Generates Display, Error, and From impls via derive macros\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\npub enum DatabaseError {\n    #[error(\"connection failed: {0}\")]\n    ConnectionFailed(String),\n\n    #[error(\"query error: {source}\")]\n    QueryError {\n        #[source]\n        source: sqlx::Error,\n    },\n\n    #[error(\"record not found: table={table} id={id}\")]\n    NotFound { table: String, id: u64 },\n\n    #[error(transparent)] // Delegate Display to the inner error\n    Io(#[from] std::io::Error), // Auto-generates From<io::Error>\n}\n\n// --- anyhow: For APPLICATIONS ---\n// Dynamic error type — great for top-level code where you just want errors to propagate\nuse anyhow::{Context, Result, bail, ensure};\n\nfn read_config(path: &str) -> Result<Config> {\n    let content = std::fs::read_to_string(path)\n        .with_context(|| format!(\"failed to read config from {path}\"))?;\n\n    let config: Config = serde_json::from_str(&content)\n        .context(\"failed to parse config JSON\")?;\n\n    ensure!(config.port > 0, \"port must be positive, got {}\", config.port);\n\n    Ok(config)\n}\n\nfn main() -> Result<()> {\n    let config = read_config(\"server.toml\")?;\n\n    if config.name.is_empty() {\n        bail!(\"server name cannot be empty\"); // Return Err immediately\n    }\n\n    Ok(())\n}\n```\n\n**When to use which**:\n\n| | `thiserror` | `anyhow` |\n|---|---|---|\n| **Use in** | Libraries, shared crates | Applications, binaries |\n| **Error types** | Concrete enums — callers can match | `anyhow::Error` — opaque |\n| **Effort** | Define your error enum | Just use `Result<T>` |\n| **Downcasting** | Not needed — pattern match | `error.downcast_ref::<MyError>()` |\n\n### Error Conversion Chains (#[from])\n\n```rust,ignore\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\nenum AppError {\n    #[error(\"I/O error: {0}\")]\n    Io(#[from] std::io::Error),\n\n    #[error(\"JSON error: {0}\")]\n    Json(#[from] serde_json::Error),\n\n    #[error(\"HTTP error: {0}\")]\n    Http(#[from] reqwest::Error),\n}\n\n// Now ? automatically converts:\nfn fetch_and_parse(url: &str) -> Result<Config, AppError> {\n    let body = reqwest::blocking::get(url)?.text()?;  // reqwest::Error → AppError::Http\n    let config: Config = serde_json::from_str(&body)?; // serde_json::Error → AppError::Json\n    Ok(config)\n}\n```\n\n### Context and Error Wrapping\n\nAdd human-readable context to errors without losing the original:\n\n```rust,ignore\nuse anyhow::{Context, Result};\n\nfn process_file(path: &str) -> Result<Data> {\n    let content = std::fs::read_to_string(path)\n        .with_context(|| format!(\"failed to read {path}\"))?;\n\n    let data = parse_content(&content)\n        .with_context(|| format!(\"failed to parse {path}\"))?;\n\n    validate(&data)\n        .context(\"validation failed\")?;\n\n    Ok(data)\n}\n\n// Error output:\n// Error: validation failed\n//\n// Caused by:\n//    0: failed to parse config.json\n//    1: expected ',' at line 5 column 12\n```\n\n### The ? Operator in Depth\n\n`?` is syntactic sugar for a `match` + `From` conversion + early return:\n\n```rust\n// This:\nlet value = operation()?;\n\n// Desugars to:\nlet value = match operation() {\n    Ok(v) => v,\n    Err(e) => return Err(From::from(e)),\n    //                  ^^^^^^^^^^^^^^\n    //                  Automatic conversion via From trait\n};\n```\n\n**`?` also works with `Option`** (in functions returning `Option`):\n\n```rust\nfn find_user_email(users: &[User], name: &str) -> Option<String> {\n    let user = users.iter().find(|u| u.name == name)?; // Returns None if not found\n    let email = user.email.as_ref()?; // Returns None if email is None\n    Some(email.to_uppercase())\n}\n```\n\n### Panics, catch_unwind, and When to Abort\n\n```rust\n// Panics: for BUGS, not expected errors\nfn get_element(data: &[i32], index: usize) -> &i32 {\n    // If this panics, it's a programming error (bug).\n    // Don't \"handle\" it — fix the caller.\n    &data[index]\n}\n\n// catch_unwind: for boundaries (FFI, thread pools)\nuse std::panic;\n\nlet result = panic::catch_unwind(|| {\n    // Run potentially panicking code safely\n    risky_operation()\n});\n\nmatch result {\n    Ok(value) => println!(\"Success: {value:?}\"),\n    Err(_) => eprintln!(\"Operation panicked — continuing safely\"),\n}\n\n// When to use which:\n// - Result<T, E> → expected failures (file not found, network timeout)\n// - panic!()     → programming bugs (index out of bounds, invariant violated)\n// - process::abort() → unrecoverable state (security violation, corrupt data)\n```\n\n> **C++ comparison**: `Result<T, E>` replaces exceptions for expected errors.\n> `panic!()` is like `assert()` or `std::terminate()` — it's for bugs, not\n> control flow. Rust's `?` operator makes error propagation as ergonomic as\n> exceptions without the unpredictable control flow.\n\n> **Key Takeaways — Error Handling**\n> - Libraries: `thiserror` for structured error enums; applications: `anyhow` for ergonomic propagation\n> - `#[from]` auto-generates `From` impls; `.context()` adds human-readable wrappers\n> - `?` desugars to `From::from()` + early return; works in `main()` returning `Result`\n\n> **See also:** [Ch 14 — API Design](ch14-crate-architecture-and-api-design.md) for \"parse, don't validate\" patterns. [Ch 10 — Serialization](ch10-serialization-zero-copy-and-binary-data.md) for serde error handling.\n\n```mermaid\nflowchart LR\n    A[\"std::io::Error\"] -->|\"#[from]\"| B[\"AppError::Io\"]\n    C[\"serde_json::Error\"] -->|\"#[from]\"| D[\"AppError::Json\"]\n    E[\"Custom validation\"] -->|\"manual\"| F[\"AppError::Validation\"]\n\n    B --> G[\"? operator\"]\n    D --> G\n    F --> G\n    G --> H[\"Result&lt;T, AppError&gt;\"]\n\n    style A fill:#e8f4f8,stroke:#2980b9,color:#000\n    style C fill:#e8f4f8,stroke:#2980b9,color:#000\n    style E fill:#e8f4f8,stroke:#2980b9,color:#000\n    style B fill:#fdebd0,stroke:#e67e22,color:#000\n    style D fill:#fdebd0,stroke:#e67e22,color:#000\n    style F fill:#fdebd0,stroke:#e67e22,color:#000\n    style G fill:#fef9e7,stroke:#f1c40f,color:#000\n    style H fill:#d4efdf,stroke:#27ae60,color:#000\n```\n\n---\n\n### Exercise: Error Hierarchy with thiserror ★★ (~30 min)\n\nDesign an error type hierarchy for a file-processing application that can fail during I/O, parsing (JSON and CSV), and validation. Use `thiserror` and demonstrate `?` propagation.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust,ignore\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\npub enum AppError {\n    #[error(\"I/O error: {0}\")]\n    Io(#[from] std::io::Error),\n\n    #[error(\"JSON parse error: {0}\")]\n    Json(#[from] serde_json::Error),\n\n    #[error(\"CSV error at line {line}: {message}\")]\n    Csv { line: usize, message: String },\n\n    #[error(\"validation error: {field} — {reason}\")]\n    Validation { field: String, reason: String },\n}\n\nfn read_file(path: &str) -> Result<String, AppError> {\n    Ok(std::fs::read_to_string(path)?) // io::Error → AppError::Io via #[from]\n}\n\nfn parse_json(content: &str) -> Result<serde_json::Value, AppError> {\n    Ok(serde_json::from_str(content)?) // serde_json::Error → AppError::Json\n}\n\nfn validate_name(value: &serde_json::Value) -> Result<String, AppError> {\n    let name = value.get(\"name\")\n        .and_then(|v| v.as_str())\n        .ok_or_else(|| AppError::Validation {\n            field: \"name\".into(),\n            reason: \"must be a non-null string\".into(),\n        })?;\n\n    if name.is_empty() {\n        return Err(AppError::Validation {\n            field: \"name\".into(),\n            reason: \"must not be empty\".into(),\n        });\n    }\n\n    Ok(name.to_string())\n}\n\nfn process_file(path: &str) -> Result<String, AppError> {\n    let content = read_file(path)?;\n    let json = parse_json(&content)?;\n    let name = validate_name(&json)?;\n    Ok(name)\n}\n\nfn main() {\n    match process_file(\"config.json\") {\n        Ok(name) => println!(\"Name: {name}\"),\n        Err(e) => eprintln!(\"Error: {e}\"),\n    }\n}\n```\n\n</details>\n\n***\n\n",
+  "contentPlain": "9. Error Handling Patterns 🟢 What you'll learn: - When to use thiserror (libraries) vs anyhow (applications) - Error conversion chains with #[from] and .context() wrappers - How the ? operator desugars and works in main() - When to panic vs return errors, and catchunwind for FFI boundaries thiserror vs anyhow — Library vs Application Rust error handling centers on the Result type. Two crates dominate: When to use which: | | thiserror | anyhow | |---|---|---| | Use in | Libraries, shared crates | Applications, binaries | | Error types | Concrete enums — callers can match | anyhow::Error — opaque | | Effort | Define your error enum | Just use Result | | Downcasting | Not needed — pattern match | error.downcastref:: () | Error Conversion Chains (#[from]) Context and Error Wrapping Add human-readable context to errors without losing the original: The ? Operator in Depth ? is syntactic sugar for a match + From conversion + early return: ? also works with Option (in functions returning Option): Panics, catchunwind, and When to Abort C++ comparison: Result replaces exceptions for expected errors. panic!() is like assert() or std::terminate() — it's for bugs, not control flow. Rust's ? operator makes error propagation as ergonomic as exceptions without the unpredictable control flow. Key Takeaways — Error Handling - Libraries: thiserror for structured error enums; applications: anyhow for ergonomic propagation - #[from] auto-generates From impls; .context() adds human-readable wrappers - ? desugars to From::from() + early return; works in main() returning Result See also: Ch 14 — API Design for \"parse, don't validate\" patterns. Ch 10 — Serialization for serde error handling. --- Exercise: Error Hierarchy with thiserror ★★ (30 min) Design an error type hierarchy for a file-processing application that can fail during I/O, parsing (JSON and CSV), and validation. Use thiserror and demonstrate ? propagation. 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": "Rust error handling centers on the Result<T, E> type. Two crates dominate:",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "9-error-handling-patterns-",
+      "text": "9. Error Handling Patterns 🟢"
+    },
+    {
+      "depth": 2,
+      "slug": "thiserror-vs-anyhow--library-vs-application",
+      "text": "thiserror vs anyhow — Library vs Application"
+    },
+    {
+      "depth": 3,
+      "slug": "error-conversion-chains-from",
+      "text": "Error Conversion Chains (#[from])"
+    },
+    {
+      "depth": 3,
+      "slug": "context-and-error-wrapping",
+      "text": "Context and Error Wrapping"
+    },
+    {
+      "depth": 3,
+      "slug": "the--operator-in-depth",
+      "text": "The ? Operator in Depth"
+    },
+    {
+      "depth": 3,
+      "slug": "panics-catch_unwind-and-when-to-abort",
+      "text": "Panics, catch_unwind, and When to Abort"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-error-hierarchy-with-thiserror--30-min",
+      "text": "Exercise: Error Hierarchy with thiserror ★★ (~30 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch14-crate-architecture-and-api-design",
+    "/books/rust-patterns-book/ch10-serialization-zero-copy-and-binary-data"
+  ],
+  "mermaidCount": 1,
+  "order": 11,
+  "partTitle": "Part III: Systems & Production",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 3,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "thiserror-vs-anyhow--library-vs-application",
+      "text": "thiserror vs anyhow — Library vs Application"
+    },
+    {
+      "depth": 3,
+      "slug": "error-conversion-chains-from",
+      "text": "Error Conversion Chains (#[from])"
+    },
+    {
+      "depth": 3,
+      "slug": "context-and-error-wrapping",
+      "text": "Context and Error Wrapping"
+    },
+    {
+      "depth": 3,
+      "slug": "the--operator-in-depth",
+      "text": "The ? Operator in Depth"
+    },
+    {
+      "depth": 3,
+      "slug": "panics-catch_unwind-and-when-to-abort",
+      "text": "Panics, catch_unwind, and When to Abort"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-error-hierarchy-with-thiserror--30-min",
+      "text": "Exercise: Error Hierarchy with thiserror ★★ (~30 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch10-error-handling-patterns.md",
+  "summaryLabel": "10. Error Handling Patterns",
+  "title": "Error Handling Patterns",
+  "titleRaw": "9. Error Handling Patterns 🟢",
+  "totalCodeBlockCount": 12,
+  "whatYouWillLearn": [
+    "When to use thiserror (libraries) vs anyhow (applications)",
+    "Error conversion chains with #[from] and .context() wrappers",
+    "How the ? operator desugars and works in main()",
+    "When to panic vs return errors, and catch_unwind for FFI boundaries"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 309
+}

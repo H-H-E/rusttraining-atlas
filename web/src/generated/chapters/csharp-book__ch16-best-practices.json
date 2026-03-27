@@ -1,0 +1,141 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch16-best-practices",
+  "chapterSlug": "ch16-best-practices",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "## Best Practices for C# Developers\n\n> **What you'll learn:** Five critical mindset shifts (GC→ownership, exceptions→Results, inheritance→composition),\n> idiomatic project organization, error handling strategy, testing patterns, and the most common\n> mistakes C# developers make in Rust.\n>\n> **Difficulty:** 🟡 Intermediate\n\n### 1. **Mindset Shifts**\n- **From GC to Ownership**: Think about who owns data and when it's freed\n- **From Exceptions to Results**: Make error handling explicit and visible\n- **From Inheritance to Composition**: Use traits to compose behavior\n- **From Null to Option**: Make absence of values explicit in the type system\n\n### 2. **Code Organization**\n```rust\n// Structure projects like C# solutions\nsrc/\n├── main.rs          // Program.cs equivalent\n├── lib.rs           // Library entry point\n├── models/          // Like Models/ folder in C#\n│   ├── mod.rs\n│   ├── user.rs\n│   └── product.rs\n├── services/        // Like Services/ folder\n│   ├── mod.rs\n│   ├── user_service.rs\n│   └── product_service.rs\n├── controllers/     // Like Controllers/ (for web apps)\n├── repositories/    // Like Repositories/\n└── utils/          // Like Utilities/\n```\n\n### 3. **Error Handling Strategy**\n```rust\n// Create a common Result type for your application\npub type AppResult<T> = Result<T, AppError>;\n\n#[derive(Error, Debug)]\npub enum AppError {\n    #[error(\"Database error: {0}\")]\n    Database(#[from] sqlx::Error),\n    \n    #[error(\"HTTP error: {0}\")]\n    Http(#[from] reqwest::Error),\n    \n    #[error(\"Validation error: {message}\")]\n    Validation { message: String },\n    \n    #[error(\"Business logic error: {message}\")]\n    Business { message: String },\n}\n\n// Use throughout your application\npub async fn create_user(data: CreateUserRequest) -> AppResult<User> {\n    validate_user_data(&data)?;  // Returns AppError::Validation\n    let user = repository.create_user(data).await?;  // Returns AppError::Database\n    Ok(user)\n}\n```\n\n### 4. **Testing Patterns**\n```rust\n// Structure tests like C# unit tests\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use rstest::*;  // For parameterized tests like C# [Theory]\n    \n    #[test]\n    fn test_basic_functionality() {\n        // Arrange\n        let input = \"test data\";\n        \n        // Act\n        let result = process_data(input);\n        \n        // Assert\n        assert_eq!(result, \"expected output\");\n    }\n    \n    #[rstest]\n    #[case(1, 2, 3)]\n    #[case(5, 5, 10)]\n    #[case(0, 0, 0)]\n    fn test_addition(#[case] a: i32, #[case] b: i32, #[case] expected: i32) {\n        assert_eq!(add(a, b), expected);\n    }\n    \n    #[tokio::test]  // For async tests\n    async fn test_async_functionality() {\n        let result = async_function().await;\n        assert!(result.is_ok());\n    }\n}\n```\n\n### 5. **Common Mistakes to Avoid**\n```rust\n// [ERROR] Don't try to implement inheritance\n// Instead of:\n// struct Manager : Employee  // This doesn't exist in Rust\n\n// [OK] Use composition with traits\ntrait Employee {\n    fn get_salary(&self) -> u32;\n}\n\ntrait Manager: Employee {\n    fn get_team_size(&self) -> usize;\n}\n\n// [ERROR] Don't use unwrap() everywhere (like ignoring exceptions)\nlet value = might_fail().unwrap();  // Can panic!\n\n// [OK] Handle errors properly\nlet value = match might_fail() {\n    Ok(v) => v,\n    Err(e) => {\n        log::error!(\"Operation failed: {}\", e);\n        return Err(e.into());\n    }\n};\n\n// [ERROR] Don't clone everything (like copying objects unnecessarily)\nlet data = expensive_data.clone();  // Expensive!\n\n// [OK] Use borrowing when possible\nlet data = &expensive_data;  // Just a reference\n\n// [ERROR] Don't use RefCell everywhere (like making everything mutable)\nstruct Data {\n    value: RefCell<i32>,  // Interior mutability - use sparingly\n}\n\n// [OK] Prefer owned or borrowed data\nstruct Data {\n    value: i32,  // Simple and clear\n}\n```\n\nThis guide provides C# developers with a comprehensive understanding of how their existing knowledge translates to Rust, highlighting both the similarities and the fundamental differences in approach. The key is understanding that Rust's constraints (like ownership) are designed to prevent entire classes of bugs that are possible in C#, at the cost of some initial complexity.\n\n---\n\n### 6. **Avoiding Excessive `clone()`** 🟡\n\nC# developers instinctively clone data because the GC handles the cost. In Rust, every `.clone()` is an explicit allocation. Most can be eliminated with borrowing.\n\n```rust\n// [ERROR] C# habit: cloning strings to pass around\nfn greet(name: String) {\n    println!(\"Hello, {name}\");\n}\n\nlet user_name = String::from(\"Alice\");\ngreet(user_name.clone());  // unnecessary allocation\ngreet(user_name.clone());  // and again\n\n// [OK] Borrow instead — zero allocation\nfn greet(name: &str) {\n    println!(\"Hello, {name}\");\n}\n\nlet user_name = String::from(\"Alice\");\ngreet(&user_name);  // borrows\ngreet(&user_name);  // borrows again — no cost\n```\n\n**When clone is appropriate:**\n- Moving data into a thread or `'static` closure (`Arc::clone` is cheap — it bumps a counter)\n- Caching: you genuinely need an independent copy\n- Prototyping: get it working, then remove clones later\n\n**Decision checklist:**\n1. Can you pass `&T` or `&str` instead? → Do that\n2. Does the callee need ownership? → Pass by move, not clone\n3. Is it shared across threads? → Use `Arc<T>` (clone is just a reference count bump)\n4. None of the above? → `clone()` is justified\n\n---\n\n### 7. **Avoiding `unwrap()` in Production Code** 🟡\n\nC# developers who ignore exceptions write `.unwrap()` everywhere in Rust. Both are equally dangerous.\n\n```rust\n// [ERROR] The \"I'll fix this later\" trap\nlet config = std::fs::read_to_string(\"config.toml\").unwrap();\nlet port: u16 = config_value.parse().unwrap();\nlet conn = db_pool.get().await.unwrap();\n\n// [OK] Propagate with ? in application code\nlet config = std::fs::read_to_string(\"config.toml\")?;\nlet port: u16 = config_value.parse()?;\nlet conn = db_pool.get().await?;\n\n// [OK] Use expect() only when failure is truly a bug\nlet home = std::env::var(\"HOME\")\n    .expect(\"HOME environment variable must be set\");  // documents the invariant\n```\n\n**Rule of thumb:**\n| Method | When to use |\n|--------|------------|\n| `?` | Application/library code — propagate to caller |\n| `expect(\"reason\")` | Startup assertions, invariants that *must* hold |\n| `unwrap()` | Tests only, or after an `is_some()`/`is_ok()` check |\n| `unwrap_or(default)` | When you have a sensible fallback |\n| `unwrap_or_else(|| ...)` | When the fallback is expensive to compute |\n\n---\n\n### 8. **Fighting the Borrow Checker (and How to Stop)** 🟡\n\nEvery C# developer hits a phase where the borrow checker rejects valid-seeming code. The fix is usually a structural change, not a workaround.\n\n```rust\n// [ERROR] Trying to mutate while iterating (C# foreach + modify pattern)\nlet mut items = vec![1, 2, 3, 4, 5];\nfor item in &items {\n    if *item > 3 {\n        items.push(*item * 2);  // ERROR: can't borrow items as mutable\n    }\n}\n\n// [OK] Collect first, then mutate\nlet extras: Vec<i32> = items.iter()\n    .filter(|&&x| x > 3)\n    .map(|&x| x * 2)\n    .collect();\nitems.extend(extras);\n```\n\n```rust\n// [ERROR] Returning a reference to a local (C# returns references freely via GC)\nfn get_greeting() -> &str {\n    let s = String::from(\"hello\");\n    &s  // ERROR: s is dropped at end of function\n}\n\n// [OK] Return owned data\nfn get_greeting() -> String {\n    String::from(\"hello\")  // caller owns it\n}\n```\n\n**Common patterns that resolve borrow checker conflicts:**\n\n| C# habit | Rust solution |\n|----------|--------------|\n| Store references in structs | Use owned data, or add lifetime parameters |\n| Mutate shared state freely | Use `Arc<Mutex<T>>` or restructure to avoid sharing |\n| Return references to locals | Return owned values |\n| Modify collection while iterating | Collect changes, then apply |\n| Multiple mutable references | Split struct into independent parts |\n\n---\n\n### 9. **Collapsing Assignment Pyramids** 🟢\n\nC# developers write chains of `if (x != null) { if (x.Value > 0) { ... } }`. Rust's `match`, `if let`, and `?` flatten these.\n\n```rust\n// [ERROR] Nested null-checking style from C#\nfn process(input: Option<String>) -> Option<usize> {\n    match input {\n        Some(s) => {\n            if !s.is_empty() {\n                match s.parse::<usize>() {\n                    Ok(n) => {\n                        if n > 0 {\n                            Some(n * 2)\n                        } else {\n                            None\n                        }\n                    }\n                    Err(_) => None,\n                }\n            } else {\n                None\n            }\n        }\n        None => None,\n    }\n}\n\n// [OK] Flatten with combinators\nfn process(input: Option<String>) -> Option<usize> {\n    input\n        .filter(|s| !s.is_empty())\n        .and_then(|s| s.parse::<usize>().ok())\n        .filter(|&n| n > 0)\n        .map(|n| n * 2)\n}\n```\n\n**Key combinators every C# developer should know:**\n\n| Combinator | What it does | C# equivalent |\n|-----------|-------------|---------------|\n| `map` | Transform the inner value | `Select` / null-conditional `?.` |\n| `and_then` | Chain operations that return Option/Result | `SelectMany` / `?.Method()` |\n| `filter` | Keep value only if predicate passes | `Where` |\n| `unwrap_or` | Provide default | `?? defaultValue` |\n| `ok()` | Convert `Result` to `Option` (discard error) | — |\n| `transpose` | Flip `Option<Result>` to `Result<Option>` | — |\n\n\n\n",
+  "contentPlain": "Best Practices for C# Developers What you'll learn: Five critical mindset shifts (GC→ownership, exceptions→Results, inheritance→composition), idiomatic project organization, error handling strategy, testing patterns, and the most common mistakes C# developers make in Rust. Difficulty: 🟡 Intermediate 1. Mindset Shifts - From GC to Ownership: Think about who owns data and when it's freed - From Exceptions to Results: Make error handling explicit and visible - From Inheritance to Composition: Use traits to compose behavior - From Null to Option: Make absence of values explicit in the type system 2. Code Organization 3. Error Handling Strategy 4. Testing Patterns 5. Common Mistakes to Avoid This guide provides C# developers with a comprehensive understanding of how their existing knowledge translates to Rust, highlighting both the similarities and the fundamental differences in approach. The key is understanding that Rust's constraints (like ownership) are designed to prevent entire classes of bugs that are possible in C#, at the cost of some initial complexity. --- 6. Avoiding Excessive clone() 🟡 C# developers instinctively clone data because the GC handles the cost. In Rust, every .clone() is an explicit allocation. Most can be eliminated with borrowing. When clone is appropriate: - Moving data into a thread or 'static closure (Arc::clone is cheap — it bumps a counter) - Caching: you genuinely need an independent copy - Prototyping: get it working, then remove clones later Decision checklist: 1. Can you pass &T or &str instead? → Do that 2. Does the callee need ownership? → Pass by move, not clone 3. Is it shared across threads? → Use Arc (clone is just a reference count bump) 4. None of the above? → clone() is justified --- 7. Avoiding unwrap() in Production Code 🟡 C# developers who ignore exceptions write .unwrap() everywhere in Rust. Both are equally dangerous. Rule of thumb: | Method | When to use | |--------|------------| | ? | Application/library code — propagate to caller | | expect(\"reason\") | Startup assertions, invariants that must hold | | unwrap() | Tests only, or after an issome()/isok() check | | unwrapor(default) | When you have a sensible fallback | | unwraporelse(|| ...) | When the fallback is expensive to compute | --- 8. Fighting the Borrow Checker (and How to Stop) 🟡 Every C# developer hits a phase where the borrow checker rejects valid-seeming code. The fix is usually a structural change, not a workaround. Common patterns that resolve borrow checker conflicts: | C# habit | Rust solution | |----------|--------------| | Store references in structs | Use owned data, or add lifetime parameters | | Mutate shared state freely | Use Arc > or restructure to avoid sharing | | Return references to locals | Return owned values | | Modify collection while iterating | Collect changes, then apply | | Multiple mutable references | Split struct into independent parts | --- 9. Collapsing Assignment Pyramids 🟢 C# developers write chains of if (x != null) { if (x.Value > 0) { ... } }. Rust's match, if let, and ? flatten these. Key combinators every C# developer should know: | Combinator | What it does | C# equivalent | |-----------|-------------|---------------| | map | Transform the inner value | Select / null-conditional ?. | | andthen | Chain operations that return Option/Result | SelectMany / ?.Method() | | filter | Keep value only if predicate passes | Where | | unwrapor | Provide default | ?? defaultValue | | ok() | Convert Result to Option (discard error) | — | | transpose | Flip Option to Result | — |",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "best-practices-for-c-developers",
+      "text": "Best Practices for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "1-mindset-shifts",
+      "text": "1. Mindset Shifts"
+    },
+    {
+      "depth": 3,
+      "slug": "2-code-organization",
+      "text": "2. Code Organization"
+    },
+    {
+      "depth": 3,
+      "slug": "3-error-handling-strategy",
+      "text": "3. Error Handling Strategy"
+    },
+    {
+      "depth": 3,
+      "slug": "4-testing-patterns",
+      "text": "4. Testing Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "5-common-mistakes-to-avoid",
+      "text": "5. Common Mistakes to Avoid"
+    },
+    {
+      "depth": 3,
+      "slug": "6-avoiding-excessive-clone-",
+      "text": "6. Avoiding Excessive clone() 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "7-avoiding-unwrap-in-production-code-",
+      "text": "7. Avoiding unwrap() in Production Code 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "8-fighting-the-borrow-checker-and-how-to-stop-",
+      "text": "8. Fighting the Borrow Checker (and How to Stop) 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "9-collapsing-assignment-pyramids-",
+      "text": "9. Collapsing Assignment Pyramids 🟢"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 34,
+  "partTitle": "Part III — Migration & Best Practices",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 9,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "best-practices-for-c-developers",
+      "text": "Best Practices for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "1-mindset-shifts",
+      "text": "1. Mindset Shifts"
+    },
+    {
+      "depth": 3,
+      "slug": "2-code-organization",
+      "text": "2. Code Organization"
+    },
+    {
+      "depth": 3,
+      "slug": "3-error-handling-strategy",
+      "text": "3. Error Handling Strategy"
+    },
+    {
+      "depth": 3,
+      "slug": "4-testing-patterns",
+      "text": "4. Testing Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "5-common-mistakes-to-avoid",
+      "text": "5. Common Mistakes to Avoid"
+    },
+    {
+      "depth": 3,
+      "slug": "6-avoiding-excessive-clone-",
+      "text": "6. Avoiding Excessive clone() 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "7-avoiding-unwrap-in-production-code-",
+      "text": "7. Avoiding unwrap() in Production Code 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "8-fighting-the-borrow-checker-and-how-to-stop-",
+      "text": "8. Fighting the Borrow Checker (and How to Stop) 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "9-collapsing-assignment-pyramids-",
+      "text": "9. Collapsing Assignment Pyramids 🟢"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "csharp-book/src/ch16-best-practices.md",
+  "summaryLabel": "16. Best Practices",
+  "title": "Best Practices for C# Developers",
+  "titleRaw": "Best Practices for C# Developers",
+  "totalCodeBlockCount": 18,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 593
+}

@@ -1,0 +1,343 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch17-1-avoiding-excessive-clone",
+  "chapterSlug": "ch17-1-avoiding-excessive-clone",
+  "codeLanguages": [
+    "rust",
+    "cpp",
+    "text"
+  ],
+  "content": "## Avoiding excessive clone()\n\n> **What you'll learn:** Why `.clone()` is a code smell in Rust, how to restructure ownership to eliminate unnecessary copies, and the specific patterns that signal an ownership design problem.\n\n- Coming from C++, `.clone()` feels like a safe default — \"just copy it\". But excessive cloning hides ownership problems and hurts performance.\n- **Rule of thumb**: If you're cloning to satisfy the borrow checker, you probably need to restructure ownership instead.\n\n### When clone() is wrong\n\n```rust\n// BAD: Cloning a String just to pass it to a function that only reads it\nfn log_message(msg: String) {  // Takes ownership unnecessarily\n    println!(\"[LOG] {}\", msg);\n}\nlet message = String::from(\"GPU test passed\");\nlog_message(message.clone());  // Wasteful: allocates a whole new String\nlog_message(message);           // Original consumed — clone was pointless\n```\n\n```rust\n// GOOD: Accept a borrow — zero allocation\nfn log_message(msg: &str) {    // Borrows, doesn't own\n    println!(\"[LOG] {}\", msg);\n}\nlet message = String::from(\"GPU test passed\");\nlog_message(&message);          // No clone, no allocation\nlog_message(&message);          // Can call again — message not consumed\n```\n\n### Real example: returning `&str` instead of cloning\n```rust\n// Example: healthcheck.rs — returns a borrowed view, zero allocation\npub fn serial_or_unknown(&self) -> &str {\n    self.serial.as_deref().unwrap_or(UNKNOWN_VALUE)\n}\n\npub fn model_or_unknown(&self) -> &str {\n    self.model.as_deref().unwrap_or(UNKNOWN_VALUE)\n}\n```\nThe C++ equivalent would return `const std::string&` or `std::string_view` — but in C++ neither is lifetime-checked. In Rust, the borrow checker guarantees the returned `&str` can't outlive `self`.\n\n### Real example: static string slices — no heap at all\n```rust\n// Example: healthcheck.rs — compile-time string tables\nconst HBM_SCREEN_RECIPES: &[&str] = &[\n    \"hbm_ds_ntd\", \"hbm_ds_ntd_gfx\", \"hbm_dt_ntd\", \"hbm_dt_ntd_gfx\",\n    \"hbm_burnin_8h\", \"hbm_burnin_24h\",\n];\n```\nIn C++ this would typically be `std::vector<std::string>` (heap-allocated on first use). Rust's `&'static [&'static str]` lives in read-only memory — zero runtime cost.\n\n### When clone() IS appropriate\n\n| **Situation** | **Why clone is OK** | **Example** |\n|--------------|--------------------|-----------|\n| `Arc::clone()` for threading | Bumps ref count (~1 ns), doesn't copy data | `let flag = stop_flag.clone();` |\n| Moving data into a spawned thread | Thread needs its own copy | `let ctx = ctx.clone(); thread::spawn(move \\|\\| { ... })` |\n| Extracting from `&self` fields | Can't move out of a borrow | `self.name.clone()` when returning owned `String` |\n| Small `Copy` types wrapped in `Option` | `.copied()` is clearer than `.clone()` | `opt.get(0).copied()` for `Option<&u32>` → `Option<u32>` |\n\n### Real example: Arc::clone for thread sharing\n```rust\n// Example: workload.rs — Arc::clone is cheap (ref count bump)\nlet stop_flag = Arc::new(AtomicBool::new(false));\nlet stop_flag_clone = stop_flag.clone();   // ~1 ns, no data copied\nlet ctx_clone = ctx.clone();               // Clone context for move into thread\n\nlet sensor_handle = thread::spawn(move || {\n    // ...uses stop_flag_clone and ctx_clone\n});\n```\n\n### Checklist: Should I clone?\n1. **Can I accept `&str` / `&T` instead of `String` / `T`?** → Borrow, don't clone\n2. **Can I restructure to avoid needing two owners?** → Pass by reference or use scopes\n3. **Is this `Arc::clone()`?** → That's fine, it's O(1)\n4. **Am I moving data into a thread/closure?** → Clone is necessary\n5. **Am I cloning in a hot loop?** → Profile and consider borrowing or `Cow<T>`\n\n----\n\n## `Cow<'a, T>`: Clone-on-Write — borrow when you can, clone when you must\n\n`Cow` (Clone on Write) is an enum that holds **either** a borrowed reference **or**\nan owned value. It's the Rust equivalent of \"avoid allocation when possible, but\nallocate if you need to modify.\" C++ has no direct equivalent — the closest is a function\nthat returns `const std::string&` sometimes and `std::string` other times.\n\n### Why `Cow` exists\n\n```rust\n// Without Cow — you must choose: always borrow OR always clone\nfn normalize(s: &str) -> String {          // Always allocates!\n    if s.contains(' ') {\n        s.replace(' ', \"_\")               // New String (allocation needed)\n    } else {\n        s.to_string()                     // Unnecessary allocation!\n    }\n}\n\n// With Cow — borrow when unchanged, allocate only when modified\nuse std::borrow::Cow;\n\nfn normalize(s: &str) -> Cow<'_, str> {\n    if s.contains(' ') {\n        Cow::Owned(s.replace(' ', \"_\"))    // Allocates (must modify)\n    } else {\n        Cow::Borrowed(s)                   // Zero allocation (passthrough)\n    }\n}\n```\n\n### How `Cow` works\n\n```rust\nuse std::borrow::Cow;\n\n// Cow<'a, str> is essentially:\n// enum Cow<'a, str> {\n//     Borrowed(&'a str),     // Zero-cost reference\n//     Owned(String),          // Heap-allocated owned value\n// }\n\nfn greet(name: &str) -> Cow<'_, str> {\n    if name.is_empty() {\n        Cow::Borrowed(\"stranger\")         // Static string — no allocation\n    } else if name.starts_with(' ') {\n        Cow::Owned(name.trim().to_string()) // Modified — allocation needed\n    } else {\n        Cow::Borrowed(name)               // Passthrough — no allocation\n    }\n}\n\nfn main() {\n    let g1 = greet(\"Alice\");     // Cow::Borrowed(\"Alice\")\n    let g2 = greet(\"\");          // Cow::Borrowed(\"stranger\")\n    let g3 = greet(\" Bob \");     // Cow::Owned(\"Bob\")\n    \n    // Cow<str> implements Deref<Target = str>, so you can use it as &str:\n    println!(\"Hello, {g1}!\");    // Works — Cow auto-derefs to &str\n    println!(\"Hello, {g2}!\");\n    println!(\"Hello, {g3}!\");\n}\n```\n\n### Real-world use case: config value normalization\n\n```rust\nuse std::borrow::Cow;\n\n/// Normalize a SKU name: trim whitespace, lowercase.\n/// Returns Cow::Borrowed if already normalized (zero allocation).\nfn normalize_sku(sku: &str) -> Cow<'_, str> {\n    let trimmed = sku.trim();\n    if trimmed == sku && sku.chars().all(|c| c.is_lowercase() || !c.is_alphabetic()) {\n        Cow::Borrowed(sku)   // Already normalized — no allocation\n    } else {\n        Cow::Owned(trimmed.to_lowercase())  // Needs modification — allocate\n    }\n}\n\nfn main() {\n    let s1 = normalize_sku(\"server-x1\");   // Borrowed — zero alloc\n    let s2 = normalize_sku(\"  Server-X1 \"); // Owned — must allocate\n    println!(\"{s1}, {s2}\"); // \"server-x1, server-x1\"\n}\n```\n\n### When to use `Cow`\n\n| **Situation** | **Use `Cow`?** |\n|--------------|---------------|\n| Function returns input unchanged most of the time | ✅ Yes — avoid unnecessary clones |\n| Parsing/normalizing strings (trim, lowercase, replace) | ✅ Yes — often input is already valid |\n| Always modifying — every code path allocates | ❌ No — just return `String` |\n| Simple pass-through (never modifies) | ❌ No — just return `&str` |\n| Data stored in a struct long-term | ❌ No — use `String` (owned) |\n\n> **C++ comparison**: `Cow<str>` is like a function that returns `std::variant<std::string_view, std::string>`\n> — except with automatic deref and no boilerplate to access the value.\n\n----\n\n## `Weak<T>`: Breaking Reference Cycles — Rust's `weak_ptr`\n\n`Weak<T>` is the Rust equivalent of C++ `std::weak_ptr<T>`. It holds a non-owning\nreference to an `Rc<T>` or `Arc<T>` value. The value can be deallocated while\n`Weak` references still exist — calling `upgrade()` returns `None` if the value is gone.\n\n### Why `Weak` exists\n\n`Rc<T>` and `Arc<T>` create reference cycles if two values point to each\nother — neither ever reaches refcount 0, so neither is dropped (memory leak).\n`Weak` breaks the cycle:\n\n```rust\nuse std::rc::{Rc, Weak};\nuse std::cell::RefCell;\n\n#[derive(Debug)]\nstruct Node {\n    value: String,\n    parent: RefCell<Weak<Node>>,      // Weak — doesn't prevent parent from dropping\n    children: RefCell<Vec<Rc<Node>>>,  // Strong — parent owns children\n}\n\nimpl Node {\n    fn new(value: &str) -> Rc<Node> {\n        Rc::new(Node {\n            value: value.to_string(),\n            parent: RefCell::new(Weak::new()),\n            children: RefCell::new(Vec::new()),\n        })\n    }\n\n    fn add_child(parent: &Rc<Node>, child: &Rc<Node>) {\n        // Child gets a weak reference to parent (no cycle)\n        *child.parent.borrow_mut() = Rc::downgrade(parent);\n        // Parent gets a strong reference to child\n        parent.children.borrow_mut().push(Rc::clone(child));\n    }\n}\n\nfn main() {\n    let root = Node::new(\"root\");\n    let child = Node::new(\"child\");\n    Node::add_child(&root, &child);\n\n    // Access parent from child via upgrade()\n    if let Some(parent) = child.parent.borrow().upgrade() {\n        println!(\"Child's parent: {}\", parent.value); // \"root\"\n    }\n    \n    println!(\"Root strong count: {}\", Rc::strong_count(&root));  // 1\n    println!(\"Root weak count: {}\", Rc::weak_count(&root));      // 1\n}\n```\n\n### C++ comparison\n\n```cpp\n// C++ — weak_ptr to break shared_ptr cycle\nstruct Node {\n    std::string value;\n    std::weak_ptr<Node> parent;                  // Weak — no ownership\n    std::vector<std::shared_ptr<Node>> children;  // Strong — owns children\n\n    static auto create(const std::string& v) {\n        return std::make_shared<Node>(Node{v, {}, {}});\n    }\n};\n\nauto root = Node::create(\"root\");\nauto child = Node::create(\"child\");\nchild->parent = root;          // weak_ptr assignment\nroot->children.push_back(child);\n\nif (auto p = child->parent.lock()) {   // lock() → shared_ptr or null\n    std::cout << \"Parent: \" << p->value << std::endl;\n}\n```\n\n| C++ | Rust | Notes |\n|-----|------|-------|\n| `shared_ptr<T>` | `Rc<T>` (single-thread) / `Arc<T>` (multi-thread) | Same semantics |\n| `weak_ptr<T>` | `Weak<T>` from `Rc::downgrade()` / `Arc::downgrade()` | Same semantics |\n| `weak_ptr::lock()` → `shared_ptr` or null | `Weak::upgrade()` → `Option<Rc<T>>` | `None` if dropped |\n| `shared_ptr::use_count()` | `Rc::strong_count()` | Same meaning |\n\n### When to use `Weak`\n\n| **Situation** | **Pattern** |\n|--------------|-----------|\n| Parent ↔ child tree relationships | Parent holds `Rc<Child>`, child holds `Weak<Parent>` |\n| Observer pattern / event listeners | Event source holds `Weak<Observer>`, observer holds `Rc<Source>` |\n| Cache that doesn't prevent deallocation | `HashMap<Key, Weak<Value>>` — entries go stale naturally |\n| Breaking cycles in graph structures | Cross-links use `Weak`, tree edges use `Rc`/`Arc` |\n\n> **Prefer the arena pattern** (Case Study 2) over `Rc/Weak` for tree structures in\n> new code. `Vec<T>` + indices is simpler, faster, and has zero reference-counting\n> overhead. Use `Rc/Weak` when you need shared ownership with dynamic lifetimes.\n\n----\n\n## Copy vs Clone, PartialEq vs Eq — when to derive what\n\n- **Copy ≈ C++ trivially copyable (no custom copy ctor/dtor).** Types like `int`, `enum`, and simple POD structs — the compiler generates a bitwise `memcpy` automatically. In Rust, `Copy` is the same idea: assignment `let b = a;` does an implicit bitwise copy and both variables remain valid.\n- **Clone ≈ C++ copy constructor / `operator=` deep-copy.** When a C++ class has a custom copy constructor (e.g., to deep-copy a `std::vector` member), the equivalent in Rust is implementing `Clone`. You must call `.clone()` explicitly — Rust never hides an expensive copy behind `=`.\n- **Key distinction:** In C++, both trivial copies and deep copies happen implicitly via the same `=` syntax. Rust forces you to choose: `Copy` types copy silently (cheap), non-`Copy` types **move** by default, and you must opt in to an expensive duplicate with `.clone()`.\n- Similarly, C++ `operator==` doesn't distinguish between types where `a == a` always holds (like integers) and types where it doesn't (like `float` with NaN). Rust encodes this in `PartialEq` vs `Eq`.\n\n### Copy vs Clone\n\n| | **Copy** | **Clone** |\n|---|---------|----------|\n| **How it works** | Bitwise memcpy (implicit) | Custom logic (explicit `.clone()`) |\n| **When it happens** | On assignment: `let b = a;` | Only when you call `.clone()` |\n| **After copy/clone** | Both `a` and `b` are valid | Both `a` and `b` are valid |\n| **Without either** | `let b = a;` **moves** `a` (a is gone) | `let b = a;` **moves** `a` (a is gone) |\n| **Allowed for** | Types with no heap data | Any type |\n| **C++ analogy** | Trivially copyable / POD types (no custom copy ctor) | Custom copy constructor (deep copy) |\n\n### Real example: Copy — simple enums\n```rust\n// From fan_diag/src/sensor.rs — all unit variants, fits in 1 byte\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]\npub enum FanStatus {\n    #[default]\n    Normal,\n    Low,\n    High,\n    Missing,\n    Failed,\n    Unknown,\n}\n\nlet status = FanStatus::Normal;\nlet copy = status;   // Implicit copy — status is still valid\nprintln!(\"{:?} {:?}\", status, copy);  // Both work\n```\n\n### Real example: Copy — enum with integer payloads\n```rust\n// Example: healthcheck.rs — u32 payloads are Copy, so the whole enum is too\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]\npub enum HealthcheckStatus {\n    Pass,\n    ProgramError(u32),\n    DmesgError(u32),\n    RasError(u32),\n    OtherError(u32),\n    Unknown,\n}\n```\n\n### Real example: Clone only — struct with heap data\n```rust\n// Example: components.rs — String prevents Copy\n#[derive(Debug, Clone, Serialize, Deserialize)]\npub struct FruData {\n    pub technology: DeviceTechnology,\n    pub physical_location: String,      // ← String: heap-allocated, can't Copy\n    pub expected: bool,\n    pub removable: bool,\n}\n// let a = fru_data;   → MOVES (a is gone)\n// let a = fru_data.clone();  → CLONES (fru_data still valid, new heap allocation)\n```\n\n### The rule: Can it be Copy?\n```text\nDoes the type contain String, Vec, Box, HashMap,\nRc, Arc, or any other heap-owning type?\n    YES → Clone only (cannot be Copy)\n    NO  → You CAN derive Copy (and should, if the type is small)\n```\n\n### PartialEq vs Eq\n\n| | **PartialEq** | **Eq** |\n|---|--------------|-------|\n| **What it gives you** | `==` and `!=` operators | Marker: \"equality is reflexive\" |\n| **Reflexive? (a == a)** | Not guaranteed | **Guaranteed** |\n| **Why it matters** | `f32::NAN != f32::NAN` | `HashMap` keys **require** `Eq` |\n| **When to derive** | Almost always | When the type has no `f32`/`f64` fields |\n| **C++ analogy** | `operator==` | No direct equivalent (C++ doesn't check) |\n\n### Real example: Eq — used as HashMap key\n```rust\n// From hms_trap/src/cpu_handler.rs — Hash requires Eq\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\npub enum CpuFaultType {\n    InvalidFaultType,\n    CpuCperFatalErr,\n    CpuLpddr5UceErr,\n    CpuC2CUceFatalErr,\n    // ...\n}\n// Used as: HashMap<CpuFaultType, FaultHandler>\n// HashMap keys must be Eq + Hash — PartialEq alone won't compile\n```\n\n### Real example: No Eq possible — type contains f32\n```rust\n// Example: types.rs — f32 prevents Eq\n#[derive(Debug, Clone, Serialize, Deserialize, Default)]\npub struct TemperatureSensors {\n    pub warning_threshold: Option<f32>,   // ← f32 has NaN ≠ NaN\n    pub critical_threshold: Option<f32>,  // ← can't derive Eq\n    pub sensor_names: Vec<String>,\n}\n// Cannot be used as HashMap key. Cannot derive Eq.\n// Because: f32::NAN == f32::NAN is false, violating reflexivity.\n```\n\n### PartialOrd vs Ord\n\n| | **PartialOrd** | **Ord** |\n|---|---------------|--------|\n| **What it gives you** | `<`, `>`, `<=`, `>=` | `.sort()`, `BTreeMap` keys |\n| **Total ordering?** | No (some pairs may be incomparable) | **Yes** (every pair is comparable) |\n| **f32/f64?** | PartialOrd only (NaN breaks ordering) | Cannot derive Ord |\n\n### Real example: Ord — severity ranking\n```rust\n// From hms_trap/src/fault.rs — variant order defines severity\n#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]\npub enum FaultSeverity {\n    Info,      // lowest  (discriminant 0)\n    Warning,   //         (discriminant 1)\n    Error,     //         (discriminant 2)\n    Critical,  // highest (discriminant 3)\n}\n// FaultSeverity::Info < FaultSeverity::Critical → true\n// Enables: if severity >= FaultSeverity::Error { escalate(); }\n```\n\n### Real example: Ord — diagnostic levels for comparison\n```rust\n// Example: orchestration.rs\n#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]\npub enum GpuDiagLevel {\n    #[default]\n    Quick,     // lowest\n    Standard,\n    Extended,\n    Full,      // highest\n}\n// Enables: if requested_level >= GpuDiagLevel::Extended { run_extended_tests(); }\n```\n\n### Derive decision tree\n\n```text\n                        Your new type\n                            │\n                   Contains String/Vec/Box?\n                      /              \\\n                    YES                NO\n                     │                  │\n              Clone only          Clone + Copy\n                     │                  │\n              Contains f32/f64?    Contains f32/f64?\n                /          \\         /          \\\n              YES           NO     YES           NO\n               │             │      │             │\n         PartialEq       PartialEq  PartialEq  PartialEq\n         only            + Eq       only       + Eq\n                          │                      │\n                    Need sorting?           Need sorting?\n                      /       \\               /       \\\n                    YES        NO            YES        NO\n                     │          │              │          │\n               PartialOrd    Done        PartialOrd    Done\n               + Ord                     + Ord\n                     │                        │\n               Need as                  Need as\n               map key?                 map key?\n                  │                        │\n                + Hash                   + Hash\n```\n\n### Quick reference: common derive combos from production Rust code\n\n| **Type category** | **Typical derive** | **Example** |\n|-------------------|--------------------|------------|\n| Simple status enum | `Copy, Clone, PartialEq, Eq, Default` | `FanStatus` |\n| Enum used as HashMap key | `Copy, Clone, PartialEq, Eq, Hash` | `CpuFaultType`, `SelComponent` |\n| Sortable severity enum | `Copy, Clone, PartialEq, Eq, PartialOrd, Ord` | `FaultSeverity`, `GpuDiagLevel` |\n| Data struct with Strings | `Clone, Debug, Serialize, Deserialize` | `FruData`, `OverallSummary` |\n| Serializable config | `Clone, Debug, Default, Serialize, Deserialize` | `DiagConfig` |\n\n----\n\n\n",
+  "contentPlain": "Avoiding excessive clone() What you'll learn: Why .clone() is a code smell in Rust, how to restructure ownership to eliminate unnecessary copies, and the specific patterns that signal an ownership design problem. - Coming from C++, .clone() feels like a safe default — \"just copy it\". But excessive cloning hides ownership problems and hurts performance. - Rule of thumb: If you're cloning to satisfy the borrow checker, you probably need to restructure ownership instead. When clone() is wrong Real example: returning &str instead of cloning The C++ equivalent would return const std::string& or std::stringview — but in C++ neither is lifetime-checked. In Rust, the borrow checker guarantees the returned &str can't outlive self. Real example: static string slices — no heap at all In C++ this would typically be std::vector (heap-allocated on first use). Rust's &'static [&'static str] lives in read-only memory — zero runtime cost. When clone() IS appropriate | Situation | Why clone is OK | Example | |--------------|--------------------|-----------| | Arc::clone() for threading | Bumps ref count (1 ns), doesn't copy data | let flag = stopflag.clone(); | | Moving data into a spawned thread | Thread needs its own copy | let ctx = ctx.clone(); thread::spawn(move \\|\\| { ... }) | | Extracting from &self fields | Can't move out of a borrow | self.name.clone() when returning owned String | | Small Copy types wrapped in Option | .copied() is clearer than .clone() | opt.get(0).copied() for Option → Option | Real example: Arc::clone for thread sharing Checklist: Should I clone? 1. Can I accept &str / &T instead of String / T? → Borrow, don't clone 2. Can I restructure to avoid needing two owners? → Pass by reference or use scopes 3. Is this Arc::clone()? → That's fine, it's O(1) 4. Am I moving data into a thread/closure? → Clone is necessary 5. Am I cloning in a hot loop? → Profile and consider borrowing or Cow ---- Cow : Clone-on-Write — borrow when you can, clone when you must Cow (Clone on Write) is an enum that holds either a borrowed reference or an owned value. It's the Rust equivalent of \"avoid allocation when possible, but allocate if you need to modify.\" C++ has no direct equivalent — the closest is a function that returns const std::string& sometimes and std::string other times. Why Cow exists How Cow works Real-world use case: config value normalization When to use Cow | Situation | Use Cow? | |--------------|---------------| | Function returns input unchanged most of the time | ✅ Yes — avoid unnecessary clones | | Parsing/normalizing strings (trim, lowercase, replace) | ✅ Yes — often input is already valid | | Always modifying — every code path allocates | ❌ No — just return String | | Simple pass-through (never modifies) | ❌ No — just return &str | | Data stored in a struct long-term | ❌ No — use String (owned) | C++ comparison: Cow is like a function that returns std::variant — except with automatic deref and no boilerplate to access the value. ---- Weak : Breaking Reference Cycles — Rust's weakptr Weak is the Rust equivalent of C++ std::weakptr . It holds a non-owning reference to an Rc or Arc value. The value can be deallocated while Weak references still exist — calling upgrade() returns None if the value is gone. Why Weak exists Rc and Arc create reference cycles if two values point to each other — neither ever reaches refcount 0, so neither is dropped (memory leak). Weak breaks the cycle: C++ comparison | C++ | Rust | Notes | |-----|------|-------| | sharedptr | Rc (single-thread) / Arc (multi-thread) | Same semantics | | weakptr | Weak from Rc::downgrade() / Arc::downgrade() | Same semantics | | weakptr::lock() → sharedptr or null | Weak::upgrade() → Option > | None if dropped | | sharedptr::usecount() | Rc::strongcount() | Same meaning | When to use Weak | Situation | Pattern | |--------------|-----------| | Parent ↔ child tree relationships | Parent holds Rc , child holds Weak | | Observer pattern / event listeners | Event source holds Weak , observer holds Rc | | Cache that doesn't prevent deallocation | HashMap > — entries go stale naturally | | Breaking cycles in graph structures | Cross-links use Weak, tree edges use Rc/Arc | Prefer the arena pattern (Case Study 2) over Rc/Weak for tree structures in new code. Vec + indices is simpler, faster, and has zero reference-counting overhead. Use Rc/Weak when you need shared ownership with dynamic lifetimes. ---- Copy vs Clone, PartialEq vs Eq — when to derive what - Copy ≈ C++ trivially copyable (no custom copy ctor/dtor). Types like int, enum, and simple POD structs — the compiler generates a bitwise memcpy automatically. In Rust, Copy is the same idea: assignment let b = a; does an implicit bitwise copy and both variables remain valid. - Clone ≈ C++ copy constructor / operator= deep-copy. When a C++ class has a custom copy constructor (e.g., to deep-copy a std::vector member), the equivalent in Rust is implementing Clone. You must call .clone() explicitly — Rust never hides an expensive copy behind =. - Key distinction: In C++, both trivial copies and deep copies happen implicitly via the same = syntax. Rust forces you to choose: Copy types copy silently (cheap), non-Copy types move by default, and you must opt in to an expensive duplicate with .clone(). - Similarly, C++ operator== doesn't distinguish between types where a == a always holds (like integers) and types where it doesn't (like float with NaN). Rust encodes this in PartialEq vs Eq. Copy vs Clone | | Copy | Clone | |---|---------|----------| | How it works | Bitwise memcpy (implicit) | Custom logic (explicit .clone()) | | When it happens | On assignment: let b = a; | Only when you call .clone() | | After copy/clone | Both a and b are valid | Both a and b are valid | | Without either | let b = a; moves a (a is gone) | let b = a; moves a (a is gone) | | Allowed for | Types with no heap data | Any type | | C++ analogy | Trivially copyable / POD types (no custom copy ctor) | Custom copy constructor (deep copy) | Real example: Copy — simple enums Real example: Copy — enum with integer payloads Real example: Clone only — struct with heap data The rule: Can it be Copy? PartialEq vs Eq | | PartialEq | Eq | |---|--------------|-------| | What it gives you | == and != operators | Marker: \"equality is reflexive\" | | Reflexive? (a == a) | Not guaranteed | Guaranteed | | Why it matters | f32::NAN != f32::NAN | HashMap keys require Eq | | When to derive | Almost always | When the type has no f32/f64 fields | | C++ analogy | operator== | No direct equivalent (C++ doesn't check) | Real example: Eq — used as HashMap key Real example: No Eq possible — type contains f32 PartialOrd vs Ord | | PartialOrd | Ord | |---|---------------|--------| | What it gives you | , = | .sort(), BTreeMap keys | | Total ordering? | No (some pairs may be incomparable) | Yes (every pair is comparable) | | f32/f64? | PartialOrd only (NaN breaks ordering) | Cannot derive Ord | Real example: Ord — severity ranking Real example: Ord — diagnostic levels for comparison Derive decision tree Quick reference: common derive combos from production Rust code | Type category | Typical derive | Example | |-------------------|--------------------|------------| | Simple status enum | Copy, Clone, PartialEq, Eq, Default | FanStatus | | Enum used as HashMap key | Copy, Clone, PartialEq, Eq, Hash | CpuFaultType, SelComponent | | Sortable severity enum | Copy, Clone, PartialEq, Eq, PartialOrd, Ord | FaultSeverity, GpuDiagLevel | | Data struct with Strings | Clone, Debug, Serialize, Deserialize | FruData, OverallSummary | | Serializable config | Clone, Debug, Default, Serialize, Deserialize | DiagConfig | ----",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "// BAD: Cloning a String just to pass it to a function that only reads it",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "avoiding-excessive-clone",
+      "text": "Avoiding excessive clone()"
+    },
+    {
+      "depth": 3,
+      "slug": "when-clone-is-wrong",
+      "text": "When clone() is wrong"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-returning-str-instead-of-cloning",
+      "text": "Real example: returning &str instead of cloning"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-static-string-slices--no-heap-at-all",
+      "text": "Real example: static string slices — no heap at all"
+    },
+    {
+      "depth": 3,
+      "slug": "when-clone-is-appropriate",
+      "text": "When clone() IS appropriate"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-arcclone-for-thread-sharing",
+      "text": "Real example: Arc::clone for thread sharing"
+    },
+    {
+      "depth": 3,
+      "slug": "checklist-should-i-clone",
+      "text": "Checklist: Should I clone?"
+    },
+    {
+      "depth": 2,
+      "slug": "cowa-t-clone-on-write--borrow-when-you-can-clone-when-you-must",
+      "text": "Cow<'a, T>: Clone-on-Write — borrow when you can, clone when you must"
+    },
+    {
+      "depth": 3,
+      "slug": "why-cow-exists",
+      "text": "Why Cow exists"
+    },
+    {
+      "depth": 3,
+      "slug": "how-cow-works",
+      "text": "How Cow works"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-use-case-config-value-normalization",
+      "text": "Real-world use case: config value normalization"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-cow",
+      "text": "When to use Cow"
+    },
+    {
+      "depth": 2,
+      "slug": "weakt-breaking-reference-cycles--rusts-weak_ptr",
+      "text": "Weak<T>: Breaking Reference Cycles — Rust's weak_ptr"
+    },
+    {
+      "depth": 3,
+      "slug": "why-weak-exists",
+      "text": "Why Weak exists"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison",
+      "text": "C++ comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-weak",
+      "text": "When to use Weak"
+    },
+    {
+      "depth": 2,
+      "slug": "copy-vs-clone-partialeq-vs-eq--when-to-derive-what",
+      "text": "Copy vs Clone, PartialEq vs Eq — when to derive what"
+    },
+    {
+      "depth": 3,
+      "slug": "copy-vs-clone",
+      "text": "Copy vs Clone"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-copy--simple-enums",
+      "text": "Real example: Copy — simple enums"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-copy--enum-with-integer-payloads",
+      "text": "Real example: Copy — enum with integer payloads"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-clone-only--struct-with-heap-data",
+      "text": "Real example: Clone only — struct with heap data"
+    },
+    {
+      "depth": 3,
+      "slug": "the-rule-can-it-be-copy",
+      "text": "The rule: Can it be Copy?"
+    },
+    {
+      "depth": 3,
+      "slug": "partialeq-vs-eq",
+      "text": "PartialEq vs Eq"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-eq--used-as-hashmap-key",
+      "text": "Real example: Eq — used as HashMap key"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-no-eq-possible--type-contains-f32",
+      "text": "Real example: No Eq possible — type contains f32"
+    },
+    {
+      "depth": 3,
+      "slug": "partialord-vs-ord",
+      "text": "PartialOrd vs Ord"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-ord--severity-ranking",
+      "text": "Real example: Ord — severity ranking"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-ord--diagnostic-levels-for-comparison",
+      "text": "Real example: Ord — diagnostic levels for comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "derive-decision-tree",
+      "text": "Derive decision tree"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-common-derive-combos-from-production-rust-code",
+      "text": "Quick reference: common derive combos from production Rust code"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 28,
+  "partTitle": "Part III — Best Practices & Reference",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 6,
+  "rustBlockCount": 16,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "avoiding-excessive-clone",
+      "text": "Avoiding excessive clone()"
+    },
+    {
+      "depth": 3,
+      "slug": "when-clone-is-wrong",
+      "text": "When clone() is wrong"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-returning-str-instead-of-cloning",
+      "text": "Real example: returning &str instead of cloning"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-static-string-slices--no-heap-at-all",
+      "text": "Real example: static string slices — no heap at all"
+    },
+    {
+      "depth": 3,
+      "slug": "when-clone-is-appropriate",
+      "text": "When clone() IS appropriate"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-arcclone-for-thread-sharing",
+      "text": "Real example: Arc::clone for thread sharing"
+    },
+    {
+      "depth": 3,
+      "slug": "checklist-should-i-clone",
+      "text": "Checklist: Should I clone?"
+    },
+    {
+      "depth": 2,
+      "slug": "cowa-t-clone-on-write--borrow-when-you-can-clone-when-you-must",
+      "text": "Cow<'a, T>: Clone-on-Write — borrow when you can, clone when you must"
+    },
+    {
+      "depth": 3,
+      "slug": "why-cow-exists",
+      "text": "Why Cow exists"
+    },
+    {
+      "depth": 3,
+      "slug": "how-cow-works",
+      "text": "How Cow works"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-use-case-config-value-normalization",
+      "text": "Real-world use case: config value normalization"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-cow",
+      "text": "When to use Cow"
+    },
+    {
+      "depth": 2,
+      "slug": "weakt-breaking-reference-cycles--rusts-weak_ptr",
+      "text": "Weak<T>: Breaking Reference Cycles — Rust's weak_ptr"
+    },
+    {
+      "depth": 3,
+      "slug": "why-weak-exists",
+      "text": "Why Weak exists"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison",
+      "text": "C++ comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-weak",
+      "text": "When to use Weak"
+    },
+    {
+      "depth": 2,
+      "slug": "copy-vs-clone-partialeq-vs-eq--when-to-derive-what",
+      "text": "Copy vs Clone, PartialEq vs Eq — when to derive what"
+    },
+    {
+      "depth": 3,
+      "slug": "copy-vs-clone",
+      "text": "Copy vs Clone"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-copy--simple-enums",
+      "text": "Real example: Copy — simple enums"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-copy--enum-with-integer-payloads",
+      "text": "Real example: Copy — enum with integer payloads"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-clone-only--struct-with-heap-data",
+      "text": "Real example: Clone only — struct with heap data"
+    },
+    {
+      "depth": 3,
+      "slug": "the-rule-can-it-be-copy",
+      "text": "The rule: Can it be Copy?"
+    },
+    {
+      "depth": 3,
+      "slug": "partialeq-vs-eq",
+      "text": "PartialEq vs Eq"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-eq--used-as-hashmap-key",
+      "text": "Real example: Eq — used as HashMap key"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-no-eq-possible--type-contains-f32",
+      "text": "Real example: No Eq possible — type contains f32"
+    },
+    {
+      "depth": 3,
+      "slug": "partialord-vs-ord",
+      "text": "PartialOrd vs Ord"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-ord--severity-ranking",
+      "text": "Real example: Ord — severity ranking"
+    },
+    {
+      "depth": 3,
+      "slug": "real-example-ord--diagnostic-levels-for-comparison",
+      "text": "Real example: Ord — diagnostic levels for comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "derive-decision-tree",
+      "text": "Derive decision tree"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-common-derive-combos-from-production-rust-code",
+      "text": "Quick reference: common derive combos from production Rust code"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "c-cpp-book/src/ch17-1-avoiding-excessive-clone.md",
+  "summaryLabel": "Avoiding Excessive clone()",
+  "title": "Avoiding excessive clone()",
+  "titleRaw": "Avoiding excessive clone()",
+  "totalCodeBlockCount": 38,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 1339
+}

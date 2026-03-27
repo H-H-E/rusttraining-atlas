@@ -1,0 +1,121 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch15-2-incremental-adoption-strategy",
+  "chapterSlug": "ch15-2-incremental-adoption-strategy",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "## Incremental Adoption Strategy\n\n> **What you'll learn:** A phased approach to introducing Rust in a C#/.NET organization —\n> from learning exercises (weeks 1–4) to performance-critical replacements (weeks 5–8)\n> to new microservices (weeks 9–12), with concrete team adoption timelines.\n>\n> **Difficulty:** 🟡 Intermediate\n\n### Phase 1: Learning and Experimentation (Weeks 1-4)\n```rust\n// Start with command-line tools and utilities\n// Example: Log file analyzer\nuse std::fs;\nuse std::collections::HashMap;\nuse clap::Parser;\n\n#[derive(Parser)]\n#[command(author, version, about)]\nstruct Args {\n    #[arg(short, long)]\n    file: String,\n    \n    #[arg(short, long, default_value = \"10\")]\n    top: usize,\n}\n\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n    let args = Args::parse();\n    \n    let content = fs::read_to_string(&args.file)?;\n    let mut word_count = HashMap::new();\n    \n    for line in content.lines() {\n        for word in line.split_whitespace() {\n            let word = word.to_lowercase();\n            *word_count.entry(word).or_insert(0) += 1;\n        }\n    }\n    \n    let mut sorted: Vec<_> = word_count.into_iter().collect();\n    sorted.sort_by(|a, b| b.1.cmp(&a.1));\n    \n    for (word, count) in sorted.into_iter().take(args.top) {\n        println!(\"{}: {}\", word, count);\n    }\n    \n    Ok(())\n}\n```\n\n### Phase 2: Replace Performance-Critical Components (Weeks 5-8)\n```rust\n// Replace CPU-intensive data processing\n// Example: Image processing microservice\nuse image::{DynamicImage, ImageBuffer, Rgb};\nuse serde::{Deserialize, Serialize};\nuse tokio::io::{AsyncReadExt, AsyncWriteExt};\nuse warp::Filter;\n\n#[derive(Serialize, Deserialize)]\nstruct ProcessingRequest {\n    image_data: Vec<u8>,\n    operation: String,\n    parameters: serde_json::Value,\n}\n\n#[derive(Serialize)]\nstruct ProcessingResponse {\n    processed_image: Vec<u8>,\n    processing_time_ms: u64,\n}\n\nasync fn process_image(request: ProcessingRequest) -> Result<ProcessingResponse, Box<dyn std::error::Error + Send + Sync>> {\n    let start = std::time::Instant::now();\n    \n    let img = image::load_from_memory(&request.image_data)?;\n    \n    let processed = match request.operation.as_str() {\n        \"blur\" => {\n            let radius = request.parameters[\"radius\"].as_f64().unwrap_or(2.0) as f32;\n            img.blur(radius)\n        }\n        \"grayscale\" => img.grayscale(),\n        \"resize\" => {\n            let width = request.parameters[\"width\"].as_u64().unwrap_or(100) as u32;\n            let height = request.parameters[\"height\"].as_u64().unwrap_or(100) as u32;\n            img.resize(width, height, image::imageops::FilterType::Lanczos3)\n        }\n        _ => return Err(\"Unknown operation\".into()),\n    };\n    \n    let mut buffer = Vec::new();\n    processed.write_to(&mut std::io::Cursor::new(&mut buffer), image::ImageOutputFormat::Png)?;\n    \n    Ok(ProcessingResponse {\n        processed_image: buffer,\n        processing_time_ms: start.elapsed().as_millis() as u64,\n    })\n}\n\n#[tokio::main]\nasync fn main() {\n    let process_route = warp::path(\"process\")\n        .and(warp::post())\n        .and(warp::body::json())\n        .and_then(|req: ProcessingRequest| async move {\n            match process_image(req).await {\n                Ok(response) => Ok(warp::reply::json(&response)),\n                Err(e) => Err(warp::reject::custom(ProcessingError(e.to_string()))),\n            }\n        });\n\n    warp::serve(process_route)\n        .run(([127, 0, 0, 1], 3030))\n        .await;\n}\n\n#[derive(Debug)]\nstruct ProcessingError(String);\nimpl warp::reject::Reject for ProcessingError {}\n```\n\n### Phase 3: New Microservices (Weeks 9-12)\n```rust\n// Build new services from scratch in Rust\n// Example: Authentication service\nuse axum::{\n    extract::{Query, State},\n    http::StatusCode,\n    response::Json,\n    routing::{get, post},\n    Router,\n};\nuse jsonwebtoken::{encode, decode, Header, Validation, EncodingKey, DecodingKey};\nuse serde::{Deserialize, Serialize};\nuse sqlx::{Pool, Postgres};\nuse uuid::Uuid;\nuse bcrypt::{hash, verify, DEFAULT_COST};\n\n#[derive(Clone)]\nstruct AppState {\n    db: Pool<Postgres>,\n    jwt_secret: String,\n}\n\n#[derive(Serialize, Deserialize)]\nstruct Claims {\n    sub: String,\n    exp: usize,\n}\n\n#[derive(Deserialize)]\nstruct LoginRequest {\n    email: String,\n    password: String,\n}\n\n#[derive(Serialize)]\nstruct LoginResponse {\n    token: String,\n    user_id: Uuid,\n}\n\nasync fn login(\n    State(state): State<AppState>,\n    Json(request): Json<LoginRequest>,\n) -> Result<Json<LoginResponse>, StatusCode> {\n    let user = sqlx::query!(\n        \"SELECT id, password_hash FROM users WHERE email = $1\",\n        request.email\n    )\n    .fetch_optional(&state.db)\n    .await\n    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;\n\n    let user = user.ok_or(StatusCode::UNAUTHORIZED)?;\n\n    if !verify(&request.password, &user.password_hash)\n        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?\n    {\n        return Err(StatusCode::UNAUTHORIZED);\n    }\n\n    let claims = Claims {\n        sub: user.id.to_string(),\n        exp: (chrono::Utc::now() + chrono::Duration::hours(24)).timestamp() as usize,\n    };\n\n    let token = encode(\n        &Header::default(),\n        &claims,\n        &EncodingKey::from_secret(state.jwt_secret.as_ref()),\n    )\n    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;\n\n    Ok(Json(LoginResponse {\n        token,\n        user_id: user.id,\n    }))\n}\n\n#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let database_url = std::env::var(\"DATABASE_URL\")?;\n    let jwt_secret = std::env::var(\"JWT_SECRET\")?;\n    \n    let pool = sqlx::postgres::PgPoolOptions::new()\n        .max_connections(20)\n        .connect(&database_url)\n        .await?;\n\n    let app_state = AppState {\n        db: pool,\n        jwt_secret,\n    };\n\n    let app = Router::new()\n        .route(\"/login\", post(login))\n        .with_state(app_state);\n\n    let listener = tokio::net::TcpListener::bind(\"0.0.0.0:3000\").await?;\n    axum::serve(listener, app).await?;\n    \n    Ok(())\n}\n```\n\n***\n\n## Team Adoption Timeline\n\n### Month 1: Foundation\n**Week 1-2: Syntax and Ownership**\n- Basic syntax differences from C#\n- Understanding ownership, borrowing, and lifetimes\n- Small exercises: CLI tools, file processing\n\n**Week 3-4: Error Handling and Types**\n- `Result<T, E>` vs exceptions\n- `Option<T>` vs nullable types\n- Pattern matching and exhaustive checking\n\n**Recommended exercises:**\n```rust\n// Week 1-2: File processor\nfn process_log_file(path: &str) -> Result<Vec<String>, std::io::Error> {\n    let content = std::fs::read_to_string(path)?;\n    let errors: Vec<String> = content\n        .lines()\n        .filter(|line| line.contains(\"ERROR\"))\n        .map(|line| line.to_string())\n        .collect();\n    Ok(errors)\n}\n\n// Week 3-4: JSON processor with error handling\nuse serde::{Deserialize, Serialize};\n\n#[derive(Deserialize, Serialize, Debug)]\nstruct LogEntry {\n    timestamp: String,\n    level: String,\n    message: String,\n}\n\nfn parse_log_entries(json_str: &str) -> Result<Vec<LogEntry>, Box<dyn std::error::Error>> {\n    let entries: Vec<LogEntry> = serde_json::from_str(json_str)?;\n    Ok(entries)\n}\n```\n\n### Month 2: Practical Applications\n**Week 5-6: Traits and Generics**\n- Trait system vs interfaces\n- Generic constraints and bounds\n- Common patterns and idioms\n\n**Week 7-8: Async Programming and Concurrency**\n- `async`/`await` similarities and differences\n- Channels for communication\n- Thread safety guarantees\n\n**Recommended projects:**\n```rust\n// Week 5-6: Generic data processor\ntrait DataProcessor<T> {\n    type Output;\n    type Error;\n    \n    fn process(&self, data: T) -> Result<Self::Output, Self::Error>;\n}\n\nstruct JsonProcessor;\n\nimpl DataProcessor<&str> for JsonProcessor {\n    type Output = serde_json::Value;\n    type Error = serde_json::Error;\n    \n    fn process(&self, data: &str) -> Result<Self::Output, Self::Error> {\n        serde_json::from_str(data)\n    }\n}\n\n// Week 7-8: Async web client\nasync fn fetch_and_process_data(urls: Vec<&str>) -> Result<(), Box<dyn std::error::Error>> {\n    let client = reqwest::Client::new();\n    \n    let tasks: Vec<_> = urls\n        .into_iter()\n        .map(|url| {\n            let client = client.clone();\n            tokio::spawn(async move {\n                let response = client.get(url).send().await?;\n                let text = response.text().await?;\n                println!(\"Fetched {} bytes from {}\", text.len(), url);\n                Ok::<(), reqwest::Error>(())\n            })\n        })\n        .collect();\n    \n    for task in tasks {\n        task.await??;\n    }\n    \n    Ok(())\n}\n```\n\n### Month 3+: Production Integration\n**Week 9-12: Real Project Work**\n- Choose a non-critical component to rewrite\n- Implement comprehensive error handling\n- Add logging, metrics, and testing\n- Performance profiling and optimization\n\n**Ongoing: Team Review and Mentoring**\n- Code reviews focusing on Rust idioms\n- Pair programming sessions\n- Knowledge sharing sessions\n\n***\n\n\n",
+  "contentPlain": "Incremental Adoption Strategy What you'll learn: A phased approach to introducing Rust in a C#/.NET organization — from learning exercises (weeks 1–4) to performance-critical replacements (weeks 5–8) to new microservices (weeks 9–12), with concrete team adoption timelines. Difficulty: 🟡 Intermediate Phase 1: Learning and Experimentation (Weeks 1-4) Phase 2: Replace Performance-Critical Components (Weeks 5-8) Phase 3: New Microservices (Weeks 9-12) Team Adoption Timeline Month 1: Foundation Week 1-2: Syntax and Ownership - Basic syntax differences from C# - Understanding ownership, borrowing, and lifetimes - Small exercises: CLI tools, file processing Week 3-4: Error Handling and Types - Result vs exceptions - Option vs nullable types - Pattern matching and exhaustive checking Recommended exercises: Month 2: Practical Applications Week 5-6: Traits and Generics - Trait system vs interfaces - Generic constraints and bounds - Common patterns and idioms Week 7-8: Async Programming and Concurrency - async/await similarities and differences - Channels for communication - Thread safety guarantees Recommended projects: Month 3+: Production Integration Week 9-12: Real Project Work - Choose a non-critical component to rewrite - Implement comprehensive error handling - Add logging, metrics, and testing - Performance profiling and optimization Ongoing: Team Review and Mentoring - Code reviews focusing on Rust idioms - Pair programming sessions - Knowledge sharing sessions",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "incremental-adoption-strategy",
+      "text": "Incremental Adoption Strategy"
+    },
+    {
+      "depth": 3,
+      "slug": "phase-1-learning-and-experimentation-weeks-1-4",
+      "text": "Phase 1: Learning and Experimentation (Weeks 1-4)"
+    },
+    {
+      "depth": 3,
+      "slug": "phase-2-replace-performance-critical-components-weeks-5-8",
+      "text": "Phase 2: Replace Performance-Critical Components (Weeks 5-8)"
+    },
+    {
+      "depth": 3,
+      "slug": "phase-3-new-microservices-weeks-9-12",
+      "text": "Phase 3: New Microservices (Weeks 9-12)"
+    },
+    {
+      "depth": 2,
+      "slug": "team-adoption-timeline",
+      "text": "Team Adoption Timeline"
+    },
+    {
+      "depth": 3,
+      "slug": "month-1-foundation",
+      "text": "Month 1: Foundation"
+    },
+    {
+      "depth": 3,
+      "slug": "month-2-practical-applications",
+      "text": "Month 2: Practical Applications"
+    },
+    {
+      "depth": 3,
+      "slug": "month-3-production-integration",
+      "text": "Month 3+: Production Integration"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 33,
+  "partTitle": "Part III — Migration & Best Practices",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 5,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "incremental-adoption-strategy",
+      "text": "Incremental Adoption Strategy"
+    },
+    {
+      "depth": 3,
+      "slug": "phase-1-learning-and-experimentation-weeks-1-4",
+      "text": "Phase 1: Learning and Experimentation (Weeks 1-4)"
+    },
+    {
+      "depth": 3,
+      "slug": "phase-2-replace-performance-critical-components-weeks-5-8",
+      "text": "Phase 2: Replace Performance-Critical Components (Weeks 5-8)"
+    },
+    {
+      "depth": 3,
+      "slug": "phase-3-new-microservices-weeks-9-12",
+      "text": "Phase 3: New Microservices (Weeks 9-12)"
+    },
+    {
+      "depth": 2,
+      "slug": "team-adoption-timeline",
+      "text": "Team Adoption Timeline"
+    },
+    {
+      "depth": 3,
+      "slug": "month-1-foundation",
+      "text": "Month 1: Foundation"
+    },
+    {
+      "depth": 3,
+      "slug": "month-2-practical-applications",
+      "text": "Month 2: Practical Applications"
+    },
+    {
+      "depth": 3,
+      "slug": "month-3-production-integration",
+      "text": "Month 3+: Production Integration"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "csharp-book/src/ch15-2-incremental-adoption-strategy.md",
+  "summaryLabel": "Incremental Adoption Strategy",
+  "title": "Incremental Adoption Strategy",
+  "titleRaw": "Incremental Adoption Strategy",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 210
+}

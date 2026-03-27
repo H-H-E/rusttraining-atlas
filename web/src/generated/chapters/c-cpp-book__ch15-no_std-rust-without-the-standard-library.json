@@ -1,0 +1,124 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch15-no_std-rust-without-the-standard-library",
+  "chapterSlug": "ch15-no_std-rust-without-the-standard-library",
+  "codeLanguages": [
+    "rust",
+    "c",
+    "mermaid"
+  ],
+  "content": "# `no_std` — Rust Without the Standard Library\n\n> **What you'll learn:** How to write Rust for bare-metal and embedded targets using `#![no_std]` — the `core` and `alloc` crate split, panic handlers, and how this compares to embedded C without `libc`.\n\nIf you come from embedded C, you're already used to working without `libc` or with a minimal\nruntime.  Rust has a first-class equivalent: the **`#![no_std]`** attribute.\n\n## What is `no_std`?\n\nWhen you add `#![no_std]` to the crate root, the compiler removes the\nimplicit `extern crate std;` and links only against **`core`** (and optionally **`alloc`**).\n\n| Layer | What it provides | Requires OS / heap? |\n|-------|-----------------|---------------------|\n| `core` | Primitive types, `Option`, `Result`, `Iterator`, math, `slice`, `str`, atomics, `fmt` | **No** — runs on bare metal |\n| `alloc` | `Vec`, `String`, `Box`, `Rc`, `Arc`, `BTreeMap` | Needs a global allocator, but **no OS** |\n| `std` | `HashMap`, `fs`, `net`, `thread`, `io`, `env`, `process` | **Yes** — needs an OS |\n\n> **Rule of thumb for embedded devs:** if your C project links against `-lc` and\n> uses `malloc`, you can probably use `core` + `alloc`.  If it runs on bare metal\n> without `malloc`, stick with `core` only.\n\n## Declaring `no_std`\n\n```rust\n// src/lib.rs  (or src/main.rs for a binary with #![no_main])\n#![no_std]\n\n// You still get everything in `core`:\nuse core::fmt;\nuse core::result::Result;\nuse core::option::Option;\n\n// If you have an allocator, opt in to heap types:\nextern crate alloc;\nuse alloc::vec::Vec;\nuse alloc::string::String;\n```\n\nFor a bare-metal binary you also need `#![no_main]` and a panic handler:\n\n```rust\n#![no_std]\n#![no_main]\n\nuse core::panic::PanicInfo;\n\n#[panic_handler]\nfn panic(_info: &PanicInfo) -> ! {\n    loop {} // hang on panic — replace with your board's reset/LED blink\n}\n\n// Entry point depends on your HAL / linker script\n```\n\n## What you lose (and alternatives)\n\n| `std` feature | `no_std` alternative |\n|---------------|---------------------|\n| `println!` | `core::write!` to a UART / `defmt` |\n| `HashMap` | `heapless::FnvIndexMap` (fixed capacity) or `BTreeMap` (with `alloc`) |\n| `Vec` | `heapless::Vec` (stack-allocated, fixed capacity) |\n| `String` | `heapless::String` or `&str` |\n| `std::io::Read/Write` | `embedded_io::Read/Write` |\n| `thread::spawn` | Interrupt handlers, RTIC tasks |\n| `std::time` | Hardware timer peripherals |\n| `std::fs` | Flash / EEPROM drivers |\n\n## Notable `no_std` crates for embedded\n\n| Crate | Purpose | Notes |\n|-------|---------|-------|\n| [`heapless`](https://crates.io/crates/heapless) | Fixed-capacity `Vec`, `String`, `Queue`, `Map` | No allocator needed — all on the stack |\n| [`defmt`](https://crates.io/crates/defmt) | Efficient logging over probe/ITM | Like `printf` but deferred formatting on the host |\n| [`embedded-hal`](https://crates.io/crates/embedded-hal) | Hardware abstraction traits (SPI, I²C, GPIO, UART) | Implement once, run on any MCU |\n| [`cortex-m`](https://crates.io/crates/cortex-m) | ARM Cortex-M intrinsics & register access | Low-level, like CMSIS |\n| [`cortex-m-rt`](https://crates.io/crates/cortex-m-rt) | Runtime / startup code for Cortex-M | Replaces your `startup.s` |\n| [`rtic`](https://crates.io/crates/rtic) | Real-Time Interrupt-driven Concurrency | Compile-time task scheduling, zero overhead |\n| [`embassy`](https://crates.io/crates/embassy-executor) | Async executor for embedded | `async/await` on bare metal |\n| [`postcard`](https://crates.io/crates/postcard) | `no_std` serde serialization (binary) | Replaces `serde_json` when you can't afford strings |\n| [`thiserror`](https://crates.io/crates/thiserror) | Derive macro for `Error` trait | Works in `no_std` since v2; prefer over `anyhow` |\n| [`smoltcp`](https://crates.io/crates/smoltcp) | `no_std` TCP/IP stack | When you need networking without an OS |\n\n## C vs Rust: bare-metal comparison\n\nA typical embedded C blinky:\n\n```c\n// C — bare metal, vendor HAL\n#include \"stm32f4xx_hal.h\"\n\nvoid SysTick_Handler(void) {\n    HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);\n}\n\nint main(void) {\n    HAL_Init();\n    __HAL_RCC_GPIOA_CLK_ENABLE();\n    GPIO_InitTypeDef gpio = { .Pin = GPIO_PIN_5, .Mode = GPIO_MODE_OUTPUT_PP };\n    HAL_GPIO_Init(GPIOA, &gpio);\n    HAL_SYSTICK_Config(HAL_RCC_GetHCLKFreq() / 1000);\n    while (1) {}\n}\n```\n\nThe Rust equivalent (using `embedded-hal` + a board crate):\n\n```rust\n#![no_std]\n#![no_main]\n\nuse cortex_m_rt::entry;\nuse panic_halt as _; // panic handler: infinite loop\nuse stm32f4xx_hal::{pac, prelude::*};\n\n#[entry]\nfn main() -> ! {\n    let dp = pac::Peripherals::take().unwrap();\n    let gpioa = dp.GPIOA.split();\n    let mut led = gpioa.pa5.into_push_pull_output();\n\n    let rcc = dp.RCC.constrain();\n    let clocks = rcc.cfgr.freeze();\n    let mut delay = dp.TIM2.delay_ms(&clocks);\n\n    loop {\n        led.toggle();\n        delay.delay_ms(500u32);\n    }\n}\n```\n\n**Key differences for C devs:**\n- `Peripherals::take()` returns `Option` — ensures the singleton pattern at compile time (no double-init bugs)\n- `.split()` moves ownership of individual pins — no risk of two modules driving the same pin\n- All register access is type-checked — you can't accidentally write to a read-only register\n- The borrow checker prevents data races between `main` and interrupt handlers (with RTIC)\n\n## When to use `no_std` vs `std`\n\n```mermaid\nflowchart TD\n    A[Does your target have an OS?] -->|Yes| B[Use std]\n    A -->|No| C[Do you have a heap allocator?]\n    C -->|Yes| D[\"Use #![no_std] + extern crate alloc\"]\n    C -->|No| E[\"Use #![no_std] with core only\"]\n    B --> F[Full Vec, HashMap, threads, fs, net]\n    D --> G[Vec, String, Box, BTreeMap — no fs/net/threads]\n    E --> H[Fixed-size arrays, heapless collections, no allocation]\n```\n\n# Exercise: `no_std` ring buffer\n\n🔴 **Challenge** — combines generics, `MaybeUninit`, and `#[cfg(test)]` in a `no_std` context\n\nIn embedded systems you often need a fixed-size ring buffer (circular buffer) that\nnever allocates.  Implement one using only `core` (no `alloc`, no `std`).\n\n**Requirements:**\n- Generic over element type `T: Copy`\n- Fixed capacity `N` (const generic)\n- `push(&mut self, item: T)` — overwrites oldest element when full\n- `pop(&mut self) -> Option<T>` — returns oldest element\n- `len(&self) -> usize`\n- `is_empty(&self) -> bool`\n- Must compile with `#![no_std]`\n\n```rust\n// Starter code\n#![no_std]\n\nuse core::mem::MaybeUninit;\n\npub struct RingBuffer<T: Copy, const N: usize> {\n    buf: [MaybeUninit<T>; N],\n    head: usize,  // next write position\n    tail: usize,  // next read position\n    count: usize,\n}\n\nimpl<T: Copy, const N: usize> RingBuffer<T, N> {\n    pub const fn new() -> Self {\n        todo!()\n    }\n    pub fn push(&mut self, item: T) {\n        todo!()\n    }\n    pub fn pop(&mut self) -> Option<T> {\n        todo!()\n    }\n    pub fn len(&self) -> usize {\n        todo!()\n    }\n    pub fn is_empty(&self) -> bool {\n        todo!()\n    }\n}\n```\n\n<details>\n<summary>Solution</summary>\n\n```rust\n#![no_std]\n\nuse core::mem::MaybeUninit;\n\npub struct RingBuffer<T: Copy, const N: usize> {\n    buf: [MaybeUninit<T>; N],\n    head: usize,\n    tail: usize,\n    count: usize,\n}\n\nimpl<T: Copy, const N: usize> RingBuffer<T, N> {\n    pub const fn new() -> Self {\n        Self {\n            // SAFETY: MaybeUninit does not require initialization\n            buf: unsafe { MaybeUninit::uninit().assume_init() },\n            head: 0,\n            tail: 0,\n            count: 0,\n        }\n    }\n\n    pub fn push(&mut self, item: T) {\n        self.buf[self.head] = MaybeUninit::new(item);\n        self.head = (self.head + 1) % N;\n        if self.count == N {\n            // Buffer is full — overwrite oldest, advance tail\n            self.tail = (self.tail + 1) % N;\n        } else {\n            self.count += 1;\n        }\n    }\n\n    pub fn pop(&mut self) -> Option<T> {\n        if self.count == 0 {\n            return None;\n        }\n        // SAFETY: We only read positions that were previously written via push()\n        let item = unsafe { self.buf[self.tail].assume_init() };\n        self.tail = (self.tail + 1) % N;\n        self.count -= 1;\n        Some(item)\n    }\n\n    pub fn len(&self) -> usize {\n        self.count\n    }\n\n    pub fn is_empty(&self) -> bool {\n        self.count == 0\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn basic_push_pop() {\n        let mut rb = RingBuffer::<u32, 4>::new();\n        assert!(rb.is_empty());\n\n        rb.push(10);\n        rb.push(20);\n        rb.push(30);\n        assert_eq!(rb.len(), 3);\n\n        assert_eq!(rb.pop(), Some(10));\n        assert_eq!(rb.pop(), Some(20));\n        assert_eq!(rb.pop(), Some(30));\n        assert_eq!(rb.pop(), None);\n    }\n\n    #[test]\n    fn overwrite_on_full() {\n        let mut rb = RingBuffer::<u8, 3>::new();\n        rb.push(1);\n        rb.push(2);\n        rb.push(3);\n        // Buffer full: [1, 2, 3]\n\n        rb.push(4); // Overwrites 1 → [4, 2, 3], tail advances\n        assert_eq!(rb.len(), 3);\n        assert_eq!(rb.pop(), Some(2)); // oldest surviving\n        assert_eq!(rb.pop(), Some(3));\n        assert_eq!(rb.pop(), Some(4));\n        assert_eq!(rb.pop(), None);\n    }\n}\n```\n\n**Why this matters for embedded C devs:**\n- `MaybeUninit` is Rust's equivalent of uninitialized memory — the compiler\n  won't insert zero-fills, just like `char buf[N];` in C\n- The `unsafe` blocks are minimal (2 lines) and each has a `// SAFETY:` comment\n- The `const fn new()` means you can create ring buffers in `static` variables\n  without a runtime constructor\n- The tests run on your host with `cargo test` even though the code is `no_std`\n\n</details>\n\n\n",
+  "contentPlain": "nostd — Rust Without the Standard Library What you'll learn: How to write Rust for bare-metal and embedded targets using #![nostd] — the core and alloc crate split, panic handlers, and how this compares to embedded C without libc. If you come from embedded C, you're already used to working without libc or with a minimal runtime. Rust has a first-class equivalent: the #![nostd] attribute. What is nostd? When you add #![nostd] to the crate root, the compiler removes the implicit extern crate std; and links only against core (and optionally alloc). | Layer | What it provides | Requires OS / heap? | |-------|-----------------|---------------------| | core | Primitive types, Option, Result, Iterator, math, slice, str, atomics, fmt | No — runs on bare metal | | alloc | Vec, String, Box, Rc, Arc, BTreeMap | Needs a global allocator, but no OS | | std | HashMap, fs, net, thread, io, env, process | Yes — needs an OS | Rule of thumb for embedded devs: if your C project links against -lc and uses malloc, you can probably use core + alloc. If it runs on bare metal without malloc, stick with core only. Declaring nostd For a bare-metal binary you also need #![nomain] and a panic handler: What you lose (and alternatives) | std feature | nostd alternative | |---------------|---------------------| | println! | core::write! to a UART / defmt | | HashMap | heapless::FnvIndexMap (fixed capacity) or BTreeMap (with alloc) | | Vec | heapless::Vec (stack-allocated, fixed capacity) | | String | heapless::String or &str | | std::io::Read/Write | embeddedio::Read/Write | | thread::spawn | Interrupt handlers, RTIC tasks | | std::time | Hardware timer peripherals | | std::fs | Flash / EEPROM drivers | Notable nostd crates for embedded | Crate | Purpose | Notes | |-------|---------|-------| | heapless | Fixed-capacity Vec, String, Queue, Map | No allocator needed — all on the stack | | defmt | Efficient logging over probe/ITM | Like printf but deferred formatting on the host | | embedded-hal | Hardware abstraction traits (SPI, I²C, GPIO, UART) | Implement once, run on any MCU | | cortex-m | ARM Cortex-M intrinsics & register access | Low-level, like CMSIS | | cortex-m-rt | Runtime / startup code for Cortex-M | Replaces your startup.s | | rtic | Real-Time Interrupt-driven Concurrency | Compile-time task scheduling, zero overhead | | embassy | Async executor for embedded | async/await on bare metal | | postcard | nostd serde serialization (binary) | Replaces serdejson when you can't afford strings | | thiserror | Derive macro for Error trait | Works in nostd since v2; prefer over anyhow | | smoltcp | nostd TCP/IP stack | When you need networking without an OS | C vs Rust: bare-metal comparison A typical embedded C blinky: The Rust equivalent (using embedded-hal + a board crate): Key differences for C devs: - Peripherals::take() returns Option — ensures the singleton pattern at compile time (no double-init bugs) - .split() moves ownership of individual pins — no risk of two modules driving the same pin - All register access is type-checked — you can't accidentally write to a read-only register - The borrow checker prevents data races between main and interrupt handlers (with RTIC) When to use nostd vs std Exercise: nostd ring buffer 🔴 Challenge — combines generics, MaybeUninit, and #[cfg(test)] in a nostd context In embedded systems you often need a fixed-size ring buffer (circular buffer) that never allocates. Implement one using only core (no alloc, no std). Requirements: - Generic over element type T: Copy - Fixed capacity N (const generic) - push(&mut self, item: T) — overwrites oldest element when full - pop(&mut self) -> Option — returns oldest element - len(&self) -> usize - isempty(&self) -> bool - Must compile with #![nostd] Solution Why this matters for embedded C devs: - MaybeUninit is Rust's equivalent of uninitialized memory — the compiler won't insert zero-fills, just like char buf[N]; in C - The unsafe blocks are minimal (2 lines) and each has a // SAFETY: comment - The const fn new() means you can create ring buffers in static variables without a runtime constructor - The tests run on your host with cargo test even though the code is nostd",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "If you come from embedded C, you're already used to working without libc or with a minimal",
+  "exerciseCount": 1,
+  "externalLinks": [
+    "https://crates.io/crates/heapless",
+    "https://crates.io/crates/defmt",
+    "https://crates.io/crates/embedded-hal",
+    "https://crates.io/crates/cortex-m",
+    "https://crates.io/crates/cortex-m-rt",
+    "https://crates.io/crates/rtic",
+    "https://crates.io/crates/embassy-executor",
+    "https://crates.io/crates/postcard",
+    "https://crates.io/crates/thiserror",
+    "https://crates.io/crates/smoltcp"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "no_std--rust-without-the-standard-library",
+      "text": "no_std — Rust Without the Standard Library"
+    },
+    {
+      "depth": 2,
+      "slug": "what-is-no_std",
+      "text": "What is no_std?"
+    },
+    {
+      "depth": 2,
+      "slug": "declaring-no_std",
+      "text": "Declaring no_std"
+    },
+    {
+      "depth": 2,
+      "slug": "what-you-lose-and-alternatives",
+      "text": "What you lose (and alternatives)"
+    },
+    {
+      "depth": 2,
+      "slug": "notable-no_std-crates-for-embedded",
+      "text": "Notable no_std crates for embedded"
+    },
+    {
+      "depth": 2,
+      "slug": "c-vs-rust-bare-metal-comparison",
+      "text": "C vs Rust: bare-metal comparison"
+    },
+    {
+      "depth": 2,
+      "slug": "when-to-use-no_std-vs-std",
+      "text": "When to use no_std vs std"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-no_std-ring-buffer",
+      "text": "Exercise: no_std ring buffer"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 23,
+  "partTitle": "Part II — Deep Dives",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 5,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "what-is-no_std",
+      "text": "What is no_std?"
+    },
+    {
+      "depth": 2,
+      "slug": "declaring-no_std",
+      "text": "Declaring no_std"
+    },
+    {
+      "depth": 2,
+      "slug": "what-you-lose-and-alternatives",
+      "text": "What you lose (and alternatives)"
+    },
+    {
+      "depth": 2,
+      "slug": "notable-no_std-crates-for-embedded",
+      "text": "Notable no_std crates for embedded"
+    },
+    {
+      "depth": 2,
+      "slug": "c-vs-rust-bare-metal-comparison",
+      "text": "C vs Rust: bare-metal comparison"
+    },
+    {
+      "depth": 2,
+      "slug": "when-to-use-no_std-vs-std",
+      "text": "When to use no_std vs std"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "c-cpp-book/src/ch15-no_std-rust-without-the-standard-library.md",
+  "summaryLabel": "15. no_std — Rust Without the Standard Library",
+  "title": "no_std — Rust Without the Standard Library",
+  "titleRaw": "no_std — Rust Without the Standard Library",
+  "totalCodeBlockCount": 14,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 711
+}

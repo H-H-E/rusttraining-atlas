@@ -1,0 +1,111 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch14-exercises",
+  "chapterSlug": "ch14-exercises",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "## Exercises\n\n### Exercise 1: Async Echo Server\n\nBuild a TCP echo server that handles multiple clients concurrently.\n\n**Requirements**:\n- Listen on `127.0.0.1:8080`\n- Accept connections and echo back each line\n- Handle client disconnections gracefully\n- Print a log when clients connect/disconnect\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};\nuse tokio::net::TcpListener;\n\n#[tokio::main]\nasync fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let listener = TcpListener::bind(\"127.0.0.1:8080\").await?;\n    println!(\"Echo server listening on :8080\");\n\n    loop {\n        let (socket, addr) = listener.accept().await?;\n        println!(\"[{addr}] Connected\");\n\n        tokio::spawn(async move {\n            let (reader, mut writer) = socket.into_split();\n            let mut reader = BufReader::new(reader);\n            let mut line = String::new();\n\n            loop {\n                line.clear();\n                match reader.read_line(&mut line).await {\n                    Ok(0) => {\n                        println!(\"[{addr}] Disconnected\");\n                        break;\n                    }\n                    Ok(_) => {\n                        print!(\"[{addr}] Echo: {line}\");\n                        if writer.write_all(line.as_bytes()).await.is_err() {\n                            println!(\"[{addr}] Write error, disconnecting\");\n                            break;\n                        }\n                    }\n                    Err(e) => {\n                        eprintln!(\"[{addr}] Read error: {e}\");\n                        break;\n                    }\n                }\n            }\n        });\n    }\n}\n```\n\n</details>\n\n---\n\n### Exercise 2: Concurrent URL Fetcher with Rate Limiting\n\nFetch a list of URLs concurrently, with at most 5 concurrent requests.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse futures::stream::{self, StreamExt};\nuse tokio::time::{sleep, Duration};\n\nasync fn fetch_urls(urls: Vec<String>) -> Vec<Result<String, String>> {\n    // buffer_unordered(5) ensures at most 5 futures are polled\n    // concurrently — no separate Semaphore needed here.\n    let results: Vec<_> = stream::iter(urls)\n        .map(|url| {\n            async move {\n                println!(\"Fetching: {url}\");\n\n                match reqwest::get(&url).await {\n                    Ok(resp) => match resp.text().await {\n                        Ok(body) => Ok(body),\n                        Err(e) => Err(format!(\"{url}: {e}\")),\n                    },\n                    Err(e) => Err(format!(\"{url}: {e}\")),\n                }\n            }\n        })\n        .buffer_unordered(5) // ← This alone limits concurrency to 5\n        .collect()\n        .await;\n\n    results\n}\n\n// NOTE: Use Semaphore when you need to limit concurrency across\n// independently spawned tasks (tokio::spawn). Use buffer_unordered\n// when processing a stream. Don't combine both for the same limit.\n```\n\n</details>\n\n---\n\n### Exercise 3: Graceful Shutdown with Worker Pool\n\nBuild a task processor with:\n- A channel-based work queue\n- N worker tasks consuming from the queue\n- Graceful shutdown on Ctrl+C: stop accepting, finish in-flight work\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse tokio::sync::{mpsc, watch};\nuse tokio::time::{sleep, Duration};\n\nstruct WorkItem {\n    id: u64,\n    payload: String,\n}\n\n#[tokio::main]\nasync fn main() {\n    let (work_tx, work_rx) = mpsc::channel::<WorkItem>(100);\n    let (shutdown_tx, shutdown_rx) = watch::channel(false);\n\n    // Spawn 4 workers\n    let mut worker_handles = Vec::new();\n    let work_rx = std::sync::Arc::new(tokio::sync::Mutex::new(work_rx));\n\n    for id in 0..4 {\n        let rx = work_rx.clone();\n        let mut shutdown = shutdown_rx.clone();\n        let handle = tokio::spawn(async move {\n            loop {\n                let item = {\n                    let mut rx = rx.lock().await;\n                    tokio::select! {\n                        item = rx.recv() => item,\n                        _ = shutdown.changed() => {\n                            if *shutdown.borrow() { None } else { continue }\n                        }\n                    }\n                };\n\n                match item {\n                    Some(work) => {\n                        println!(\"Worker {id}: processing item {}\", work.id);\n                        sleep(Duration::from_millis(200)).await; // Simulate work\n                        println!(\"Worker {id}: done with item {}\", work.id);\n                    }\n                    None => {\n                        println!(\"Worker {id}: channel closed, exiting\");\n                        break;\n                    }\n                }\n            }\n        });\n        worker_handles.push(handle);\n    }\n\n    // Producer: submit some work\n    let producer = tokio::spawn(async move {\n        for i in 0..20 {\n            let _ = work_tx.send(WorkItem {\n                id: i,\n                payload: format!(\"task-{i}\"),\n            }).await;\n            sleep(Duration::from_millis(50)).await;\n        }\n    });\n\n    // Wait for Ctrl+C\n    tokio::signal::ctrl_c().await.unwrap();\n    println!(\"\\nShutdown signal received!\");\n    shutdown_tx.send(true).unwrap();\n    producer.abort(); // Cancel the producer task\n\n    // Wait for workers to finish\n    for handle in worker_handles {\n        let _ = handle.await;\n    }\n    println!(\"All workers shut down. Goodbye!\");\n}\n```\n\n</details>\n\n---\n\n### Exercise 4: Build a Simple Async Mutex from Scratch\n\nImplement an async-aware mutex using channels (without using `tokio::sync::Mutex`).\n\n*Hint*: Use a `tokio::sync::mpsc` channel with capacity 1 as a semaphore.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::cell::UnsafeCell;\nuse std::sync::Arc;\nuse tokio::sync::{OwnedSemaphorePermit, Semaphore};\n\npub struct SimpleAsyncMutex<T> {\n    data: Arc<UnsafeCell<T>>,\n    semaphore: Arc<Semaphore>,\n}\n\n// SAFETY: Access to T is serialized by the semaphore (max 1 permit).\nunsafe impl<T: Send> Send for SimpleAsyncMutex<T> {}\nunsafe impl<T: Send> Sync for SimpleAsyncMutex<T> {}\n\npub struct SimpleGuard<T> {\n    data: Arc<UnsafeCell<T>>,\n    _permit: OwnedSemaphorePermit, // Dropped on guard drop → releases lock\n}\n\nimpl<T> SimpleAsyncMutex<T> {\n    pub fn new(value: T) -> Self {\n        SimpleAsyncMutex {\n            data: Arc::new(UnsafeCell::new(value)),\n            semaphore: Arc::new(Semaphore::new(1)),\n        }\n    }\n\n    pub async fn lock(&self) -> SimpleGuard<T> {\n        let permit = self.semaphore.clone().acquire_owned().await.unwrap();\n        SimpleGuard {\n            data: self.data.clone(),\n            _permit: permit,\n        }\n    }\n}\n\nimpl<T> std::ops::Deref for SimpleGuard<T> {\n    type Target = T;\n    fn deref(&self) -> &T {\n        // SAFETY: We hold the only semaphore permit, so no other\n        // SimpleGuard exists → exclusive access is guaranteed.\n        unsafe { &*self.data.get() }\n    }\n}\n\nimpl<T> std::ops::DerefMut for SimpleGuard<T> {\n    fn deref_mut(&mut self) -> &mut T {\n        // SAFETY: Same reasoning — single permit guarantees exclusivity.\n        unsafe { &mut *self.data.get() }\n    }\n}\n\n// When SimpleGuard is dropped, _permit is dropped,\n// which releases the semaphore permit — another lock() can proceed.\n\n// Usage:\n// let mutex = SimpleAsyncMutex::new(vec![1, 2, 3]);\n// {\n//     let mut guard = mutex.lock().await;\n//     guard.push(4);\n// } // permit released here\n```\n\n**Key takeaway**: Async mutexes are typically built on top of semaphores. The semaphore provides the async wait mechanism — when locked, `acquire()` suspends the task until the permit is released. This is exactly how `tokio::sync::Mutex` works internally.\n\n> **Why `UnsafeCell` and not `std::sync::Mutex`?** A previous version of this\n> exercise used `Arc<Mutex<T>>` with `Deref`/`DerefMut` calling `.lock().unwrap()`.\n> That doesn't compile — the returned `&T` borrows from a temporary `MutexGuard`\n> that's dropped immediately. `UnsafeCell` avoids the intermediate guard, and the\n> semaphore-based serialization makes the `unsafe` sound.\n\n</details>\n\n---\n\n### Exercise 5: Stream Pipeline\n\nBuild a data processing pipeline using streams:\n1. Generate numbers 1..=100\n2. Filter to even numbers\n3. Map each to its square\n4. Process 10 at a time concurrently (simulate with sleep)\n5. Collect results\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse futures::stream::{self, StreamExt};\nuse tokio::time::{sleep, Duration};\n\n#[tokio::main]\nasync fn main() {\n    let results: Vec<u64> = stream::iter(1u64..=100)\n        // Step 2: Filter evens\n        .filter(|x| futures::future::ready(x % 2 == 0))\n        // Step 3: Square each\n        .map(|x| x * x)\n        // Step 4: Process concurrently (simulate async work)\n        .map(|x| async move {\n            sleep(Duration::from_millis(50)).await;\n            println!(\"Processed: {x}\");\n            x\n        })\n        .buffer_unordered(10) // 10 concurrent\n        // Step 5: Collect\n        .collect()\n        .await;\n\n    println!(\"Got {} results\", results.len());\n    println!(\"Sum: {}\", results.iter().sum::<u64>());\n}\n```\n\n</details>\n\n---\n\n### Exercise 6: Implement Select with Timeout\n\nWithout using `tokio::select!` or `tokio::time::timeout`, implement a function that races a future against a deadline and returns `Either::Left(result)` or `Either::Right(())` on timeout.\n\n*Hint*: Build on the `Select` combinator from Chapter 6 and the `TimerFuture` from the same chapter.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust,ignore\nuse std::future::Future;\nuse std::pin::Pin;\nuse std::task::{Context, Poll};\nuse std::time::Duration;\n\npub enum Either<A, B> {\n    Left(A),\n    Right(B),\n}\n\npub struct Timeout<F> {\n    future: F,\n    timer: TimerFuture, // From Chapter 6\n}\n\nimpl<F: Future + Unpin> Timeout<F> {\n    pub fn new(future: F, duration: Duration) -> Self {\n        Timeout {\n            future,\n            timer: TimerFuture::new(duration),\n        }\n    }\n}\n\nimpl<F: Future + Unpin> Future for Timeout<F> {\n    type Output = Either<F::Output, ()>;\n\n    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {\n        // Check if the main future is done\n        if let Poll::Ready(val) = Pin::new(&mut self.future).poll(cx) {\n            return Poll::Ready(Either::Left(val));\n        }\n\n        // Check if the timer expired\n        if let Poll::Ready(()) = Pin::new(&mut self.timer).poll(cx) {\n            return Poll::Ready(Either::Right(()));\n        }\n\n        Poll::Pending\n    }\n}\n\n// Usage:\n// match Timeout::new(fetch_data(), Duration::from_secs(5)).await {\n//     Either::Left(data) => println!(\"Got data: {data}\"),\n//     Either::Right(()) => println!(\"Timed out!\"),\n// }\n```\n\n**Key takeaway**: `select`/`timeout` is just polling two futures and seeing which completes first. The entire async ecosystem is built from this simple primitive: poll, Pending/Ready, Waker.\n\n</details>\n\n***\n\n",
+  "contentPlain": "Exercises Exercise 1: Async Echo Server Build a TCP echo server that handles multiple clients concurrently. Requirements: - Listen on 127.0.0.1:8080 - Accept connections and echo back each line - Handle client disconnections gracefully - Print a log when clients connect/disconnect 🔑 Solution --- Exercise 2: Concurrent URL Fetcher with Rate Limiting Fetch a list of URLs concurrently, with at most 5 concurrent requests. 🔑 Solution --- Exercise 3: Graceful Shutdown with Worker Pool Build a task processor with: - A channel-based work queue - N worker tasks consuming from the queue - Graceful shutdown on Ctrl+C: stop accepting, finish in-flight work 🔑 Solution --- Exercise 4: Build a Simple Async Mutex from Scratch Implement an async-aware mutex using channels (without using tokio::sync::Mutex). Hint: Use a tokio::sync::mpsc channel with capacity 1 as a semaphore. 🔑 Solution Key takeaway: Async mutexes are typically built on top of semaphores. The semaphore provides the async wait mechanism — when locked, acquire() suspends the task until the permit is released. This is exactly how tokio::sync::Mutex works internally. Why UnsafeCell and not std::sync::Mutex? A previous version of this exercise used Arc > with Deref/DerefMut calling .lock().unwrap(). That doesn't compile — the returned &T borrows from a temporary MutexGuard that's dropped immediately. UnsafeCell avoids the intermediate guard, and the semaphore-based serialization makes the unsafe sound. --- Exercise 5: Stream Pipeline Build a data processing pipeline using streams: 1. Generate numbers 1..=100 2. Filter to even numbers 3. Map each to its square 4. Process 10 at a time concurrently (simulate with sleep) 5. Collect results 🔑 Solution --- Exercise 6: Implement Select with Timeout Without using tokio::select! or tokio::time::timeout, implement a function that races a future against a deadline and returns Either::Left(result) or Either::Right(()) on timeout. Hint: Build on the Select combinator from Chapter 6 and the TimerFuture from the same chapter. 🔑 Solution Key takeaway: select/timeout is just polling two futures and seeing which completes first. The entire async ecosystem is built from this simple primitive: poll, Pending/Ready, Waker.",
+  "contentType": "exercise",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "Build a TCP echo server that handles multiple clients concurrently.",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-1-async-echo-server",
+      "text": "Exercise 1: Async Echo Server"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-2-concurrent-url-fetcher-with-rate-limiting",
+      "text": "Exercise 2: Concurrent URL Fetcher with Rate Limiting"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-3-graceful-shutdown-with-worker-pool",
+      "text": "Exercise 3: Graceful Shutdown with Worker Pool"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-4-build-a-simple-async-mutex-from-scratch",
+      "text": "Exercise 4: Build a Simple Async Mutex from Scratch"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-5-stream-pipeline",
+      "text": "Exercise 5: Stream Pipeline"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-6-implement-select-with-timeout",
+      "text": "Exercise 6: Implement Select with Timeout"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 15,
+  "partTitle": "Part III: Production Async",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 5,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-1-async-echo-server",
+      "text": "Exercise 1: Async Echo Server"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-2-concurrent-url-fetcher-with-rate-limiting",
+      "text": "Exercise 2: Concurrent URL Fetcher with Rate Limiting"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-3-graceful-shutdown-with-worker-pool",
+      "text": "Exercise 3: Graceful Shutdown with Worker Pool"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-4-build-a-simple-async-mutex-from-scratch",
+      "text": "Exercise 4: Build a Simple Async Mutex from Scratch"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-5-stream-pipeline",
+      "text": "Exercise 5: Stream Pipeline"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-6-implement-select-with-timeout",
+      "text": "Exercise 6: Implement Select with Timeout"
+    }
+  ],
+  "solutionCount": 6,
+  "sourcePath": "async-book/src/ch14-exercises.md",
+  "summaryLabel": "14. Exercises",
+  "title": "Exercises",
+  "titleRaw": "Exercises",
+  "totalCodeBlockCount": 11,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 334
+}

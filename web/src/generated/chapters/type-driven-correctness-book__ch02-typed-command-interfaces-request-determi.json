@@ -1,0 +1,221 @@
+{
+  "bookSlug": "type-driven-correctness-book",
+  "bookTitle": "Type-Driven Correctness in Rust",
+  "chapterId": "type-driven-correctness-book:ch02-typed-command-interfaces-request-determi",
+  "chapterSlug": "ch02-typed-command-interfaces-request-determi",
+  "codeLanguages": [
+    "mermaid"
+  ],
+  "content": "# Typed Command Interfaces — Request Determines Response 🟡\n\n> **What you'll learn:** How associated types on a command trait create a compile-time binding between request and response, eliminating mismatched parsing, unit confusion, and silent type coercion across IPMI, Redfish, and NVMe protocols.\n>\n> **Cross-references:** [ch01](ch01-the-philosophy-why-types-beat-tests.md) (philosophy), [ch06](ch06-dimensional-analysis-making-the-compiler.md) (dimensional types), [ch07](ch07-validated-boundaries-parse-dont-validate.md) (validated boundaries), [ch10](ch10-putting-it-all-together-a-complete-diagn.md) (integration)\n\n## The Untyped Swamp\n\nMost hardware management stacks — IPMI, Redfish, NVMe Admin, PLDM — start life as\n`raw bytes in → raw bytes out`. This creates a category of bugs that tests can only\npartially find:\n\n```rust,ignore\nuse std::io;\n\nstruct BmcRaw { /* ipmitool handle */ }\n\nimpl BmcRaw {\n    fn raw_command(&self, net_fn: u8, cmd: u8, data: &[u8]) -> io::Result<Vec<u8>> {\n        // ... shells out to ipmitool ...\n        Ok(vec![0x00, 0x19, 0x00]) // stub\n    }\n}\n\nfn diagnose_thermal(bmc: &BmcRaw) -> io::Result<()> {\n    let raw = bmc.raw_command(0x04, 0x2D, &[0x20])?;\n    let cpu_temp = raw[0] as f64;        // 🤞 is byte 0 the reading?\n\n    let raw = bmc.raw_command(0x04, 0x2D, &[0x30])?;\n    let fan_rpm = raw[0] as u32;         // 🐛 fan speed is 2 bytes LE\n\n    let raw = bmc.raw_command(0x04, 0x2D, &[0x40])?;\n    let voltage = raw[0] as f64;         // 🐛 need to divide by 1000\n\n    if cpu_temp > fan_rpm as f64 {       // 🐛 comparing °C to RPM\n        println!(\"uh oh\");\n    }\n\n    log_temp(voltage);                   // 🐛 passing Volts as temperature\n    Ok(())\n}\n\nfn log_temp(t: f64) { println!(\"Temp: {t}°C\"); }\n```\n\n| # | Bug | Discovered |\n|---|-----|------------|\n| 1 | Fan RPM parsed as 1 byte instead of 2 | Production, 3 AM |\n| 2 | Voltage not scaled | Every PSU flagged as overvoltage |\n| 3 | Comparing °C to RPM | Maybe never |\n| 4 | Volts passed to temp logger | 6 months later, reading historical data |\n\n**Root cause:** Everything is `Vec<u8>` → `f64` → pray.\n\n## The Typed Command Pattern\n\n### Step 1 — Domain newtypes\n\n```rust,ignore\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Celsius(pub f64);\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Rpm(pub u32);  // u32: raw IPMI sensor value (integer RPM)\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Volts(pub f64);\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Watts(pub f64);\n```\n\n> **Note on `Rpm(u32)` vs `Rpm(f64)`:** In this chapter the inner type is `u32`\n> because IPMI sensor readings are integer values. In ch06 (Dimensional Analysis),\n> `Rpm` uses `f64` to support arithmetic operations (averaging, scaling). Both\n> are valid — the newtype prevents cross-unit confusion regardless of inner type.\n\n### Step 2 — The command trait (type-indexed dispatch)\n\nThe associated type `Response` is the key — it binds each command struct to its\nreturn type.  Each implementing struct pins `Response` to a specific domain type,\nso `execute()` always returns exactly the right type:\n\n```rust,ignore\npub trait IpmiCmd {\n    /// The \"type index\" — determines what execute() returns.\n    type Response;\n\n    fn net_fn(&self) -> u8;\n    fn cmd_byte(&self) -> u8;\n    fn payload(&self) -> Vec<u8>;\n\n    /// Parsing encapsulated here — each command knows its own byte layout.\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Self::Response>;\n}\n```\n\n### Step 3 — One struct per command\n\n```rust,ignore\npub struct ReadTemp { pub sensor_id: u8 }\nimpl IpmiCmd for ReadTemp {\n    type Response = Celsius;\n    fn net_fn(&self) -> u8 { 0x04 }\n    fn cmd_byte(&self) -> u8 { 0x2D }\n    fn payload(&self) -> Vec<u8> { vec![self.sensor_id] }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Celsius> {\n        if raw.is_empty() {\n            return Err(io::Error::new(io::ErrorKind::InvalidData, \"empty response\"));\n        }\n        // Note: ch01's untyped example uses `raw[0] as i8 as f64` (signed)\n        // because that function was demonstrating generic parsing without\n        // SDR metadata. Here we use unsigned (`as f64`) because the SDR\n        // linearization formula in IPMI spec §35.5 converts the unsigned\n        // raw reading to a calibrated value. In production, apply the\n        // full SDR formula: result = (M × raw + B) × 10^(R_exp).\n        Ok(Celsius(raw[0] as f64))  // unsigned raw byte, converted per SDR formula\n    }\n}\n\npub struct ReadFanSpeed { pub fan_id: u8 }\nimpl IpmiCmd for ReadFanSpeed {\n    type Response = Rpm;\n    fn net_fn(&self) -> u8 { 0x04 }\n    fn cmd_byte(&self) -> u8 { 0x2D }\n    fn payload(&self) -> Vec<u8> { vec![self.fan_id] }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Rpm> {\n        if raw.len() < 2 {\n            return Err(io::Error::new(io::ErrorKind::InvalidData,\n                format!(\"fan speed needs 2 bytes, got {}\", raw.len())));\n        }\n        Ok(Rpm(u16::from_le_bytes([raw[0], raw[1]]) as u32))\n    }\n}\n\npub struct ReadVoltage { pub rail: u8 }\nimpl IpmiCmd for ReadVoltage {\n    type Response = Volts;\n    fn net_fn(&self) -> u8 { 0x04 }\n    fn cmd_byte(&self) -> u8 { 0x2D }\n    fn payload(&self) -> Vec<u8> { vec![self.rail] }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Volts> {\n        if raw.len() < 2 {\n            return Err(io::Error::new(io::ErrorKind::InvalidData,\n                format!(\"voltage needs 2 bytes, got {}\", raw.len())));\n        }\n        Ok(Volts(u16::from_le_bytes([raw[0], raw[1]]) as f64 / 1000.0))\n    }\n}\n```\n\n### Step 4 — The executor (zero `dyn`, monomorphised)\n\n```rust,ignore\npub struct BmcConnection { pub timeout_secs: u32 }\n\nimpl BmcConnection {\n    pub fn execute<C: IpmiCmd>(&self, cmd: &C) -> io::Result<C::Response> {\n        let raw = self.raw_send(cmd.net_fn(), cmd.cmd_byte(), &cmd.payload())?;\n        cmd.parse_response(&raw)\n    }\n\n    fn raw_send(&self, _nf: u8, _cmd: u8, _data: &[u8]) -> io::Result<Vec<u8>> {\n        Ok(vec![0x19, 0x00]) // stub\n    }\n}\n```\n\n### Step 5 — All four bugs become compile errors\n\n```rust,ignore\nfn diagnose_thermal_typed(bmc: &BmcConnection) -> io::Result<()> {\n    let cpu_temp: Celsius = bmc.execute(&ReadTemp { sensor_id: 0x20 })?;\n    let fan_rpm:  Rpm     = bmc.execute(&ReadFanSpeed { fan_id: 0x30 })?;\n    let voltage:  Volts   = bmc.execute(&ReadVoltage { rail: 0x40 })?;\n\n    // Bug #1 — IMPOSSIBLE: parsing lives in ReadFanSpeed::parse_response\n    // Bug #2 — IMPOSSIBLE: unit scaling lives in ReadVoltage::parse_response\n\n    // Bug #3 — COMPILE ERROR:\n    // if cpu_temp > fan_rpm { }\n    //    ^^^^^^^^   ^^^^^^^ Celsius vs Rpm → \"mismatched types\" ❌\n\n    // Bug #4 — COMPILE ERROR:\n    // log_temperature(voltage);\n    //                 ^^^^^^^ Volts, expected Celsius ❌\n\n    if cpu_temp > Celsius(85.0) { println!(\"CPU overheating: {:?}\", cpu_temp); }\n    if fan_rpm < Rpm(4000)      { println!(\"Fan too slow: {:?}\", fan_rpm); }\n\n    Ok(())\n}\n\nfn log_temperature(t: Celsius) { println!(\"Temp: {:?}\", t); }\nfn log_voltage(v: Volts)       { println!(\"Voltage: {:?}\", v); }\n```\n\n## IPMI: Sensor Reads That Can't Be Confused\n\nAdding a new sensor is one struct + one impl — no scattered parsing:\n\n```rust,ignore\npub struct ReadPowerDraw { pub domain: u8 }\nimpl IpmiCmd for ReadPowerDraw {\n    type Response = Watts;\n    fn net_fn(&self) -> u8 { 0x04 }\n    fn cmd_byte(&self) -> u8 { 0x2D }\n    fn payload(&self) -> Vec<u8> { vec![self.domain] }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Watts> {\n        if raw.len() < 2 {\n            return Err(io::Error::new(io::ErrorKind::InvalidData,\n                format!(\"power draw needs 2 bytes, got {}\", raw.len())));\n        }\n        Ok(Watts(u16::from_le_bytes([raw[0], raw[1]]) as f64))\n    }\n}\n\n// Every caller that uses bmc.execute(&ReadPowerDraw { domain: 0 })\n// automatically gets Watts back — no parsing code elsewhere\n```\n\n### Testing Each Command in Isolation\n\n```rust,ignore\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    struct StubBmc {\n        responses: std::collections::HashMap<u8, Vec<u8>>,\n    }\n\n    impl StubBmc {\n        fn execute<C: IpmiCmd>(&self, cmd: &C) -> io::Result<C::Response> {\n            let key = cmd.payload()[0];\n            let raw = self.responses.get(&key)\n                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, \"no stub\"))?;\n            cmd.parse_response(raw)\n        }\n    }\n\n    #[test]\n    fn read_temp_parses_raw_byte() {\n        let bmc = StubBmc {\n            responses: [(0x20, vec![0x19])].into(), // 25 decimal = 0x19\n        };\n        let temp = bmc.execute(&ReadTemp { sensor_id: 0x20 }).unwrap();\n        assert_eq!(temp, Celsius(25.0));\n    }\n\n    #[test]\n    fn read_fan_parses_two_byte_le() {\n        let bmc = StubBmc {\n            responses: [(0x30, vec![0x00, 0x19])].into(), // 0x1900 = 6400\n        };\n        let rpm = bmc.execute(&ReadFanSpeed { fan_id: 0x30 }).unwrap();\n        assert_eq!(rpm, Rpm(6400));\n    }\n\n    #[test]\n    fn read_voltage_scales_millivolts() {\n        let bmc = StubBmc {\n            responses: [(0x40, vec![0xE8, 0x2E])].into(), // 0x2EE8 = 12008 mV\n        };\n        let v = bmc.execute(&ReadVoltage { rail: 0x40 }).unwrap();\n        assert!((v.0 - 12.008).abs() < 0.001);\n    }\n}\n```\n\n## Redfish: Schema-Typed REST Endpoints\n\nRedfish is an even better fit — each endpoint returns a DMTF-defined JSON schema:\n\n```rust,ignore\nuse serde::Deserialize;\n\n#[derive(Debug, Deserialize)]\npub struct ThermalResponse {\n    #[serde(rename = \"Temperatures\")]\n    pub temperatures: Vec<RedfishTemp>,\n    #[serde(rename = \"Fans\")]\n    pub fans: Vec<RedfishFan>,\n}\n\n#[derive(Debug, Deserialize)]\npub struct RedfishTemp {\n    #[serde(rename = \"Name\")]\n    pub name: String,\n    #[serde(rename = \"ReadingCelsius\")]\n    pub reading: f64,\n    #[serde(rename = \"UpperThresholdCritical\")]\n    pub critical_hi: Option<f64>,\n    #[serde(rename = \"Status\")]\n    pub status: RedfishHealth,\n}\n\n#[derive(Debug, Deserialize)]\npub struct RedfishFan {\n    #[serde(rename = \"Name\")]\n    pub name: String,\n    #[serde(rename = \"Reading\")]\n    pub rpm: u32,\n    #[serde(rename = \"Status\")]\n    pub status: RedfishHealth,\n}\n\n#[derive(Debug, Deserialize)]\npub struct PowerResponse {\n    #[serde(rename = \"Voltages\")]\n    pub voltages: Vec<RedfishVoltage>,\n    #[serde(rename = \"PowerSupplies\")]\n    pub psus: Vec<RedfishPsu>,\n}\n\n#[derive(Debug, Deserialize)]\npub struct RedfishVoltage {\n    #[serde(rename = \"Name\")]\n    pub name: String,\n    #[serde(rename = \"ReadingVolts\")]\n    pub reading: f64,\n    #[serde(rename = \"Status\")]\n    pub status: RedfishHealth,\n}\n\n#[derive(Debug, Deserialize)]\npub struct RedfishPsu {\n    #[serde(rename = \"Name\")]\n    pub name: String,\n    #[serde(rename = \"PowerOutputWatts\")]\n    pub output_watts: Option<f64>,\n    #[serde(rename = \"Status\")]\n    pub status: RedfishHealth,\n}\n\n#[derive(Debug, Deserialize)]\npub struct ProcessorResponse {\n    #[serde(rename = \"Model\")]\n    pub model: String,\n    #[serde(rename = \"TotalCores\")]\n    pub cores: u32,\n    #[serde(rename = \"Status\")]\n    pub status: RedfishHealth,\n}\n\n#[derive(Debug, Deserialize)]\npub struct RedfishHealth {\n    #[serde(rename = \"State\")]\n    pub state: String,\n    #[serde(rename = \"Health\")]\n    pub health: Option<String>,\n}\n\n/// Typed Redfish endpoint — each knows its response type.\npub trait RedfishEndpoint {\n    type Response: serde::de::DeserializeOwned;\n    fn method(&self) -> &'static str;\n    fn path(&self) -> String;\n}\n\npub struct GetThermal { pub chassis_id: String }\nimpl RedfishEndpoint for GetThermal {\n    type Response = ThermalResponse;\n    fn method(&self) -> &'static str { \"GET\" }\n    fn path(&self) -> String {\n        format!(\"/redfish/v1/Chassis/{}/Thermal\", self.chassis_id)\n    }\n}\n\npub struct GetPower { pub chassis_id: String }\nimpl RedfishEndpoint for GetPower {\n    type Response = PowerResponse;\n    fn method(&self) -> &'static str { \"GET\" }\n    fn path(&self) -> String {\n        format!(\"/redfish/v1/Chassis/{}/Power\", self.chassis_id)\n    }\n}\n\npub struct GetProcessor { pub system_id: String, pub proc_id: String }\nimpl RedfishEndpoint for GetProcessor {\n    type Response = ProcessorResponse;\n    fn method(&self) -> &'static str { \"GET\" }\n    fn path(&self) -> String {\n        format!(\"/redfish/v1/Systems/{}/Processors/{}\", self.system_id, self.proc_id)\n    }\n}\n\npub struct RedfishClient {\n    pub base_url: String,\n    pub auth_token: String,\n}\n\nimpl RedfishClient {\n    pub fn execute<E: RedfishEndpoint>(&self, endpoint: &E) -> io::Result<E::Response> {\n        let url = format!(\"{}{}\", self.base_url, endpoint.path());\n        let json_bytes = self.http_request(endpoint.method(), &url)?;\n        serde_json::from_slice(&json_bytes)\n            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))\n    }\n\n    fn http_request(&self, _method: &str, _url: &str) -> io::Result<Vec<u8>> {\n        Ok(vec![]) // stub — real impl uses reqwest/hyper\n    }\n}\n\n// Usage — fully typed, self-documenting\nfn redfish_pre_flight(client: &RedfishClient) -> io::Result<()> {\n    let thermal: ThermalResponse = client.execute(&GetThermal {\n        chassis_id: \"1\".into(),\n    })?;\n    let power: PowerResponse = client.execute(&GetPower {\n        chassis_id: \"1\".into(),\n    })?;\n\n    // ❌ Compile error — can't pass PowerResponse to a thermal check:\n    // check_thermals(&power);  → \"expected ThermalResponse, found PowerResponse\"\n\n    for temp in &thermal.temperatures {\n        if let Some(crit) = temp.critical_hi {\n            if temp.reading > crit {\n                println!(\"CRITICAL: {} at {}°C (threshold: {}°C)\",\n                    temp.name, temp.reading, crit);\n            }\n        }\n    }\n    Ok(())\n}\n```\n\n## NVMe Admin: Identify Doesn't Return Log Pages\n\nNVMe admin commands follow the same shape. The controller distinguishes command\nopcodes, but in C the caller must know which struct to overlay on the 4 KB\ncompletion buffer. The typed-command pattern makes this impossible to get wrong:\n\n```rust,ignore\nuse std::io;\n\n/// The NVMe Admin command trait — same shape as IpmiCmd.\npub trait NvmeAdminCmd {\n    type Response;\n    fn opcode(&self) -> u8;\n    fn parse_completion(&self, data: &[u8]) -> io::Result<Self::Response>;\n}\n\n// ── Identify (opcode 0x06) ──\n\n#[derive(Debug, Clone)]\npub struct IdentifyResponse {\n    pub model_number: String,   // bytes 24–63\n    pub serial_number: String,  // bytes 4–23\n    pub firmware_rev: String,   // bytes 64–71\n    pub total_capacity_gb: u64,\n}\n\npub struct Identify {\n    pub nsid: u32, // 0 = controller, >0 = namespace\n}\n\nimpl NvmeAdminCmd for Identify {\n    type Response = IdentifyResponse;\n    fn opcode(&self) -> u8 { 0x06 }\n    fn parse_completion(&self, data: &[u8]) -> io::Result<IdentifyResponse> {\n        if data.len() < 4096 {\n            return Err(io::Error::new(io::ErrorKind::InvalidData, \"short identify\"));\n        }\n        Ok(IdentifyResponse {\n            serial_number: String::from_utf8_lossy(&data[4..24]).trim().to_string(),\n            model_number: String::from_utf8_lossy(&data[24..64]).trim().to_string(),\n            firmware_rev: String::from_utf8_lossy(&data[64..72]).trim().to_string(),\n            total_capacity_gb: u64::from_le_bytes(\n                data[280..288].try_into().unwrap()\n            ) / (1024 * 1024 * 1024),\n        })\n    }\n}\n\n// ── Get Log Page (opcode 0x02) ──\n\n#[derive(Debug, Clone)]\npub struct SmartLog {\n    pub critical_warning: u8,\n    pub temperature_kelvin: u16,\n    pub available_spare_pct: u8,\n    pub data_units_read: u128,\n}\n\npub struct GetLogPage {\n    pub log_id: u8, // 0x02 = SMART/Health\n}\n\nimpl NvmeAdminCmd for GetLogPage {\n    type Response = SmartLog;\n    fn opcode(&self) -> u8 { 0x02 }\n    fn parse_completion(&self, data: &[u8]) -> io::Result<SmartLog> {\n        if data.len() < 512 {\n            return Err(io::Error::new(io::ErrorKind::InvalidData, \"short log page\"));\n        }\n        Ok(SmartLog {\n            critical_warning: data[0],\n            temperature_kelvin: u16::from_le_bytes([data[1], data[2]]),\n            available_spare_pct: data[3],\n            data_units_read: u128::from_le_bytes(data[32..48].try_into().unwrap()),\n        })\n    }\n}\n\n// ── Executor ──\n\npub struct NvmeController { /* fd, BAR, etc. */ }\n\nimpl NvmeController {\n    pub fn admin_cmd<C: NvmeAdminCmd>(&self, cmd: &C) -> io::Result<C::Response> {\n        let raw = self.submit_and_wait(cmd.opcode())?;\n        cmd.parse_completion(&raw)\n    }\n\n    fn submit_and_wait(&self, _opcode: u8) -> io::Result<Vec<u8>> {\n        Ok(vec![0u8; 4096]) // stub — real impl issues doorbell + waits for CQ entry\n    }\n}\n\n// ── Usage ──\n\nfn nvme_health_check(ctrl: &NvmeController) -> io::Result<()> {\n    let id: IdentifyResponse = ctrl.admin_cmd(&Identify { nsid: 0 })?;\n    let smart: SmartLog = ctrl.admin_cmd(&GetLogPage { log_id: 0x02 })?;\n\n    // ❌ Compile error — Identify returns IdentifyResponse, not SmartLog:\n    // let smart: SmartLog = ctrl.admin_cmd(&Identify { nsid: 0 })?;\n\n    println!(\"{} (FW {}): {}°C, {}% spare\",\n        id.model_number, id.firmware_rev,\n        smart.temperature_kelvin.saturating_sub(273),\n        smart.available_spare_pct);\n\n    Ok(())\n}\n```\n\nThe three-protocol progression now follows a **graduated arc** (the same technique\nch07 uses for validated boundaries):\n\n| Beat | Protocol | Complexity | What it adds |\n|:----:|----------|-----------|--------------|\n| 1 | IPMI | Simple: sensor ID → reading | Core pattern: `trait + associated type` |\n| 2 | Redfish | REST: endpoint → typed JSON | Serde integration, schema-typed responses |\n| 3 | NVMe | Binary: opcode → 4 KB struct overlay | Raw buffer parsing, multi-struct completion data |\n\n## Extension: Macro DSL for Command Scripts\n\n```rust,ignore\n/// Execute a series of typed IPMI commands, returning a tuple of results.\nmacro_rules! diag_script {\n    ($bmc:expr; $($cmd:expr),+ $(,)?) => {{\n        ( $( $bmc.execute(&$cmd)?, )+ )\n    }};\n}\n\nfn full_pre_flight(bmc: &BmcConnection) -> io::Result<()> {\n    let (temp, rpm, volts) = diag_script!(bmc;\n        ReadTemp     { sensor_id: 0x20 },\n        ReadFanSpeed { fan_id:    0x30 },\n        ReadVoltage  { rail:      0x40 },\n    );\n    // Type: (Celsius, Rpm, Volts) — fully inferred, swap = compile error\n    assert!(temp  < Celsius(95.0), \"CPU too hot\");\n    assert!(rpm   > Rpm(3000),     \"Fan too slow\");\n    assert!(volts > Volts(11.4),   \"12V rail sagging\");\n    Ok(())\n}\n```\n\n## Extension: Enum Dispatch for Dynamic Scripts\n\nWhen commands come from JSON config at runtime:\n\n```rust,ignore\npub enum AnyReading {\n    Temp(Celsius),\n    Rpm(Rpm),\n    Volt(Volts),\n    Watt(Watts),\n}\n\npub enum AnyCmd {\n    Temp(ReadTemp),\n    Fan(ReadFanSpeed),\n    Voltage(ReadVoltage),\n    Power(ReadPowerDraw),\n}\n\nimpl AnyCmd {\n    pub fn execute(&self, bmc: &BmcConnection) -> io::Result<AnyReading> {\n        match self {\n            AnyCmd::Temp(c)    => Ok(AnyReading::Temp(bmc.execute(c)?)),\n            AnyCmd::Fan(c)     => Ok(AnyReading::Rpm(bmc.execute(c)?)),\n            AnyCmd::Voltage(c) => Ok(AnyReading::Volt(bmc.execute(c)?)),\n            AnyCmd::Power(c)   => Ok(AnyReading::Watt(bmc.execute(c)?)),\n        }\n    }\n}\n\nfn run_dynamic_script(bmc: &BmcConnection, script: &[AnyCmd]) -> io::Result<Vec<AnyReading>> {\n    script.iter().map(|cmd| cmd.execute(bmc)).collect()\n}\n```\n\n## The Pattern Family\n\nThis pattern applies to **every** hardware management protocol:\n\n| Protocol | Request Type | Response Type |\n|----------|-------------|---------------|\n| IPMI Sensor Reading | `ReadTemp` | `Celsius` |\n| Redfish REST | `GetThermal` | `ThermalResponse` |\n| NVMe Admin | `Identify` | `IdentifyResponse` |\n| PLDM | `GetFwParams` | `FwParamsResponse` |\n| MCTP | `GetEid` | `EidResponse` |\n| PCIe Config Space | `ReadCapability` | `CapabilityHeader` |\n| SMBIOS/DMI | `ReadType17` | `MemoryDeviceInfo` |\n\nThe request type **determines** the response type — the compiler enforces it everywhere.\n\n## Typed Command Flow\n\n```mermaid\nflowchart LR\n    subgraph \"Compile Time\"\n        RT[\"ReadTemp\"] -->|\"type Response = Celsius\"| C[Celsius]\n        RF[\"ReadFanSpeed\"] -->|\"type Response = Rpm\"| R[Rpm]\n        RV[\"ReadVoltage\"] -->|\"type Response = Volts\"| V[Volts]\n    end\n    subgraph \"Runtime\"\n        E[\"bmc.execute(&cmd)\"] -->|\"monomorphised\"| P[\"cmd.parse_response(raw)\"]\n    end\n    style RT fill:#e1f5fe,color:#000\n    style RF fill:#e1f5fe,color:#000\n    style RV fill:#e1f5fe,color:#000\n    style C fill:#c8e6c9,color:#000\n    style R fill:#c8e6c9,color:#000\n    style V fill:#c8e6c9,color:#000\n    style E fill:#fff3e0,color:#000\n    style P fill:#fff3e0,color:#000\n```\n\n## Exercise: PLDM Typed Commands\n\nDesign a `PldmCmd` trait (same shape as `IpmiCmd`) for two PLDM commands:\n- `GetFwParams` → `FwParamsResponse { active_version: String, pending_version: Option<String> }`\n- `QueryDeviceIds` → `DeviceIdResponse { descriptors: Vec<Descriptor> }`\n\nRequirements: static dispatch, `parse_response` returns `io::Result<Self::Response>`.\n\n<details>\n<summary>Solution</summary>\n\n```rust,ignore\nuse std::io;\n\npub trait PldmCmd {\n    type Response;\n    fn pldm_type(&self) -> u8;\n    fn command_code(&self) -> u8;\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Self::Response>;\n}\n\n#[derive(Debug, Clone)]\npub struct FwParamsResponse {\n    pub active_version: String,\n    pub pending_version: Option<String>,\n}\n\npub struct GetFwParams;\nimpl PldmCmd for GetFwParams {\n    type Response = FwParamsResponse;\n    fn pldm_type(&self) -> u8 { 0x05 } // Firmware Update\n    fn command_code(&self) -> u8 { 0x02 }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<FwParamsResponse> {\n        // Simplified — real impl decodes PLDM FW Update spec fields\n        if raw.len() < 4 {\n            return Err(io::Error::new(io::ErrorKind::InvalidData, \"too short\"));\n        }\n        Ok(FwParamsResponse {\n            active_version: String::from_utf8_lossy(&raw[..4]).to_string(),\n            pending_version: None,\n        })\n    }\n}\n\n#[derive(Debug, Clone)]\npub struct Descriptor { pub descriptor_type: u16, pub data: Vec<u8> }\n\n#[derive(Debug, Clone)]\npub struct DeviceIdResponse { pub descriptors: Vec<Descriptor> }\n\npub struct QueryDeviceIds;\nimpl PldmCmd for QueryDeviceIds {\n    type Response = DeviceIdResponse;\n    fn pldm_type(&self) -> u8 { 0x05 }\n    fn command_code(&self) -> u8 { 0x04 }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<DeviceIdResponse> {\n        Ok(DeviceIdResponse { descriptors: vec![] }) // stub\n    }\n}\n```\n\n</details>\n\n## Key Takeaways\n\n1. **Associated type = compile-time contract** — `type Response` on the command trait locks each request to exactly one response type.\n2. **Parsing is encapsulated** — byte-layout knowledge lives in `parse_response`, not scattered across callers.\n3. **Zero-cost dispatch** — generic `execute<C: IpmiCmd>` monomorphises to direct calls with no vtable.\n4. **One pattern, many protocols** — IPMI, Redfish, NVMe, PLDM, MCTP all fit the same `trait Cmd { type Response; }` shape.\n5. **Enum dispatch bridges static and dynamic** — wrap typed commands in an enum for runtime-driven scripts without losing type safety inside each arm.\n6. **Graduated complexity strengthens intuition** — IPMI (sensor ID → reading), Redfish (endpoint → JSON schema), and NVMe (opcode → 4 KB struct overlay) all use the same trait shape, but each beat adds a layer of parsing complexity.\n\n---\n\n",
+  "contentPlain": "Typed Command Interfaces — Request Determines Response 🟡 What you'll learn: How associated types on a command trait create a compile-time binding between request and response, eliminating mismatched parsing, unit confusion, and silent type coercion across IPMI, Redfish, and NVMe protocols. Cross-references: ch01 (philosophy), ch06 (dimensional types), ch07 (validated boundaries), ch10 (integration) The Untyped Swamp Most hardware management stacks — IPMI, Redfish, NVMe Admin, PLDM — start life as raw bytes in → raw bytes out. This creates a category of bugs that tests can only partially find: | # | Bug | Discovered | |---|-----|------------| | 1 | Fan RPM parsed as 1 byte instead of 2 | Production, 3 AM | | 2 | Voltage not scaled | Every PSU flagged as overvoltage | | 3 | Comparing °C to RPM | Maybe never | | 4 | Volts passed to temp logger | 6 months later, reading historical data | Root cause: Everything is Vec → f64 → pray. The Typed Command Pattern Step 1 — Domain newtypes Note on Rpm(u32) vs Rpm(f64): In this chapter the inner type is u32 because IPMI sensor readings are integer values. In ch06 (Dimensional Analysis), Rpm uses f64 to support arithmetic operations (averaging, scaling). Both are valid — the newtype prevents cross-unit confusion regardless of inner type. Step 2 — The command trait (type-indexed dispatch) The associated type Response is the key — it binds each command struct to its return type. Each implementing struct pins Response to a specific domain type, so execute() always returns exactly the right type: Step 3 — One struct per command Step 4 — The executor (zero dyn, monomorphised) Step 5 — All four bugs become compile errors IPMI: Sensor Reads That Can't Be Confused Adding a new sensor is one struct + one impl — no scattered parsing: Testing Each Command in Isolation Redfish: Schema-Typed REST Endpoints Redfish is an even better fit — each endpoint returns a DMTF-defined JSON schema: NVMe Admin: Identify Doesn't Return Log Pages NVMe admin commands follow the same shape. The controller distinguishes command opcodes, but in C the caller must know which struct to overlay on the 4 KB completion buffer. The typed-command pattern makes this impossible to get wrong: The three-protocol progression now follows a graduated arc (the same technique ch07 uses for validated boundaries): | Beat | Protocol | Complexity | What it adds | |:----:|----------|-----------|--------------| | 1 | IPMI | Simple: sensor ID → reading | Core pattern: trait + associated type | | 2 | Redfish | REST: endpoint → typed JSON | Serde integration, schema-typed responses | | 3 | NVMe | Binary: opcode → 4 KB struct overlay | Raw buffer parsing, multi-struct completion data | Extension: Macro DSL for Command Scripts Extension: Enum Dispatch for Dynamic Scripts When commands come from JSON config at runtime: The Pattern Family This pattern applies to every hardware management protocol: | Protocol | Request Type | Response Type | |----------|-------------|---------------| | IPMI Sensor Reading | ReadTemp | Celsius | | Redfish REST | GetThermal | ThermalResponse | | NVMe Admin | Identify | IdentifyResponse | | PLDM | GetFwParams | FwParamsResponse | | MCTP | GetEid | EidResponse | | PCIe Config Space | ReadCapability | CapabilityHeader | | SMBIOS/DMI | ReadType17 | MemoryDeviceInfo | The request type determines the response type — the compiler enforces it everywhere. Typed Command Flow Exercise: PLDM Typed Commands Design a PldmCmd trait (same shape as IpmiCmd) for two PLDM commands: - GetFwParams → FwParamsResponse { activeversion: String, pendingversion: Option } - QueryDeviceIds → DeviceIdResponse { descriptors: Vec } Requirements: static dispatch, parseresponse returns io::Result . Solution Key Takeaways 1. Associated type = compile-time contract — type Response on the command trait locks each request to exactly one response type. 2. Parsing is encapsulated — byte-layout knowledge lives in parseresponse, not scattered across callers. 3. Zero-cost dispatch — generic execute monomorphises to direct calls with no vtable. 4. One pattern, many protocols — IPMI, Redfish, NVMe, PLDM, MCTP all fit the same trait Cmd { type Response; } shape. 5. Enum dispatch bridges static and dynamic — wrap typed commands in an enum for runtime-driven scripts without losing type safety inside each arm. 6. Graduated complexity strengthens intuition — IPMI (sensor ID → reading), Redfish (endpoint → JSON schema), and NVMe (opcode → 4 KB struct overlay) all use the same trait shape, but each beat adds a layer of parsing complexity. ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "typed-command-interfaces--request-determines-response-",
+      "text": "Typed Command Interfaces — Request Determines Response 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "the-untyped-swamp",
+      "text": "The Untyped Swamp"
+    },
+    {
+      "depth": 2,
+      "slug": "the-typed-command-pattern",
+      "text": "The Typed Command Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "step-1--domain-newtypes",
+      "text": "Step 1 — Domain newtypes"
+    },
+    {
+      "depth": 3,
+      "slug": "step-2--the-command-trait-type-indexed-dispatch",
+      "text": "Step 2 — The command trait (type-indexed dispatch)"
+    },
+    {
+      "depth": 3,
+      "slug": "step-3--one-struct-per-command",
+      "text": "Step 3 — One struct per command"
+    },
+    {
+      "depth": 3,
+      "slug": "step-4--the-executor-zero-dyn-monomorphised",
+      "text": "Step 4 — The executor (zero dyn, monomorphised)"
+    },
+    {
+      "depth": 3,
+      "slug": "step-5--all-four-bugs-become-compile-errors",
+      "text": "Step 5 — All four bugs become compile errors"
+    },
+    {
+      "depth": 2,
+      "slug": "ipmi-sensor-reads-that-cant-be-confused",
+      "text": "IPMI: Sensor Reads That Can't Be Confused"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-each-command-in-isolation",
+      "text": "Testing Each Command in Isolation"
+    },
+    {
+      "depth": 2,
+      "slug": "redfish-schema-typed-rest-endpoints",
+      "text": "Redfish: Schema-Typed REST Endpoints"
+    },
+    {
+      "depth": 2,
+      "slug": "nvme-admin-identify-doesnt-return-log-pages",
+      "text": "NVMe Admin: Identify Doesn't Return Log Pages"
+    },
+    {
+      "depth": 2,
+      "slug": "extension-macro-dsl-for-command-scripts",
+      "text": "Extension: Macro DSL for Command Scripts"
+    },
+    {
+      "depth": 2,
+      "slug": "extension-enum-dispatch-for-dynamic-scripts",
+      "text": "Extension: Enum Dispatch for Dynamic Scripts"
+    },
+    {
+      "depth": 2,
+      "slug": "the-pattern-family",
+      "text": "The Pattern Family"
+    },
+    {
+      "depth": 2,
+      "slug": "typed-command-flow",
+      "text": "Typed Command Flow"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-pldm-typed-commands",
+      "text": "Exercise: PLDM Typed Commands"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/type-driven-correctness-book/ch01-the-philosophy-why-types-beat-tests",
+    "/books/type-driven-correctness-book/ch06-dimensional-analysis-making-the-compiler",
+    "/books/type-driven-correctness-book/ch07-validated-boundaries-parse-dont-validate",
+    "/books/type-driven-correctness-book/ch10-putting-it-all-together-a-complete-diagn"
+  ],
+  "mermaidCount": 1,
+  "order": 3,
+  "partTitle": "Part II — Core Patterns",
+  "pathSlug": "correctness",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-untyped-swamp",
+      "text": "The Untyped Swamp"
+    },
+    {
+      "depth": 2,
+      "slug": "the-typed-command-pattern",
+      "text": "The Typed Command Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "step-1--domain-newtypes",
+      "text": "Step 1 — Domain newtypes"
+    },
+    {
+      "depth": 3,
+      "slug": "step-2--the-command-trait-type-indexed-dispatch",
+      "text": "Step 2 — The command trait (type-indexed dispatch)"
+    },
+    {
+      "depth": 3,
+      "slug": "step-3--one-struct-per-command",
+      "text": "Step 3 — One struct per command"
+    },
+    {
+      "depth": 3,
+      "slug": "step-4--the-executor-zero-dyn-monomorphised",
+      "text": "Step 4 — The executor (zero dyn, monomorphised)"
+    },
+    {
+      "depth": 3,
+      "slug": "step-5--all-four-bugs-become-compile-errors",
+      "text": "Step 5 — All four bugs become compile errors"
+    },
+    {
+      "depth": 2,
+      "slug": "ipmi-sensor-reads-that-cant-be-confused",
+      "text": "IPMI: Sensor Reads That Can't Be Confused"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-each-command-in-isolation",
+      "text": "Testing Each Command in Isolation"
+    },
+    {
+      "depth": 2,
+      "slug": "redfish-schema-typed-rest-endpoints",
+      "text": "Redfish: Schema-Typed REST Endpoints"
+    },
+    {
+      "depth": 2,
+      "slug": "nvme-admin-identify-doesnt-return-log-pages",
+      "text": "NVMe Admin: Identify Doesn't Return Log Pages"
+    },
+    {
+      "depth": 2,
+      "slug": "extension-macro-dsl-for-command-scripts",
+      "text": "Extension: Macro DSL for Command Scripts"
+    },
+    {
+      "depth": 2,
+      "slug": "extension-enum-dispatch-for-dynamic-scripts",
+      "text": "Extension: Enum Dispatch for Dynamic Scripts"
+    },
+    {
+      "depth": 2,
+      "slug": "the-pattern-family",
+      "text": "The Pattern Family"
+    },
+    {
+      "depth": 2,
+      "slug": "typed-command-flow",
+      "text": "Typed Command Flow"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-pldm-typed-commands",
+      "text": "Exercise: PLDM Typed Commands"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "type-driven-correctness-book/src/ch02-typed-command-interfaces-request-determi.md",
+  "summaryLabel": "2. Typed Command Interfaces — Request Determines Response",
+  "title": "Typed Command Interfaces — Request Determines Response",
+  "titleRaw": "Typed Command Interfaces — Request Determines Response 🟡",
+  "totalCodeBlockCount": 15,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 745
+}

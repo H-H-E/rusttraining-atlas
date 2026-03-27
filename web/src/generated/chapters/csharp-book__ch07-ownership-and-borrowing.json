@@ -1,0 +1,236 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch07-ownership-and-borrowing",
+  "chapterSlug": "ch07-ownership-and-borrowing",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Understanding Ownership\n\n> **What you'll learn:** Rust's ownership system — why `let s2 = s1` invalidates `s1` (unlike C# reference copying),\n> the three ownership rules, `Copy` vs `Move` types, borrowing with `&` and `&mut`,\n> and how the borrow checker replaces garbage collection.\n>\n> **Difficulty:** 🟡 Intermediate\n\nOwnership is Rust's most unique feature and the biggest conceptual shift for C# developers. Let's approach it step by step.\n\n### C# Memory Model (Review)\n```csharp\n// C# - Automatic memory management\npublic void ProcessData()\n{\n    var data = new List<int> { 1, 2, 3, 4, 5 };\n    ProcessList(data);\n    // data is still accessible here\n    Console.WriteLine(data.Count);  // Works fine\n    \n    // GC will clean up when no references remain\n}\n\npublic void ProcessList(List<int> list)\n{\n    list.Add(6);  // Modifies the original list\n}\n```\n\n### Rust Ownership Rules\n1. **Each value has exactly one owner** (unless you opt into shared ownership with `Rc<T>`/`Arc<T>` — see [Smart Pointers](ch07-3-smart-pointers-beyond-single-ownership.md))\n2. **When the owner goes out of scope, the value is dropped** (deterministic cleanup — see [Drop](ch07-3-smart-pointers-beyond-single-ownership.md#drop-rusts-idisposable))\n3. **Ownership can be transferred (moved)**\n\n```rust\n// Rust - Explicit ownership management\nfn process_data() {\n    let data = vec![1, 2, 3, 4, 5];  // data owns the vector\n    process_list(data);              // Ownership moved to function\n    // println!(\"{:?}\", data);       // ❌ Error: data no longer owned here\n}\n\nfn process_list(mut list: Vec<i32>) {  // list now owns the vector\n    list.push(6);\n    // list is dropped here when function ends\n}\n```\n\n### Understanding \"Move\" for C# Developers\n```csharp\n// C# - References are copied, objects stay in place\n// (Only reference types — classes — work this way;\n//  C# value types like struct behave differently)\nvar original = new List<int> { 1, 2, 3 };\nvar reference = original;  // Both variables point to same object\noriginal.Add(4);\nConsole.WriteLine(reference.Count);  // 4 - same object\n```\n\n```rust\n// Rust - Ownership is transferred\nlet original = vec![1, 2, 3];\nlet moved = original;       // Ownership transferred\n// println!(\"{:?}\", original);  // ❌ Error: original no longer owns the data\nprintln!(\"{:?}\", moved);    // ✅ Works: moved now owns the data\n```\n\n### Copy Types vs Move Types\n```rust\n// Copy types (like C# value types) - copied, not moved\nlet x = 5;        // i32 implements Copy\nlet y = x;        // x is copied to y\nprintln!(\"{}\", x); // ✅ Works: x is still valid\n\n// Move types (like C# reference types) - moved, not copied  \nlet s1 = String::from(\"hello\");  // String doesn't implement Copy\nlet s2 = s1;                     // s1 is moved to s2\n// println!(\"{}\", s1);           // ❌ Error: s1 is no longer valid\n```\n\n### Practical Example: Swapping Values\n```csharp\n// C# - Simple reference swapping\npublic void SwapLists(ref List<int> a, ref List<int> b)\n{\n    var temp = a;\n    a = b;\n    b = temp;\n}\n```\n\n```rust\n// Rust - Ownership-aware swapping\nfn swap_vectors(a: &mut Vec<i32>, b: &mut Vec<i32>) {\n    std::mem::swap(a, b);  // Built-in swap function\n}\n\n// Or manual approach\nfn manual_swap() {\n    let mut a = vec![1, 2, 3];\n    let mut b = vec![4, 5, 6];\n    \n    let temp = a;  // Move a to temp\n    a = b;         // Move b to a\n    b = temp;      // Move temp to b\n    \n    println!(\"a: {:?}, b: {:?}\", a, b);\n}\n```\n\n***\n\n## Borrowing Basics\n\nBorrowing is like getting a reference in C#, but with compile-time safety guarantees.\n\n### C# Reference Parameters\n```csharp\n// C# - ref and out parameters\npublic void ModifyValue(ref int value)\n{\n    value += 10;\n}\n\npublic void ReadValue(in int value)  // readonly reference\n{\n    Console.WriteLine(value);\n}\n\npublic bool TryParse(string input, out int result)\n{\n    return int.TryParse(input, out result);\n}\n```\n\n### Rust Borrowing\n```rust\n// Rust - borrowing with & and &mut\nfn modify_value(value: &mut i32) {  // Mutable borrow\n    *value += 10;\n}\n\nfn read_value(value: &i32) {        // Immutable borrow\n    println!(\"{}\", value);\n}\n\nfn main() {\n    let mut x = 5;\n    \n    read_value(&x);      // Borrow immutably\n    modify_value(&mut x); // Borrow mutably\n    \n    println!(\"{}\", x);   // x is still owned here\n}\n```\n\n### Borrowing Rules (Enforced at Compile Time!)\n```rust\nfn borrowing_rules() {\n    let mut data = vec![1, 2, 3];\n    \n    // Rule 1: Multiple immutable borrows are OK\n    let r1 = &data;\n    let r2 = &data;\n    println!(\"{:?} {:?}\", r1, r2);  // ✅ Works\n    \n    // Rule 2: Only one mutable borrow at a time\n    let r3 = &mut data;\n    // let r4 = &mut data;  // ❌ Error: cannot borrow mutably twice\n    // let r5 = &data;      // ❌ Error: cannot borrow immutably while borrowed mutably\n    \n    r3.push(4);  // Use the mutable borrow\n    // r3 goes out of scope here\n    \n    // Rule 3: Can borrow again after previous borrows end\n    let r6 = &data;  // ✅ Works now\n    println!(\"{:?}\", r6);\n}\n```\n\n### C# vs Rust: Reference Safety\n```csharp\n// C# - Potential runtime errors\npublic class ReferenceSafety\n{\n    private List<int> data = new List<int>();\n    \n    public List<int> GetData() => data;  // Returns reference to internal data\n    \n    public void UnsafeExample()\n    {\n        var reference = GetData();\n        \n        // Another thread could modify data here!\n        Thread.Sleep(1000);\n        \n        // reference might be invalid or changed\n        reference.Add(42);  // Potential race condition\n    }\n}\n```\n\n```rust\n// Rust - Compile-time safety\npub struct SafeContainer {\n    data: Vec<i32>,\n}\n\nimpl SafeContainer {\n    // Return immutable borrow - caller can't modify\n    // Prefer &[i32] over &Vec<i32> — accept the broadest type\n    pub fn get_data(&self) -> &[i32] {\n        &self.data\n    }\n    \n    // Return mutable borrow - exclusive access guaranteed\n    pub fn get_data_mut(&mut self) -> &mut Vec<i32> {\n        &mut self.data\n    }\n}\n\nfn safe_example() {\n    let mut container = SafeContainer { data: vec![1, 2, 3] };\n    \n    let reference = container.get_data();\n    // container.get_data_mut();  // ❌ Error: can't borrow mutably while immutably borrowed\n    \n    println!(\"{:?}\", reference);  // Use immutable reference\n    // reference goes out of scope here\n    \n    let mut_reference = container.get_data_mut();  // ✅ Now OK\n    mut_reference.push(4);\n}\n```\n\n***\n\n## Move Semantics\n\n### C# Value Types vs Reference Types\n```csharp\n// C# - Value types are copied\nstruct Point\n{\n    public int X { get; set; }\n    public int Y { get; set; }\n}\n\nvar p1 = new Point { X = 1, Y = 2 };\nvar p2 = p1;  // Copy\np2.X = 10;\nConsole.WriteLine(p1.X);  // Still 1\n\n// C# - Reference types share the object\nvar list1 = new List<int> { 1, 2, 3 };\nvar list2 = list1;  // Reference copy\nlist2.Add(4);\nConsole.WriteLine(list1.Count);  // 4 - same object\n```\n\n### Rust Move Semantics\n```rust\n// Rust - Move by default for non-Copy types\n#[derive(Debug)]\nstruct Point {\n    x: i32,\n    y: i32,\n}\n\nfn move_example() {\n    let p1 = Point { x: 1, y: 2 };\n    let p2 = p1;  // Move (not copy)\n    // println!(\"{:?}\", p1);  // ❌ Error: p1 was moved\n    println!(\"{:?}\", p2);    // ✅ Works\n}\n\n// To enable copying, implement Copy trait\n#[derive(Debug, Copy, Clone)]\nstruct CopyablePoint {\n    x: i32,\n    y: i32,\n}\n\nfn copy_example() {\n    let p1 = CopyablePoint { x: 1, y: 2 };\n    let p2 = p1;  // Copy (because it implements Copy)\n    println!(\"{:?}\", p1);  // ✅ Works\n    println!(\"{:?}\", p2);  // ✅ Works\n}\n```\n\n### When Values Are Moved\n```rust\nfn demonstrate_moves() {\n    let s = String::from(\"hello\");\n    \n    // 1. Assignment moves\n    let s2 = s;  // s moved to s2\n    \n    // 2. Function calls move\n    take_ownership(s2);  // s2 moved into function\n    \n    // 3. Returning from functions moves\n    let s3 = give_ownership();  // Return value moved to s3\n    \n    println!(\"{}\", s3);  // s3 is valid\n}\n\nfn take_ownership(s: String) {\n    println!(\"{}\", s);\n    // s is dropped here\n}\n\nfn give_ownership() -> String {\n    String::from(\"yours\")  // Ownership moved to caller\n}\n```\n\n### Avoiding Moves with Borrowing\n```rust\nfn demonstrate_borrowing() {\n    let s = String::from(\"hello\");\n    \n    // Borrow instead of move\n    let len = calculate_length(&s);  // s is borrowed\n    println!(\"'{}' has length {}\", s, len);  // s is still valid\n}\n\nfn calculate_length(s: &String) -> usize {\n    s.len()  // s is not owned, so it's not dropped\n}\n```\n\n***\n\n## Memory Management: GC vs RAII\n\n### C# Garbage Collection\n```csharp\n// C# - Automatic memory management\npublic class Person\n{\n    public string Name { get; set; }\n    public List<string> Hobbies { get; set; } = new List<string>();\n    \n    public void AddHobby(string hobby)\n    {\n        Hobbies.Add(hobby);  // Memory allocated automatically\n    }\n    \n    // No explicit cleanup needed - GC handles it\n    // But IDisposable pattern for resources\n}\n\nusing var file = new FileStream(\"data.txt\", FileMode.Open);\n// 'using' ensures Dispose() is called\n```\n\n### Rust Ownership and RAII\n```rust\n// Rust - Compile-time memory management\npub struct Person {\n    name: String,\n    hobbies: Vec<String>,\n}\n\nimpl Person {\n    pub fn add_hobby(&mut self, hobby: String) {\n        self.hobbies.push(hobby);  // Memory management tracked at compile time\n    }\n    \n        // Drop trait automatically implemented - cleanup is guaranteed\n    // Compare to C#'s IDisposable:\n    //   C#:   using var file = new FileStream(...)    // Dispose() called at end of using block\n    //   Rust: let file = File::open(...)?             // drop() called at end of scope — no 'using' needed\n}\n\n// RAII - Resource Acquisition Is Initialization\n{\n    let file = std::fs::File::open(\"data.txt\")?;\n    // File automatically closed when 'file' goes out of scope\n    // No 'using' statement needed - handled by type system\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C# Memory Management\"\n        CS_ALLOC[\"Object Allocation<br/>new Person()\"]\n        CS_HEAP[\"Managed Heap\"]\n        CS_REF[\"References point to heap\"]\n        CS_GC_CHECK[\"GC periodically checks<br/>for unreachable objects\"]\n        CS_SWEEP[\"Mark and sweep<br/>collection\"]\n        CS_PAUSE[\"[ERROR] GC pause times\"]\n        \n        CS_ALLOC --> CS_HEAP\n        CS_HEAP --> CS_REF\n        CS_REF --> CS_GC_CHECK\n        CS_GC_CHECK --> CS_SWEEP\n        CS_SWEEP --> CS_PAUSE\n        \n        CS_ISSUES[\"[ERROR] Non-deterministic cleanup<br/>[ERROR] Memory pressure<br/>[ERROR] Finalization complexity<br/>[OK] Easy to use\"]\n    end\n    \n    subgraph \"Rust Ownership System\"\n        RUST_ALLOC[\"Value Creation<br/>Person { ... }\"]\n        RUST_OWNER[\"Single owner<br/>on stack or heap\"]\n        RUST_BORROW[\"Borrowing system<br/>&T, &mut T\"]\n        RUST_SCOPE[\"Scope-based cleanup<br/>Drop trait\"]\n        RUST_COMPILE[\"Compile-time verification\"]\n        \n        RUST_ALLOC --> RUST_OWNER\n        RUST_OWNER --> RUST_BORROW\n        RUST_BORROW --> RUST_SCOPE\n        RUST_SCOPE --> RUST_COMPILE\n        \n        RUST_BENEFITS[\"[OK] Deterministic cleanup<br/>[OK] Zero runtime cost<br/>[OK] No memory leaks<br/>[ERROR] Learning curve\"]\n    end\n    \n    style CS_ISSUES fill:#ffebee,color:#000\n    style RUST_BENEFITS fill:#e8f5e8,color:#000\n    style CS_PAUSE fill:#ffcdd2,color:#000\n    style RUST_COMPILE fill:#c8e6c9,color:#000\n```\n\n***\n\n\n<details>\n<summary><strong>🏋️ Exercise: Fix the Borrow Checker Errors</strong> (click to expand)</summary>\n\n**Challenge**: Each snippet below has a borrow checker error. Fix them without changing the output.\n\n```rust\n// 1. Move after use\nfn problem_1() {\n    let name = String::from(\"Alice\");\n    let greeting = format!(\"Hello, {name}!\");\n    let upper = name.to_uppercase();  // hint: borrow instead of move\n    println!(\"{greeting} — {upper}\");\n}\n\n// 2. Mutable + immutable borrow overlap\nfn problem_2() {\n    let mut numbers = vec![1, 2, 3];\n    let first = &numbers[0];\n    numbers.push(4);            // hint: reorder operations\n    println!(\"first = {first}\");\n}\n\n// 3. Returning a reference to a local\nfn problem_3() -> String {\n    let s = String::from(\"hello\");\n    s   // hint: return owned value, not &str\n}\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\n// 1. format! already borrows — the fix is that format! takes a reference.\n//    The original code actually compiles! But if we had `let greeting = name;`\n//    then fix by using &name:\nfn solution_1() {\n    let name = String::from(\"Alice\");\n    let greeting = format!(\"Hello, {}!\", &name); // borrow\n    let upper = name.to_uppercase();             // name still valid\n    println!(\"{greeting} — {upper}\");\n}\n\n// 2. Use the immutable borrow before the mutable operation:\nfn solution_2() {\n    let mut numbers = vec![1, 2, 3];\n    let first = numbers[0]; // copy the i32 value (i32 is Copy)\n    numbers.push(4);\n    println!(\"first = {first}\");\n}\n\n// 3. Return the owned String (already correct — common beginner confusion):\nfn solution_3() -> String {\n    let s = String::from(\"hello\");\n    s // ownership transferred to caller — this is the correct pattern\n}\n```\n\n**Key takeaways**:\n- `format!()` borrows its arguments — it doesn't move them\n- Primitive types like `i32` implement `Copy`, so indexing copies the value\n- Returning an owned value transfers ownership to the caller — no lifetime issues\n\n</details>\n</details>\n\n\n",
+  "contentPlain": "Understanding Ownership What you'll learn: Rust's ownership system — why let s2 = s1 invalidates s1 (unlike C# reference copying), the three ownership rules, Copy vs Move types, borrowing with & and &mut, and how the borrow checker replaces garbage collection. Difficulty: 🟡 Intermediate Ownership is Rust's most unique feature and the biggest conceptual shift for C# developers. Let's approach it step by step. C# Memory Model (Review) Rust Ownership Rules 1. Each value has exactly one owner (unless you opt into shared ownership with Rc /Arc — see Smart Pointers) 2. When the owner goes out of scope, the value is dropped (deterministic cleanup — see Drop) 3. Ownership can be transferred (moved) Understanding \"Move\" for C# Developers Copy Types vs Move Types Practical Example: Swapping Values Borrowing Basics Borrowing is like getting a reference in C#, but with compile-time safety guarantees. C# Reference Parameters Rust Borrowing Borrowing Rules (Enforced at Compile Time!) C# vs Rust: Reference Safety Move Semantics C# Value Types vs Reference Types Rust Move Semantics When Values Are Moved Avoiding Moves with Borrowing Memory Management: GC vs RAII C# Garbage Collection Rust Ownership and RAII 🏋️ Exercise: Fix the Borrow Checker Errors (click to expand) Challenge: Each snippet below has a borrow checker error. Fix them without changing the output. 🔑 Solution Key takeaways: - format!() borrows its arguments — it doesn't move them - Primitive types like i32 implement Copy, so indexing copies the value - Returning an owned value transfers ownership to the caller — no lifetime issues",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "understanding-ownership",
+      "text": "Understanding Ownership"
+    },
+    {
+      "depth": 3,
+      "slug": "c-memory-model-review",
+      "text": "C# Memory Model (Review)"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-ownership-rules",
+      "text": "Rust Ownership Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "understanding-move-for-c-developers",
+      "text": "Understanding \"Move\" for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "copy-types-vs-move-types",
+      "text": "Copy Types vs Move Types"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-example-swapping-values",
+      "text": "Practical Example: Swapping Values"
+    },
+    {
+      "depth": 2,
+      "slug": "borrowing-basics",
+      "text": "Borrowing Basics"
+    },
+    {
+      "depth": 3,
+      "slug": "c-reference-parameters",
+      "text": "C# Reference Parameters"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-borrowing",
+      "text": "Rust Borrowing"
+    },
+    {
+      "depth": 3,
+      "slug": "borrowing-rules-enforced-at-compile-time",
+      "text": "Borrowing Rules (Enforced at Compile Time!)"
+    },
+    {
+      "depth": 3,
+      "slug": "c-vs-rust-reference-safety",
+      "text": "C# vs Rust: Reference Safety"
+    },
+    {
+      "depth": 2,
+      "slug": "move-semantics",
+      "text": "Move Semantics"
+    },
+    {
+      "depth": 3,
+      "slug": "c-value-types-vs-reference-types",
+      "text": "C# Value Types vs Reference Types"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-move-semantics",
+      "text": "Rust Move Semantics"
+    },
+    {
+      "depth": 3,
+      "slug": "when-values-are-moved",
+      "text": "When Values Are Moved"
+    },
+    {
+      "depth": 3,
+      "slug": "avoiding-moves-with-borrowing",
+      "text": "Avoiding Moves with Borrowing"
+    },
+    {
+      "depth": 2,
+      "slug": "memory-management-gc-vs-raii",
+      "text": "Memory Management: GC vs RAII"
+    },
+    {
+      "depth": 3,
+      "slug": "c-garbage-collection",
+      "text": "C# Garbage Collection"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-ownership-and-raii",
+      "text": "Rust Ownership and RAII"
+    }
+  ],
+  "localLinks": [
+    "/books/csharp-book/ch07-3-smart-pointers-beyond-single-ownership",
+    "/books/csharp-book/ch07-3-smart-pointers-beyond-single-ownership#drop-rusts-idisposable"
+  ],
+  "mermaidCount": 1,
+  "order": 13,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 13,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "understanding-ownership",
+      "text": "Understanding Ownership"
+    },
+    {
+      "depth": 3,
+      "slug": "c-memory-model-review",
+      "text": "C# Memory Model (Review)"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-ownership-rules",
+      "text": "Rust Ownership Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "understanding-move-for-c-developers",
+      "text": "Understanding \"Move\" for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "copy-types-vs-move-types",
+      "text": "Copy Types vs Move Types"
+    },
+    {
+      "depth": 3,
+      "slug": "practical-example-swapping-values",
+      "text": "Practical Example: Swapping Values"
+    },
+    {
+      "depth": 2,
+      "slug": "borrowing-basics",
+      "text": "Borrowing Basics"
+    },
+    {
+      "depth": 3,
+      "slug": "c-reference-parameters",
+      "text": "C# Reference Parameters"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-borrowing",
+      "text": "Rust Borrowing"
+    },
+    {
+      "depth": 3,
+      "slug": "borrowing-rules-enforced-at-compile-time",
+      "text": "Borrowing Rules (Enforced at Compile Time!)"
+    },
+    {
+      "depth": 3,
+      "slug": "c-vs-rust-reference-safety",
+      "text": "C# vs Rust: Reference Safety"
+    },
+    {
+      "depth": 2,
+      "slug": "move-semantics",
+      "text": "Move Semantics"
+    },
+    {
+      "depth": 3,
+      "slug": "c-value-types-vs-reference-types",
+      "text": "C# Value Types vs Reference Types"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-move-semantics",
+      "text": "Rust Move Semantics"
+    },
+    {
+      "depth": 3,
+      "slug": "when-values-are-moved",
+      "text": "When Values Are Moved"
+    },
+    {
+      "depth": 3,
+      "slug": "avoiding-moves-with-borrowing",
+      "text": "Avoiding Moves with Borrowing"
+    },
+    {
+      "depth": 2,
+      "slug": "memory-management-gc-vs-raii",
+      "text": "Memory Management: GC vs RAII"
+    },
+    {
+      "depth": 3,
+      "slug": "c-garbage-collection",
+      "text": "C# Garbage Collection"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-ownership-and-raii",
+      "text": "Rust Ownership and RAII"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch07-ownership-and-borrowing.md",
+  "summaryLabel": "7. Ownership and Borrowing",
+  "title": "Understanding Ownership",
+  "titleRaw": "Understanding Ownership",
+  "totalCodeBlockCount": 42,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 255
+}

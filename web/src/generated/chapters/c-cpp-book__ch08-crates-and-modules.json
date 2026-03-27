@@ -1,0 +1,291 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch08-crates-and-modules",
+  "chapterSlug": "ch08-crates-and-modules",
+  "codeLanguages": [
+    "rust",
+    "toml",
+    "text",
+    "bash"
+  ],
+  "content": "# Rust crates and modules\n\n> **What you'll learn:** How Rust organizes code into modules and crates — privacy-by-default visibility, `pub` modifiers, workspaces, and the `crates.io` ecosystem. Replaces C/C++ header files, `#include`, and CMake dependency management.\n\n- Modules are the fundamental organizational unit of code within crates\n    - Each source file (.rs) is its own module, and can create nested modules using the ```mod``` keyword.\n    - All types in a (sub-) module are **private** by default, and aren't externally visible within the same crate unless they are explicitly marked as ```pub``` (public). The scope of ```pub``` can be further restricted to ```pub(crate)```, etc\n    - Even if an type is public, it doesn't automatically become visible within the scope of another module unless it's imported using the ```use``` keyword. Child submodules can reference types in the parent scope using the ```use super::```\n    - Source files (.rs) aren't automatically included in the crate **unless** they are explicitly listed in ```main.rs``` (executable) or ```lib.rs```\n\n# Exercise: Modules and functions\n- We'll take a look at modifying our [hello world](https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&gist=522d86dbb8c4af71ff2ec081fb76aee7) to call another function\n    - As previously mentioned, function are defined with the ```fn``` keyword. The ```->``` keyword declares that the function returns a value (the default is void) with the type ```u32``` (unsigned 32-bit integer)\n    - Functions are scoped by module, i.e., two functions with exact same name in two modules won't have a name collision\n        - The module scoping extends to all types (for example, a ```struct foo``` in ```mod a { struct foo; }``` is a distinct type (```a::foo```) from ```mod b { struct foo; }``` (```b::foo```))\n\n**Starter code** — complete the functions:\n```rust\nmod math {\n    // TODO: implement pub fn add(a: u32, b: u32) -> u32\n}\n\nfn greet(name: &str) -> String {\n    // TODO: return \"Hello, <name>! The secret number is <math::add(21,21)>\"\n    todo!()\n}\n\nfn main() {\n    println!(\"{}\", greet(\"Rustacean\"));\n}\n```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nmod math {\n    pub fn add(a: u32, b: u32) -> u32 {\n        a + b\n    }\n}\n\nfn greet(name: &str) -> String {\n    format!(\"Hello, {}! The secret number is {}\", name, math::add(21, 21))\n}\n\nfn main() {\n    println!(\"{}\", greet(\"Rustacean\"));\n}\n// Output: Hello, Rustacean! The secret number is 42\n```\n\n</details>\n## Workspaces and crates (packages)\n\n- Any significant Rust project should use workspaces to organize component crates\n    - A workspace is simply a collection of local crates that will be used to build the target binaries. The `Cargo.toml` at the workspace root should have a pointer to the constituent packages (crates)\n\n```toml\n[workspace]\nresolver = \"2\"\nmembers = [\"package1\", \"package2\"]\n```\n\n```text\nworkspace_root/\n|-- Cargo.toml      # Workspace configuration\n|-- package1/\n|   |-- Cargo.toml  # Package 1 configuration\n|   `-- src/\n|       `-- lib.rs  # Package 1 source code\n|-- package2/\n|   |-- Cargo.toml  # Package 2 configuration\n|   `-- src/\n|       `-- main.rs # Package 2 source code\n```\n\n---\n## Exercise: Using workspaces and package dependencies\n- We'll create a simple package and use it from our ```hello world``` program`\n- Create the workspace directory\n```bash\nmkdir workspace\ncd workspace\n```\n- Create a file called Cargo.toml and add the following to it. This creates an empty workspace\n```toml\n[workspace]\nresolver = \"2\"\nmembers = []\n```\n- Add the packages (```cargo new --lib``` specifies a library instead of an executable`)\n```bash\ncargo new hello\ncargo new --lib hellolib\n```\n\n## Exercise: Using workspaces and package dependencies\n- Take a look at the generated Cargo.toml in ```hello``` and ```hellolib```. Notice that both of them have been to the upper level ```Cargo.toml```\n- The presence of ```lib.rs``` in ```hellolib``` implies a library package (see https://doc.rust-lang.org/cargo/reference/cargo-targets.html for customization options)\n- Adding a dependency on ```hellolib``` in ```Cargo.toml``` for ```hello```\n```toml\n[dependencies]\nhellolib = {path = \"../hellolib\"}\n```\n- Using ```add()``` from ```hellolib```\n```rust\nfn main() {\n    println!(\"Hello, world! {}\", hellolib::add(21, 21));\n}\n```\n\n<details><summary>Solution (click to expand)</summary>\n\nThe complete workspace setup:\n\n```bash\n# Terminal commands\nmkdir workspace && cd workspace\n\n# Create workspace Cargo.toml\ncat > Cargo.toml << 'EOF'\n[workspace]\nresolver = \"2\"\nmembers = [\"hello\", \"hellolib\"]\nEOF\n\ncargo new hello\ncargo new --lib hellolib\n```\n\n```toml\n# hello/Cargo.toml — add dependency\n[dependencies]\nhellolib = {path = \"../hellolib\"}\n```\n\n```rust\n// hellolib/src/lib.rs — already has add() from cargo new --lib\npub fn add(left: u64, right: u64) -> u64 {\n    left + right\n}\n```\n\n```rust,ignore\n// hello/src/main.rs\nfn main() {\n    println!(\"Hello, world! {}\", hellolib::add(21, 21));\n}\n// Output: Hello, world! 42\n```\n\n</details>\n\n# Using community crates from crates.io\n- Rust has a vibrant ecosystem of community crates (see https://crates.io/)\n    - The Rust philosophy is to keep the standard library compact and outsource functionality to community crates\n    - There is no hard and fast rule about using community crates, but the rule of thumb should be ensure that the crate has a decent maturity level (indicated by the version number), and that it's being actively maintained. Reach out to internal sources if in doubt about a crate\n- Every crate published on ```crates.io``` has a major and minor version\n    - Crates are expected to observe the major and minor ```SemVer``` guidelines defined here: https://doc.rust-lang.org/cargo/reference/semver.html\n    - The TL;DR version is that there should be no breaking changes for the same minor version. For example, v0.11 must be compatible with v0.15 (but v0.20 may have breaking changes)\n\n# Crates dependencies and SemVer\n- Crates can define dependencies on a specific versions of a crate, specific minor or major version, or don't care. The following examples show the ```Cargo.toml``` entries for declaring a dependency on the ```rand``` crate\n- At least ```0.10.0```, but anything ```< 0.11.0``` is fine\n```toml\n[dependencies]\nrand = { version = \"0.10.0\"}\n```\n- Only ```0.10.0```, and nothing else\n```toml\n[dependencies]\nrand = { version = \"=0.10.0\"}\n```\n- Don't care; ```cargo``` will select the latest version\n```toml\n[dependencies]\nrand = { version = \"*\"}\n```\n- Reference: https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html\n----\n# Exercise: Using the rand crate\n- Modify the ```helloworld``` example to print a random number\n- Use ```cargo add rand``` to add a dependency\n- Use ```https://docs.rs/rand/latest/rand/``` as a reference for the API\n\n**Starter code** — add this to `main.rs` after running `cargo add rand`:\n```rust,ignore\nuse rand::RngExt;\n\nfn main() {\n    let mut rng = rand::rng();\n    // TODO: Generate and print a random u32 in 1..=100\n    // TODO: Generate and print a random bool\n    // TODO: Generate and print a random f64\n}\n```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nuse rand::RngExt;\n\nfn main() {\n    let mut rng = rand::rng();\n    let n: u32 = rng.random_range(1..=100);\n    println!(\"Random number (1-100): {n}\");\n\n    // Generate a random boolean\n    let b: bool = rng.random();\n    println!(\"Random bool: {b}\");\n\n    // Generate a random float between 0.0 and 1.0\n    let f: f64 = rng.random();\n    println!(\"Random float: {f:.4}\");\n}\n```\n\n</details>\n\n# Cargo.toml and Cargo.lock\n- As mentioned previously, Cargo.lock is automatically generated from Cargo.toml\n    - The main idea behind Cargo.lock is to ensure reproducible builds. For example, if ```Cargo.toml``` had specified a version of ```0.10.0```, cargo is free to choose any version that is ```< 0.11.0```\n    - Cargo.lock contains the *specific* version of the rand crate that was used during the build.\n    - The recommendation is to include ```Cargo.lock``` in the git repo to ensure reproducible builds\n\n## Cargo test feature\n- Rust unit tests reside in the same source file (by convention), and are usually grouped into separate module\n    - The test code is never included in the actual binary. This is made possible by the ```cfg``` (configuration) feature. Configurations are useful for creating platform specific code (```Linux``` vs. ```Windows```) for example\n    - Tests can be executed with ```cargo test```. Reference: https://doc.rust-lang.org/reference/conditional-compilation.html\n\n```rust\npub fn add(left: u64, right: u64) -> u64 {\n    left + right\n}\n// Will be included only during testing\n#[cfg(test)]\nmod tests {\n    use super::*; // This makes all types in the parent scope visible\n    #[test]\n    fn it_works() {\n        let result = add(2, 2); // Alternatively, super::add(2, 2);\n        assert_eq!(result, 4);\n    }\n}\n```\n\n# Other Cargo features\n- ```cargo``` has several other useful features including:\n    - ```cargo clippy``` is a great way of linting Rust code. In general, warnings should be fixed (or rarely suppressed if really warranted)\n    - ```cargo format``` executes the ```rustfmt``` tool to format source code. Using the tool ensures standard formatting of checked-in code and puts an end to debates about style\n    - ```cargo doc``` can be used to generate documentation from the ```///``` style comments. The documentation for all crates on ```crates.io``` was generated using this method\n\n### Build Profiles: Controlling Optimization\n\nIn C, you pass `-O0`, `-O2`, `-Os`, `-flto` to `gcc`/`clang`. In Rust, you configure\nbuild profiles in `Cargo.toml`:\n\n```toml\n# Cargo.toml — build profile configuration\n\n[profile.dev]\nopt-level = 0          # No optimization (fast compile, like -O0)\ndebug = true           # Full debug symbols (like -g)\n\n[profile.release]\nopt-level = 3          # Maximum optimization (like -O3)\nlto = \"fat\"            # Link-Time Optimization (like -flto)\nstrip = true           # Strip symbols (like the strip command)\ncodegen-units = 1      # Single codegen unit — slower compile, better optimization\npanic = \"abort\"        # No unwind tables (smaller binary)\n```\n\n| C/GCC Flag | Cargo.toml Key | Values |\n|------------|---------------|--------|\n| `-O0` / `-O2` / `-O3` | `opt-level` | `0`, `1`, `2`, `3`, `\"s\"`, `\"z\"` |\n| `-flto` | `lto` | `false`, `\"thin\"`, `\"fat\"` |\n| `-g` / no `-g` | `debug` | `true`, `false`, `\"line-tables-only\"` |\n| `strip` command | `strip` | `\"none\"`, `\"debuginfo\"`, `\"symbols\"`, `true`/`false` |\n| — | `codegen-units` | `1` = best opt, slowest compile |\n\n```bash\ncargo build              # Uses [profile.dev]\ncargo build --release    # Uses [profile.release]\n```\n\n### Build Scripts (`build.rs`): Linking C Libraries\n\nIn C, you use Makefiles or CMake to link libraries and run code generation.\nRust uses a `build.rs` file at the crate root:\n\n```rust\n// build.rs — runs before compiling the crate\n\nfn main() {\n    // Link a system C library (like -lbmc_ipmi in gcc)\n    println!(\"cargo::rustc-link-lib=bmc_ipmi\");\n\n    // Where to find the library (like -L/usr/lib/bmc)\n    println!(\"cargo::rustc-link-search=/usr/lib/bmc\");\n\n    // Re-run if the C header changes\n    println!(\"cargo::rerun-if-changed=wrapper.h\");\n}\n```\n\nYou can even compile C source files directly from a Rust crate:\n\n```toml\n# Cargo.toml\n[build-dependencies]\ncc = \"1\"  # C compiler integration\n```\n\n```rust\n// build.rs\nfn main() {\n    cc::Build::new()\n        .file(\"src/c_helpers/ipmi_raw.c\")\n        .include(\"/usr/include/bmc\")\n        .compile(\"ipmi_raw\");   // Produces libipmi_raw.a, linked automatically\n    println!(\"cargo::rerun-if-changed=src/c_helpers/ipmi_raw.c\");\n}\n```\n\n| C / Make / CMake | Rust `build.rs` |\n|-----------------|-----------------|\n| `-lfoo` | `println!(\"cargo::rustc-link-lib=foo\")` |\n| `-L/path` | `println!(\"cargo::rustc-link-search=/path\")` |\n| Compile C source | `cc::Build::new().file(\"foo.c\").compile(\"foo\")` |\n| Generate code | Write files to `$OUT_DIR`, then `include!()` |\n\n### Cross-Compilation\n\nIn C, cross-compilation requires installing a separate toolchain (`arm-linux-gnueabihf-gcc`)\nand configuring Make/CMake. In Rust:\n\n```bash\n# Install a cross-compilation target\nrustup target add aarch64-unknown-linux-gnu\n\n# Cross-compile\ncargo build --target aarch64-unknown-linux-gnu --release\n```\n\nSpecify the linker in `.cargo/config.toml`:\n\n```toml\n[target.aarch64-unknown-linux-gnu]\nlinker = \"aarch64-linux-gnu-gcc\"\n```\n\n| C Cross-Compile | Rust Equivalent |\n|-----------------|-----------------|\n| `apt install gcc-aarch64-linux-gnu` | `rustup target add aarch64-unknown-linux-gnu` + install linker |\n| `CC=aarch64-linux-gnu-gcc make` | `.cargo/config.toml` `[target.X] linker = \"...\"` |\n| `#ifdef __aarch64__` | `#[cfg(target_arch = \"aarch64\")]` |\n| Separate Makefile targets | `cargo build --target ...` |\n\n### Feature Flags: Conditional Compilation\n\nC uses `#ifdef` and `-DFOO` for conditional compilation. Rust uses feature flags\ndefined in `Cargo.toml`:\n\n```toml\n# Cargo.toml\n[features]\ndefault = [\"json\"]         # Enabled by default\njson = [\"dep:serde_json\"]  # Optional dependency\nverbose = []               # Flag with no dependency\ngpu = [\"dep:cuda-sys\"]     # Optional GPU support\n```\n\n```rust\n// Code gated on features:\n#[cfg(feature = \"json\")]\npub fn parse_config(data: &str) -> Result<Config, Error> {\n    serde_json::from_str(data).map_err(Error::from)\n}\n\n#[cfg(feature = \"verbose\")]\nmacro_rules! verbose {\n    ($($arg:tt)*) => { eprintln!(\"[VERBOSE] {}\", format!($($arg)*)); }\n}\n#[cfg(not(feature = \"verbose\"))]\nmacro_rules! verbose {\n    ($($arg:tt)*) => {}; // Compiles to nothing\n}\n```\n\n| C Preprocessor | Rust Feature Flags |\n|---------------|-------------------|\n| `gcc -DDEBUG` | `cargo build --features verbose` |\n| `#ifdef DEBUG` | `#[cfg(feature = \"verbose\")]` |\n| `#define MAX 100` | `const MAX: u32 = 100;` |\n| `#ifdef __linux__` | `#[cfg(target_os = \"linux\")]` |\n\n### Integration Tests vs Unit Tests\n\nUnit tests live next to the code with `#[cfg(test)]`. **Integration tests** live in\n`tests/` and test your crate's **public API only**:\n\n```rust\n// tests/smoke_test.rs — no #[cfg(test)] needed\nuse my_crate::parse_config;\n\n#[test]\nfn parse_valid_config() {\n    let config = parse_config(\"test_data/valid.json\").unwrap();\n    assert_eq!(config.max_retries, 5);\n}\n```\n\n| Aspect | Unit Tests (`#[cfg(test)]`) | Integration Tests (`tests/`) |\n|--------|----------------------------|------------------------------|\n| Location | Same file as code | Separate `tests/` directory |\n| Access | Private + public items | **Public API only** |\n| Run command | `cargo test` | `cargo test --test smoke_test` |\n\n\n### Testing Patterns and Strategies\n\nC firmware teams typically write tests in CUnit, CMocka, or custom frameworks with a\nlot of boilerplate. Rust's built-in test harness is far more capable. This section\ncovers patterns you'll need for production code.\n\n#### `#[should_panic]` — Testing Expected Failures\n\n```rust\n// Test that certain conditions cause panics (like C's assert failures)\n#[test]\n#[should_panic(expected = \"index out of bounds\")]\nfn test_bounds_check() {\n    let v = vec![1, 2, 3];\n    let _ = v[10];  // Should panic\n}\n\n#[test]\n#[should_panic(expected = \"temperature exceeds safe limit\")]\nfn test_thermal_shutdown() {\n    fn check_temperature(celsius: f64) {\n        if celsius > 105.0 {\n            panic!(\"temperature exceeds safe limit: {celsius}°C\");\n        }\n    }\n    check_temperature(110.0);\n}\n```\n\n#### `#[ignore]` — Slow or Hardware-Dependent Tests\n\n```rust\n// Mark tests that require special conditions (like C's #ifdef HARDWARE_TEST)\n#[test]\n#[ignore = \"requires GPU hardware\"]\nfn test_gpu_ecc_scrub() {\n    // This test only runs on machines with GPUs\n    // Run with: cargo test -- --ignored\n    // Run with: cargo test -- --include-ignored  (runs ALL tests)\n}\n```\n\n#### Result-Returning Tests (replacing `unwrap` chains)\n\n```rust\n// Instead of many unwrap() calls that hide the actual failure:\n#[test]\nfn test_config_parsing() -> Result<(), Box<dyn std::error::Error>> {\n    let json = r#\"{\"hostname\": \"node-01\", \"port\": 8080}\"#;\n    let config: ServerConfig = serde_json::from_str(json)?;  // ? instead of unwrap()\n    assert_eq!(config.hostname, \"node-01\");\n    assert_eq!(config.port, 8080);\n    Ok(())  // Test passes if we reach here without error\n}\n```\n\n#### Test Fixtures with Builder Functions\n\nC uses `setUp()`/`tearDown()` functions. Rust uses helper functions and `Drop`:\n\n```rust\nstruct TestFixture {\n    temp_dir: std::path::PathBuf,\n    config: Config,\n}\n\nimpl TestFixture {\n    fn new() -> Self {\n        let temp_dir = std::env::temp_dir().join(format!(\"test_{}\", std::process::id()));\n        std::fs::create_dir_all(&temp_dir).unwrap();\n        let config = Config {\n            log_dir: temp_dir.clone(),\n            max_retries: 3,\n            ..Default::default()\n        };\n        Self { temp_dir, config }\n    }\n}\n\nimpl Drop for TestFixture {\n    fn drop(&mut self) {\n        // Automatic cleanup — like C's tearDown() but can't be forgotten\n        let _ = std::fs::remove_dir_all(&self.temp_dir);\n    }\n}\n\n#[test]\nfn test_with_fixture() {\n    let fixture = TestFixture::new();\n    // Use fixture.config, fixture.temp_dir...\n    assert!(fixture.temp_dir.exists());\n    // fixture is automatically dropped here → cleanup runs\n}\n```\n\n#### Mocking Traits for Hardware Interfaces\n\nIn C, mocking hardware requires preprocessor tricks or function pointer swapping.\nIn Rust, traits make this natural:\n\n```rust\n// Production trait for IPMI communication\ntrait IpmiTransport {\n    fn send_command(&self, cmd: u8, data: &[u8]) -> Result<Vec<u8>, String>;\n}\n\n// Real implementation (used in production)\nstruct RealIpmi { /* BMC connection details */ }\nimpl IpmiTransport for RealIpmi {\n    fn send_command(&self, cmd: u8, data: &[u8]) -> Result<Vec<u8>, String> {\n        // Actually talks to BMC hardware\n        todo!(\"Real IPMI call\")\n    }\n}\n\n// Mock implementation (used in tests)\nstruct MockIpmi {\n    responses: std::collections::HashMap<u8, Vec<u8>>,\n}\nimpl IpmiTransport for MockIpmi {\n    fn send_command(&self, cmd: u8, _data: &[u8]) -> Result<Vec<u8>, String> {\n        self.responses.get(&cmd)\n            .cloned()\n            .ok_or_else(|| format!(\"No mock response for cmd 0x{cmd:02x}\"))\n    }\n}\n\n// Generic function that works with both real and mock\nfn read_sensor_temperature(transport: &dyn IpmiTransport) -> Result<f64, String> {\n    let response = transport.send_command(0x2D, &[])?;\n    if response.len() < 2 {\n        return Err(\"Response too short\".into());\n    }\n    Ok(response[0] as f64 + (response[1] as f64 / 256.0))\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn test_temperature_reading() {\n        let mut mock = MockIpmi { responses: std::collections::HashMap::new() };\n        mock.responses.insert(0x2D, vec![72, 128]); // 72.5°C\n\n        let temp = read_sensor_temperature(&mock).unwrap();\n        assert!((temp - 72.5).abs() < 0.01);\n    }\n\n    #[test]\n    fn test_short_response() {\n        let mock = MockIpmi { responses: std::collections::HashMap::new() };\n        // No response configured → error\n        assert!(read_sensor_temperature(&mock).is_err());\n    }\n}\n```\n\n#### Property-Based Testing with `proptest`\n\nInstead of testing specific values, test **properties** that must always hold:\n\n```rust\n// Cargo.toml: [dev-dependencies] proptest = \"1\"\nuse proptest::prelude::*;\n\nfn parse_sensor_id(s: &str) -> Option<u32> {\n    s.strip_prefix(\"sensor_\")?.parse().ok()\n}\n\nfn format_sensor_id(id: u32) -> String {\n    format!(\"sensor_{id}\")\n}\n\nproptest! {\n    #[test]\n    fn roundtrip_sensor_id(id in 0u32..10000) {\n        // Property: format then parse should give back the original\n        let formatted = format_sensor_id(id);\n        let parsed = parse_sensor_id(&formatted);\n        prop_assert_eq!(parsed, Some(id));\n    }\n\n    #[test]\n    fn parse_rejects_garbage(s in \"[^s].*\") {\n        // Property: strings not starting with 's' should never parse\n        let result = parse_sensor_id(&s);\n        prop_assert!(result.is_none());\n    }\n}\n```\n\n#### C vs Rust Testing Comparison\n\n| C Testing | Rust Equivalent |\n|-----------|----------------|\n| `CUnit`, `CMocka`, custom framework | Built-in `#[test]` + `cargo test` |\n| `setUp()` / `tearDown()` | Builder function + `Drop` trait |\n| `#ifdef TEST` mock functions | Trait-based dependency injection |\n| `assert(x == y)` | `assert_eq!(x, y)` with auto diff output |\n| Separate test executable | Same binary, conditional compilation with `#[cfg(test)]` |\n| `valgrind --leak-check=full ./test` | `cargo test` (memory safe by default) + `cargo miri test` |\n| Code coverage: `gcov` / `lcov` | `cargo tarpaulin` or `cargo llvm-cov` |\n| Test discovery: manual registration | Automatic — any `#[test]` fn is discovered |\n\n\n\n",
+  "contentPlain": "Rust crates and modules What you'll learn: How Rust organizes code into modules and crates — privacy-by-default visibility, pub modifiers, workspaces, and the crates.io ecosystem. Replaces C/C++ header files, #include, and CMake dependency management. - Modules are the fundamental organizational unit of code within crates - Each source file (.rs) is its own module, and can create nested modules using the keyword. - All types in a (sub-) module are private by default, and aren't externally visible within the same crate unless they are explicitly marked as (public). The scope of can be further restricted to , etc - Even if an type is public, it doesn't automatically become visible within the scope of another module unless it's imported using the keyword. Child submodules can reference types in the parent scope using the - Source files (.rs) aren't automatically included in the crate unless they are explicitly listed in (executable) or Exercise: Modules and functions - We'll take a look at modifying our hello world to call another function - As previously mentioned, function are defined with the keyword. The keyword declares that the function returns a value (the default is void) with the type (unsigned 32-bit integer) - Functions are scoped by module, i.e., two functions with exact same name in two modules won't have a name collision - The module scoping extends to all types (for example, a in is a distinct type ( ) from ( )) Starter code — complete the functions: Solution (click to expand) Workspaces and crates (packages) - Any significant Rust project should use workspaces to organize component crates - A workspace is simply a collection of local crates that will be used to build the target binaries. The Cargo.toml at the workspace root should have a pointer to the constituent packages (crates) --- Exercise: Using workspaces and package dependencies - We'll create a simple package and use it from our program - Create the workspace directory - Create a file called Cargo.toml and add the following to it. This creates an empty workspace - Add the packages ( specifies a library instead of an executable) Exercise: Using workspaces and package dependencies - Take a look at the generated Cargo.toml in and . Notice that both of them have been to the upper level - The presence of in implies a library package (see https://doc.rust-lang.org/cargo/reference/cargo-targets.html for customization options) - Adding a dependency on in for - Using from Solution (click to expand) The complete workspace setup: Using community crates from crates.io - Rust has a vibrant ecosystem of community crates (see https://crates.io/) - The Rust philosophy is to keep the standard library compact and outsource functionality to community crates - There is no hard and fast rule about using community crates, but the rule of thumb should be ensure that the crate has a decent maturity level (indicated by the version number), and that it's being actively maintained. Reach out to internal sources if in doubt about a crate - Every crate published on has a major and minor version - Crates are expected to observe the major and minor guidelines defined here: https://doc.rust-lang.org/cargo/reference/semver.html - The TL;DR version is that there should be no breaking changes for the same minor version. For example, v0.11 must be compatible with v0.15 (but v0.20 may have breaking changes) Crates dependencies and SemVer - Crates can define dependencies on a specific versions of a crate, specific minor or major version, or don't care. The following examples show the entries for declaring a dependency on the crate - At least , but anything is fine - Only , and nothing else - Don't care; will select the latest version - Reference: https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html ---- Exercise: Using the rand crate - Modify the example to print a random number - Use to add a dependency - Use as a reference for the API Starter code — add this to main.rs after running cargo add rand: Solution (click to expand) Cargo.toml and Cargo.lock - As mentioned previously, Cargo.lock is automatically generated from Cargo.toml - The main idea behind Cargo.lock is to ensure reproducible builds. For example, if had specified a version of , cargo is free to choose any version that is - Cargo.lock contains the specific version of the rand crate that was used during the build. - The recommendation is to include in the git repo to ensure reproducible builds Cargo test feature - Rust unit tests reside in the same source file (by convention), and are usually grouped into separate module - The test code is never included in the actual binary. This is made possible by the (configuration) feature. Configurations are useful for creating platform specific code ( vs. ) for example - Tests can be executed with . Reference: https://doc.rust-lang.org/reference/conditional-compilation.html Other Cargo features - has several other useful features including: - is a great way of linting Rust code. In general, warnings should be fixed (or rarely suppressed if really warranted) - executes the tool to format source code. Using the tool ensures standard formatting of checked-in code and puts an end to debates about style - can be used to generate documentation from the style comments. The documentation for all crates on was generated using this method Build Profiles: Controlling Optimization In C, you pass -O0, -O2, -Os, -flto to gcc/clang. In Rust, you configure build profiles in Cargo.toml: | C/GCC Flag | Cargo.toml Key | Values | |------------|---------------|--------| | -O0 / -O2 / -O3 | opt-level | 0, 1, 2, 3, \"s\", \"z\" | | -flto | lto | false, \"thin\", \"fat\" | | -g / no -g | debug | true, false, \"line-tables-only\" | | strip command | strip | \"none\", \"debuginfo\", \"symbols\", true/false | | — | codegen-units | 1 = best opt, slowest compile | Build Scripts (build.rs): Linking C Libraries In C, you use Makefiles or CMake to link libraries and run code generation. Rust uses a build.rs file at the crate root: You can even compile C source files directly from a Rust crate: | C / Make / CMake | Rust build.rs | |-----------------|-----------------| | -lfoo | println!(\"cargo::rustc-link-lib=foo\") | | -L/path | println!(\"cargo::rustc-link-search=/path\") | | Compile C source | cc::Build::new().file(\"foo.c\").compile(\"foo\") | | Generate code | Write files to $OUTDIR, then include!() | Cross-Compilation In C, cross-compilation requires installing a separate toolchain (arm-linux-gnueabihf-gcc) and configuring Make/CMake. In Rust: Specify the linker in .cargo/config.toml: | C Cross-Compile | Rust Equivalent | |-----------------|-----------------| | apt install gcc-aarch64-linux-gnu | rustup target add aarch64-unknown-linux-gnu + install linker | | CC=aarch64-linux-gnu-gcc make | .cargo/config.toml [target.X] linker = \"...\" | | #ifdef aarch64 | #[cfg(targetarch = \"aarch64\")] | | Separate Makefile targets | cargo build --target ... | Feature Flags: Conditional Compilation C uses #ifdef and -DFOO for conditional compilation. Rust uses feature flags defined in Cargo.toml: | C Preprocessor | Rust Feature Flags | |---------------|-------------------| | gcc -DDEBUG | cargo build --features verbose | | #ifdef DEBUG | #[cfg(feature = \"verbose\")] | | #define MAX 100 | const MAX: u32 = 100; | | #ifdef linux | #[cfg(targetos = \"linux\")] | Integration Tests vs Unit Tests Unit tests live next to the code with #[cfg(test)]. Integration tests live in tests/ and test your crate's public API only: | Aspect | Unit Tests (#[cfg(test)]) | Integration Tests (tests/) | |--------|----------------------------|------------------------------| | Location | Same file as code | Separate tests/ directory | | Access | Private + public items | Public API only | | Run command | cargo test | cargo test --test smoketest | Testing Patterns and Strategies C firmware teams typically write tests in CUnit, CMocka, or custom frameworks with a lot of boilerplate. Rust's built-in test harness is far more capable. This section covers patterns you'll need for production code. #[shouldpanic] — Testing Expected Failures #[ignore] — Slow or Hardware-Dependent Tests Result-Returning Tests (replacing unwrap chains) Test Fixtures with Builder Functions C uses setUp()/tearDown() functions. Rust uses helper functions and Drop: Mocking Traits for Hardware Interfaces In C, mocking hardware requires preprocessor tricks or function pointer swapping. In Rust, traits make this natural: Property-Based Testing with proptest Instead of testing specific values, test properties that must always hold: C vs Rust Testing Comparison | C Testing | Rust Equivalent | |-----------|----------------| | CUnit, CMocka, custom framework | Built-in #[test] + cargo test | | setUp() / tearDown() | Builder function + Drop trait | | #ifdef TEST mock functions | Trait-based dependency injection | | assert(x == y) | asserteq!(x, y) with auto diff output | | Separate test executable | Same binary, conditional compilation with #[cfg(test)] | | valgrind --leak-check=full ./test | cargo test (memory safe by default) + cargo miri test | | Code coverage: gcov / lcov | cargo tarpaulin or cargo llvm-cov | | Test discovery: manual registration | Automatic — any #[test] fn is discovered |",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "Starter code — complete the functions:",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-crates-and-modules",
+      "text": "Rust crates and modules"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-modules-and-functions",
+      "text": "Exercise: Modules and functions"
+    },
+    {
+      "depth": 2,
+      "slug": "workspaces-and-crates-packages",
+      "text": "Workspaces and crates (packages)"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-using-workspaces-and-package-dependencies",
+      "text": "Exercise: Using workspaces and package dependencies"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-using-workspaces-and-package-dependencies-1",
+      "text": "Exercise: Using workspaces and package dependencies"
+    },
+    {
+      "depth": 1,
+      "slug": "terminal-commands",
+      "text": "Terminal commands"
+    },
+    {
+      "depth": 1,
+      "slug": "create-workspace-cargotoml",
+      "text": "Create workspace Cargo.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "hellocargotoml--add-dependency",
+      "text": "hello/Cargo.toml — add dependency"
+    },
+    {
+      "depth": 1,
+      "slug": "using-community-crates-from-cratesio",
+      "text": "Using community crates from crates.io"
+    },
+    {
+      "depth": 1,
+      "slug": "crates-dependencies-and-semver",
+      "text": "Crates dependencies and SemVer"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-using-the-rand-crate",
+      "text": "Exercise: Using the rand crate"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml-and-cargolock",
+      "text": "Cargo.toml and Cargo.lock"
+    },
+    {
+      "depth": 2,
+      "slug": "cargo-test-feature",
+      "text": "Cargo test feature"
+    },
+    {
+      "depth": 1,
+      "slug": "other-cargo-features",
+      "text": "Other Cargo features"
+    },
+    {
+      "depth": 3,
+      "slug": "build-profiles-controlling-optimization",
+      "text": "Build Profiles: Controlling Optimization"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml--build-profile-configuration",
+      "text": "Cargo.toml — build profile configuration"
+    },
+    {
+      "depth": 3,
+      "slug": "build-scripts-buildrs-linking-c-libraries",
+      "text": "Build Scripts (build.rs): Linking C Libraries"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "cross-compilation",
+      "text": "Cross-Compilation"
+    },
+    {
+      "depth": 1,
+      "slug": "install-a-cross-compilation-target",
+      "text": "Install a cross-compilation target"
+    },
+    {
+      "depth": 1,
+      "slug": "cross-compile",
+      "text": "Cross-compile"
+    },
+    {
+      "depth": 3,
+      "slug": "feature-flags-conditional-compilation",
+      "text": "Feature Flags: Conditional Compilation"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml-1",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "integration-tests-vs-unit-tests",
+      "text": "Integration Tests vs Unit Tests"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-patterns-and-strategies",
+      "text": "Testing Patterns and Strategies"
+    },
+    {
+      "depth": 4,
+      "slug": "should_panic--testing-expected-failures",
+      "text": "#[should_panic] — Testing Expected Failures"
+    },
+    {
+      "depth": 4,
+      "slug": "ignore--slow-or-hardware-dependent-tests",
+      "text": "#[ignore] — Slow or Hardware-Dependent Tests"
+    },
+    {
+      "depth": 4,
+      "slug": "result-returning-tests-replacing-unwrap-chains",
+      "text": "Result-Returning Tests (replacing unwrap chains)"
+    },
+    {
+      "depth": 4,
+      "slug": "test-fixtures-with-builder-functions",
+      "text": "Test Fixtures with Builder Functions"
+    },
+    {
+      "depth": 4,
+      "slug": "mocking-traits-for-hardware-interfaces",
+      "text": "Mocking Traits for Hardware Interfaces"
+    },
+    {
+      "depth": 4,
+      "slug": "property-based-testing-with-proptest",
+      "text": "Property-Based Testing with proptest"
+    },
+    {
+      "depth": 4,
+      "slug": "c-vs-rust-testing-comparison",
+      "text": "C vs Rust Testing Comparison"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 12,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [
+    "https://play.rust-lang.org/?version=stable&mode=debug&edition=2021&gist=522d86dbb8c4af71ff2ec081fb76aee7"
+  ],
+  "readingTimeMinutes": 7,
+  "rustBlockCount": 16,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "workspaces-and-crates-packages",
+      "text": "Workspaces and crates (packages)"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-using-workspaces-and-package-dependencies",
+      "text": "Exercise: Using workspaces and package dependencies"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-using-workspaces-and-package-dependencies-1",
+      "text": "Exercise: Using workspaces and package dependencies"
+    },
+    {
+      "depth": 2,
+      "slug": "cargo-test-feature",
+      "text": "Cargo test feature"
+    },
+    {
+      "depth": 3,
+      "slug": "build-profiles-controlling-optimization",
+      "text": "Build Profiles: Controlling Optimization"
+    },
+    {
+      "depth": 3,
+      "slug": "build-scripts-buildrs-linking-c-libraries",
+      "text": "Build Scripts (build.rs): Linking C Libraries"
+    },
+    {
+      "depth": 3,
+      "slug": "cross-compilation",
+      "text": "Cross-Compilation"
+    },
+    {
+      "depth": 3,
+      "slug": "feature-flags-conditional-compilation",
+      "text": "Feature Flags: Conditional Compilation"
+    },
+    {
+      "depth": 3,
+      "slug": "integration-tests-vs-unit-tests",
+      "text": "Integration Tests vs Unit Tests"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-patterns-and-strategies",
+      "text": "Testing Patterns and Strategies"
+    },
+    {
+      "depth": 4,
+      "slug": "should_panic--testing-expected-failures",
+      "text": "#[should_panic] — Testing Expected Failures"
+    },
+    {
+      "depth": 4,
+      "slug": "ignore--slow-or-hardware-dependent-tests",
+      "text": "#[ignore] — Slow or Hardware-Dependent Tests"
+    },
+    {
+      "depth": 4,
+      "slug": "result-returning-tests-replacing-unwrap-chains",
+      "text": "Result-Returning Tests (replacing unwrap chains)"
+    },
+    {
+      "depth": 4,
+      "slug": "test-fixtures-with-builder-functions",
+      "text": "Test Fixtures with Builder Functions"
+    },
+    {
+      "depth": 4,
+      "slug": "mocking-traits-for-hardware-interfaces",
+      "text": "Mocking Traits for Hardware Interfaces"
+    },
+    {
+      "depth": 4,
+      "slug": "property-based-testing-with-proptest",
+      "text": "Property-Based Testing with proptest"
+    },
+    {
+      "depth": 4,
+      "slug": "c-vs-rust-testing-comparison",
+      "text": "C vs Rust Testing Comparison"
+    }
+  ],
+  "solutionCount": 3,
+  "sourcePath": "c-cpp-book/src/ch08-crates-and-modules.md",
+  "summaryLabel": "8. Crates and Modules",
+  "title": "Rust crates and modules",
+  "titleRaw": "Rust crates and modules",
+  "totalCodeBlockCount": 68,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 1470
+}

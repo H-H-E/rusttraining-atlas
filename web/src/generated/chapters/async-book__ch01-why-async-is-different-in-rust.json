@@ -1,0 +1,126 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch01-why-async-is-different-in-rust",
+  "chapterSlug": "ch01-why-async-is-different-in-rust",
+  "codeLanguages": [
+    "mermaid",
+    "rust",
+    "csharp"
+  ],
+  "content": "# 1. Why Async is Different in Rust 🟢\n\n> **What you'll learn:**\n> - Why Rust has no built-in async runtime (and what that means for you)\n> - The three key properties: lazy execution, no runtime, zero-cost abstraction\n> - When async is the right tool (and when it's slower)\n> - How Rust's model compares to C#, Go, Python, and JavaScript\n\n## The Fundamental Difference\n\nMost languages with `async/await` hide the machinery. C# has the CLR thread pool. JavaScript has the event loop. Go has goroutines and a scheduler built into the runtime. Python has `asyncio`.\n\n**Rust has nothing.**\n\nThere is no built-in runtime, no thread pool, no event loop. The `async` keyword is a zero-cost compilation strategy — it transforms your function into a state machine that implements the `Future` trait. Someone else (an *executor*) must drive that state machine forward.\n\n### Three Key Properties of Rust Async\n\n```mermaid\ngraph LR\n    subgraph \"C# / JS / Go\"\n        EAGER[\"Eager Execution<br/>Task starts immediately\"]\n        BUILTIN[\"Built-in Runtime<br/>Thread pool included\"]\n        GC[\"GC-Managed<br/>No lifetime concerns\"]\n    end\n\n    subgraph \"Rust (and Python*)\"\n        LAZY[\"Lazy Execution<br/>Nothing happens until polled/awaited\"]\n        BYOB[\"Bring Your Own Runtime<br/>You choose the executor\"]\n        OWNED[\"Ownership Applies<br/>Lifetimes, Send, Sync matter\"]\n    end\n\n    EAGER -. \"opposite\" .-> LAZY\n    BUILTIN -. \"opposite\" .-> BYOB\n    GC -. \"opposite\" .-> OWNED\n\n    style LAZY fill:#e8f5e8,color:#000\n    style BYOB fill:#e8f5e8,color:#000\n    style OWNED fill:#e8f5e8,color:#000\n    style EAGER fill:#e3f2fd,color:#000\n    style BUILTIN fill:#e3f2fd,color:#000\n    style GC fill:#e3f2fd,color:#000\n```\n\n> \\* Python coroutines are lazy like Rust futures — they don't execute until awaited or scheduled. However, Python still uses GC and has no ownership/lifetime concerns.\n\n### No Built-In Runtime\n\n```rust\n// This compiles but does NOTHING:\nasync fn fetch_data() -> String {\n    \"hello\".to_string()\n}\n\nfn main() {\n    let future = fetch_data(); // Creates the Future, but doesn't execute it\n    // future is just a struct sitting on the stack\n    // No output, no side effects, nothing happens\n    drop(future); // Silently dropped — work was never started\n}\n```\n\nCompare with C# where `Task` starts eagerly:\n```csharp\n// C# — this immediately starts executing:\nasync Task<string> FetchData() => \"hello\";\n\nvar task = FetchData(); // Already running!\nvar result = await task; // Just waits for completion\n```\n\n### Lazy Futures vs Eager Tasks\n\nThis is the single most important mental shift:\n\n| | C# / JavaScript | Python | Go | Rust |\n|---|---|---|---|---|\n| **Creation** | `Task` starts executing immediately | Coroutine is **lazy** — returns an object, doesn't run until awaited or scheduled | Goroutine starts immediately | `Future` does nothing until polled |\n| **Dropping** | Detached task continues running | Unawaited coroutine is garbage-collected (with a warning) | Goroutine runs until return | Dropping a Future cancels it |\n| **Runtime** | Built into the language/VM | `asyncio` event loop (must be explicitly started) | Built into the binary (M:N scheduler) | You choose (tokio, smol, etc.) |\n| **Scheduling** | Automatic (thread pool) | Event loop + `await` or `create_task()` | Automatic (GMP scheduler) | Explicit (`spawn`, `block_on`) |\n| **Cancellation** | `CancellationToken` (cooperative) | `Task.cancel()` (cooperative, raises `CancelledError`) | `context.Context` (cooperative) | Drop the future (immediate) |\n\n```rust\n// To actually RUN a future, you need an executor:\n#[tokio::main]\nasync fn main() {\n    let result = fetch_data().await; // NOW it executes\n    println!(\"{result}\");\n}\n```\n\n### When to Use Async (and When Not To)\n\n```mermaid\ngraph TD\n    START[\"What kind of work?\"]\n\n    IO[\"I/O-bound?<br/>(network, files, DB)\"]\n    CPU[\"CPU-bound?<br/>(computation, parsing)\"]\n    MANY[\"Many concurrent connections?<br/>(100+)\"]\n    FEW[\"Few concurrent tasks?<br/>(<10)\"]\n\n    USE_ASYNC[\"✅ Use async/await\"]\n    USE_THREADS[\"✅ Use std::thread or rayon\"]\n    USE_SPAWN_BLOCKING[\"✅ Use spawn_blocking()\"]\n    MAYBE_SYNC[\"Consider synchronous code<br/>(simpler, less overhead)\"]\n\n    START -->|Network, files, DB| IO\n    START -->|Computation| CPU\n    IO -->|Yes, many| MANY\n    IO -->|Just a few| FEW\n    MANY --> USE_ASYNC\n    FEW --> MAYBE_SYNC\n    CPU -->|Parallelize| USE_THREADS\n    CPU -->|Inside async context| USE_SPAWN_BLOCKING\n\n    style USE_ASYNC fill:#c8e6c9,color:#000\n    style USE_THREADS fill:#c8e6c9,color:#000\n    style USE_SPAWN_BLOCKING fill:#c8e6c9,color:#000\n    style MAYBE_SYNC fill:#fff3e0,color:#000\n```\n\n**Rule of thumb**: Async is for I/O concurrency (doing many things at once while waiting), not CPU parallelism (making one thing faster). If you have 10,000 network connections, async shines. If you're crunching numbers, use `rayon` or OS threads.\n\n### When Async Can Be *Slower*\n\nAsync isn't free. For low-concurrency workloads, synchronous code can outperform async:\n\n| Cost | Why |\n|------|-----|\n| **State machine overhead** | Each `.await` adds an enum variant; deeply nested futures produce large, complex state machines |\n| **Dynamic dispatch** | `Box<dyn Future>` adds indirection and kills inlining |\n| **Context switching** | Cooperative scheduling still has cost — the executor must manage a task queue, wakers, and I/O registrations |\n| **Compile time** | Async code generates more complex types, slowing down compilation |\n| **Debuggability** | Stack traces through state machines are harder to read (see Ch. 12) |\n\n**Benchmarking guidance**: If fewer than ~10 concurrent I/O operations, profile before committing to async. A simple `std::thread::spawn` per connection scales fine to hundreds of threads on modern Linux.\n\n### Exercise: When Would You Use Async?\n\n<details>\n<summary>🏋️ Exercise (click to expand)</summary>\n\nFor each scenario, decide whether async is appropriate and explain why:\n\n1. A web server handling 10,000 concurrent WebSocket connections\n2. A CLI tool that compresses a single large file\n3. A service that queries 5 different databases and merges results\n4. A game engine running a physics simulation at 60 FPS\n\n<details>\n<summary>🔑 Solution</summary>\n\n1. **Async** — I/O-bound with massive concurrency. Each connection spends most time waiting for data. Threads would require 10K stacks.\n2. **Sync/threads** — CPU-bound, single task. Async adds overhead with no benefit. Use `rayon` for parallel compression.\n3. **Async** — Five concurrent I/O waits. `tokio::join!` runs all five queries simultaneously.\n4. **Sync/threads** — CPU-bound, latency-sensitive. Async's cooperative scheduling could introduce frame jitter.\n\n</details>\n</details>\n\n> **Key Takeaways — Why Async is Different**\n> - Rust futures are **lazy** — they do nothing until polled by an executor\n> - There is **no built-in runtime** — you choose (or build) your own\n> - Async is a **zero-cost compilation strategy** that produces state machines\n> - Async shines for **I/O-bound concurrency**; for CPU-bound work, use threads or rayon\n\n> **See also:** [Ch 2 — The Future Trait](ch02-the-future-trait.md) for the trait that makes this all work, [Ch 7 — Executors and Runtimes](ch07-executors-and-runtimes.md) for choosing your runtime\n\n***\n\n\n",
+  "contentPlain": "1. Why Async is Different in Rust 🟢 What you'll learn: - Why Rust has no built-in async runtime (and what that means for you) - The three key properties: lazy execution, no runtime, zero-cost abstraction - When async is the right tool (and when it's slower) - How Rust's model compares to C#, Go, Python, and JavaScript The Fundamental Difference Most languages with async/await hide the machinery. C# has the CLR thread pool. JavaScript has the event loop. Go has goroutines and a scheduler built into the runtime. Python has asyncio. Rust has nothing. There is no built-in runtime, no thread pool, no event loop. The async keyword is a zero-cost compilation strategy — it transforms your function into a state machine that implements the Future trait. Someone else (an executor) must drive that state machine forward. Three Key Properties of Rust Async \\ Python coroutines are lazy like Rust futures — they don't execute until awaited or scheduled. However, Python still uses GC and has no ownership/lifetime concerns. No Built-In Runtime Compare with C# where Task starts eagerly: Lazy Futures vs Eager Tasks This is the single most important mental shift: | | C# / JavaScript | Python | Go | Rust | |---|---|---|---|---| | Creation | Task starts executing immediately | Coroutine is lazy — returns an object, doesn't run until awaited or scheduled | Goroutine starts immediately | Future does nothing until polled | | Dropping | Detached task continues running | Unawaited coroutine is garbage-collected (with a warning) | Goroutine runs until return | Dropping a Future cancels it | | Runtime | Built into the language/VM | asyncio event loop (must be explicitly started) | Built into the binary (M:N scheduler) | You choose (tokio, smol, etc.) | | Scheduling | Automatic (thread pool) | Event loop + await or createtask() | Automatic (GMP scheduler) | Explicit (spawn, blockon) | | Cancellation | CancellationToken (cooperative) | Task.cancel() (cooperative, raises CancelledError) | context.Context (cooperative) | Drop the future (immediate) | When to Use Async (and When Not To) Rule of thumb: Async is for I/O concurrency (doing many things at once while waiting), not CPU parallelism (making one thing faster). If you have 10,000 network connections, async shines. If you're crunching numbers, use rayon or OS threads. When Async Can Be Slower Async isn't free. For low-concurrency workloads, synchronous code can outperform async: | Cost | Why | |------|-----| | State machine overhead | Each .await adds an enum variant; deeply nested futures produce large, complex state machines | | Dynamic dispatch | Box adds indirection and kills inlining | | Context switching | Cooperative scheduling still has cost — the executor must manage a task queue, wakers, and I/O registrations | | Compile time | Async code generates more complex types, slowing down compilation | | Debuggability | Stack traces through state machines are harder to read (see Ch. 12) | Benchmarking guidance: If fewer than 10 concurrent I/O operations, profile before committing to async. A simple std::thread::spawn per connection scales fine to hundreds of threads on modern Linux. Exercise: When Would You Use Async? 🏋️ Exercise (click to expand) For each scenario, decide whether async is appropriate and explain why: 1. A web server handling 10,000 concurrent WebSocket connections 2. A CLI tool that compresses a single large file 3. A service that queries 5 different databases and merges results 4. A game engine running a physics simulation at 60 FPS 🔑 Solution 1. Async — I/O-bound with massive concurrency. Each connection spends most time waiting for data. Threads would require 10K stacks. 2. Sync/threads — CPU-bound, single task. Async adds overhead with no benefit. Use rayon for parallel compression. 3. Async — Five concurrent I/O waits. tokio::join! runs all five queries simultaneously. 4. Sync/threads — CPU-bound, latency-sensitive. Async's cooperative scheduling could introduce frame jitter. Key Takeaways — Why Async is Different - Rust futures are lazy — they do nothing until polled by an executor - There is no built-in runtime — you choose (or build) your own - Async is a zero-cost compilation strategy that produces state machines - Async shines for I/O-bound concurrency; for CPU-bound work, use threads or rayon See also: Ch 2 — The Future Trait for the trait that makes this all work, Ch 7 — Executors and Runtimes for choosing your runtime",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": "Most languages with async/await hide the machinery. C# has the CLR thread pool. JavaScript has the event loop. Go has goroutines and a scheduler built into the runtime. Python has asyncio.",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "1-why-async-is-different-in-rust-",
+      "text": "1. Why Async is Different in Rust 🟢"
+    },
+    {
+      "depth": 2,
+      "slug": "the-fundamental-difference",
+      "text": "The Fundamental Difference"
+    },
+    {
+      "depth": 3,
+      "slug": "three-key-properties-of-rust-async",
+      "text": "Three Key Properties of Rust Async"
+    },
+    {
+      "depth": 3,
+      "slug": "no-built-in-runtime",
+      "text": "No Built-In Runtime"
+    },
+    {
+      "depth": 3,
+      "slug": "lazy-futures-vs-eager-tasks",
+      "text": "Lazy Futures vs Eager Tasks"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-async-and-when-not-to",
+      "text": "When to Use Async (and When Not To)"
+    },
+    {
+      "depth": 3,
+      "slug": "when-async-can-be-slower",
+      "text": "When Async Can Be Slower"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-when-would-you-use-async",
+      "text": "Exercise: When Would You Use Async?"
+    }
+  ],
+  "localLinks": [
+    "/books/async-book/ch02-the-future-trait",
+    "/books/async-book/ch07-executors-and-runtimes"
+  ],
+  "mermaidCount": 2,
+  "order": 2,
+  "partTitle": "Part I: How Async Works",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 2,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-fundamental-difference",
+      "text": "The Fundamental Difference"
+    },
+    {
+      "depth": 3,
+      "slug": "three-key-properties-of-rust-async",
+      "text": "Three Key Properties of Rust Async"
+    },
+    {
+      "depth": 3,
+      "slug": "no-built-in-runtime",
+      "text": "No Built-In Runtime"
+    },
+    {
+      "depth": 3,
+      "slug": "lazy-futures-vs-eager-tasks",
+      "text": "Lazy Futures vs Eager Tasks"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-async-and-when-not-to",
+      "text": "When to Use Async (and When Not To)"
+    },
+    {
+      "depth": 3,
+      "slug": "when-async-can-be-slower",
+      "text": "When Async Can Be Slower"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-when-would-you-use-async",
+      "text": "Exercise: When Would You Use Async?"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "async-book/src/ch01-why-async-is-different-in-rust.md",
+  "summaryLabel": "1. Why Async is Different in Rust",
+  "title": "Why Async is Different in Rust",
+  "titleRaw": "1. Why Async is Different in Rust 🟢",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [
+    "Why Rust has no built-in async runtime (and what that means for you)",
+    "The three key properties: lazy execution, no runtime, zero-cost abstraction",
+    "When async is the right tool (and when it's slower)",
+    "How Rust's model compares to C#, Go, Python, and JavaScript"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 726
+}

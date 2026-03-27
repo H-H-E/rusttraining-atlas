@@ -1,0 +1,293 @@
+{
+  "bookSlug": "engineering-book",
+  "bookTitle": "Rust Engineering Practices — Beyond cargo build",
+  "chapterId": "engineering-book:ch09-no-std-and-feature-verification",
+  "chapterSlug": "ch09-no-std-and-feature-verification",
+  "codeLanguages": [
+    "bash",
+    "toml",
+    "yaml",
+    "text",
+    "rust",
+    "mermaid"
+  ],
+  "content": "# `no_std` and Feature Verification 🔴\n\n> **What you'll learn:**\n> - Verifying feature combinations systematically with `cargo-hack`\n> - The three layers of Rust: `core` vs `alloc` vs `std` and when to use each\n> - Building `no_std` crates with custom panic handlers and allocators\n> - Testing `no_std` code on host and with QEMU\n>\n> **Cross-references:** [Windows & Conditional Compilation](ch10-windows-and-conditional-compilation.md) — the platform half of this topic · [Cross-Compilation](ch02-cross-compilation-one-source-many-target.md) — cross-compiling to ARM and embedded targets · [Miri and Sanitizers](ch05-miri-valgrind-and-sanitizers-verifying-u.md) — verifying `unsafe` code in `no_std` environments · [Build Scripts](ch01-build-scripts-buildrs-in-depth.md) — `cfg` flags emitted by `build.rs`\n\nRust runs everywhere from 8-bit microcontrollers to cloud servers. This chapter\ncovers the foundation: stripping the standard library with `#![no_std]` and\nverifying that your feature combinations actually compile.\n\n### Verifying Feature Combinations with `cargo-hack`\n\n[`cargo-hack`](https://github.com/taiki-e/cargo-hack) tests all feature\ncombinations systematically — essential for crates with `#[cfg(...)]` code:\n\n```bash\n# Install\ncargo install cargo-hack\n\n# Check that every feature compiles individually\ncargo hack check --each-feature --workspace\n\n# The nuclear option: test ALL feature combinations (exponential!)\n# Only practical for crates with <8 features.\ncargo hack check --feature-powerset --workspace\n\n# Practical compromise: test each feature alone + all features + no features\ncargo hack check --each-feature --workspace --no-dev-deps\ncargo check --workspace --all-features\ncargo check --workspace --no-default-features\n```\n\n**Why this matters for the project:**\n\nIf you add platform features (`linux`, `windows`, `direct-ipmi`, `direct-accel-api`),\n`cargo-hack` catches combinations that break:\n\n```toml\n# Example: features that gate platform code\n[features]\ndefault = [\"linux\"]\nlinux = []                          # Linux-specific hardware access\nwindows = [\"dep:windows-sys\"]       # Windows-specific APIs\ndirect-ipmi = []                    # unsafe IPMI ioctl (ch05)\ndirect-accel-api = []                    # unsafe accel-mgmt FFI (ch05)\n```\n\n```bash\n# Verify all features compile in isolation AND together\ncargo hack check --each-feature -p diag_tool\n# Catches: \"feature 'windows' doesn't compile without 'direct-ipmi'\"\n# Catches: \"#[cfg(feature = \\\"linux\\\")] has a typo — it's 'lnux'\"\n```\n\n**CI integration:**\n\n```yaml\n# Add to CI pipeline (fast — just compilation checks)\n- name: Feature matrix check\n  run: cargo hack check --each-feature --workspace --no-dev-deps\n```\n\n> **Rule of thumb**: Run `cargo hack check --each-feature` in CI for any crate\n> with 2+ features. Run `--feature-powerset` only for core library crates with\n> <8 features — it's exponential ($2^n$ combinations).\n\n### `no_std` — When and Why\n\n`#![no_std]` tells the compiler: \"don't link the standard library.\" Your\ncrate can only use `core` (and optionally `alloc`). Why would you want this?\n\n| Scenario | Why `no_std` |\n|----------|-------------|\n| Embedded firmware (ARM Cortex-M, RISC-V) | No OS, no heap, no file system |\n| UEFI diagnostics tool | Pre-boot environment, no OS APIs |\n| Kernel modules | Kernel space can't use userspace `std` |\n| WebAssembly (WASM) | Minimize binary size, no OS dependencies |\n| Bootloaders | Run before any OS exists |\n| Shared library with C interface | Avoid Rust runtime in callers |\n\n**For hardware diagnostics**, `no_std` becomes relevant when building:\n- UEFI-based pre-boot diagnostic tools (before the OS loads)\n- BMC firmware diagnostics (resource-constrained ARM SoCs)\n- Kernel-level PCIe diagnostics (kernel module or eBPF probe)\n\n### `core` vs `alloc` vs `std` — The Three Layers\n\n```text\n┌─────────────────────────────────────────────────────────────┐\n│ std                                                         │\n│  Everything in core + alloc, PLUS:                          │\n│  • File I/O (std::fs, std::io)                              │\n│  • Networking (std::net)                                    │\n│  • Threads (std::thread)                                    │\n│  • Time (std::time)                                         │\n│  • Environment (std::env)                                   │\n│  • Process (std::process)                                   │\n│  • OS-specific (std::os::unix, std::os::windows)            │\n├─────────────────────────────────────────────────────────────┤\n│ alloc          (available with #![no_std] + extern crate    │\n│                 alloc, if you have a global allocator)       │\n│  • String, Vec, Box, Rc, Arc                                │\n│  • BTreeMap, BTreeSet                                       │\n│  • format!() macro                                          │\n│  • Collections and smart pointers that need heap            │\n├─────────────────────────────────────────────────────────────┤\n│ core           (always available, even in #![no_std])        │\n│  • Primitive types (u8, bool, char, etc.)                    │\n│  • Option, Result                                           │\n│  • Iterator, slice, array, str (slices, not String)         │\n│  • Traits: Clone, Copy, Debug, Display, From, Into          │\n│  • Atomics (core::sync::atomic)                             │\n│  • Cell, RefCell (core::cell)  — Pin (core::pin)            │\n│  • core::fmt (formatting without allocation)                │\n│  • core::mem, core::ptr (low-level memory operations)       │\n│  • Math: core::num, basic arithmetic                        │\n└─────────────────────────────────────────────────────────────┘\n```\n\n**What you lose without `std`:**\n- No `HashMap` (requires a hasher — use `BTreeMap` from `alloc`, or `hashbrown`)\n- No `println!()` (requires stdout — use `core::fmt::Write` to a buffer)\n- No `std::error::Error` (stabilized in `core` since Rust 1.81, but many\n  ecosystems haven't migrated)\n- No file I/O, no networking, no threads (unless provided by a platform HAL)\n- No `Mutex` (use `spin::Mutex` or platform-specific locks)\n\n### Building a `no_std` Crate\n\n```rust\n// src/lib.rs — a no_std library crate\n#![no_std]\n\n// Optionally use heap allocation\nextern crate alloc;\nuse alloc::string::String;\nuse alloc::vec::Vec;\nuse core::fmt;\n\n/// Temperature reading from a thermal sensor.\n/// This struct works in any environment — bare metal to Linux.\n#[derive(Clone, Copy, Debug)]\npub struct Temperature {\n    /// Raw sensor value (0.0625°C per LSB for typical I2C sensors)\n    raw: u16,\n}\n\nimpl Temperature {\n    pub const fn from_raw(raw: u16) -> Self {\n        Self { raw }\n    }\n\n    /// Convert to degrees Celsius (fixed-point, no FPU required)\n    pub const fn millidegrees_c(&self) -> i32 {\n        (self.raw as i32) * 625 / 10 // 0.0625°C resolution\n    }\n\n    pub fn degrees_c(&self) -> f32 {\n        self.raw as f32 * 0.0625\n    }\n}\n\nimpl fmt::Display for Temperature {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        let md = self.millidegrees_c();\n        // Handle sign correctly for values between -0.999°C and -0.001°C\n        // where md / 1000 == 0 but the value is negative.\n        if md < 0 && md > -1000 {\n            write!(f, \"-0.{:03}°C\", (-md) % 1000)\n        } else {\n            write!(f, \"{}.{:03}°C\", md / 1000, (md % 1000).abs())\n        }\n    }\n}\n\n/// Parse space-separated temperature values.\n/// Uses alloc — requires a global allocator.\npub fn parse_temperatures(input: &str) -> Vec<Temperature> {\n    input\n        .split_whitespace()\n        .filter_map(|s| s.parse::<u16>().ok())\n        .map(Temperature::from_raw)\n        .collect()\n}\n\n/// Format without allocation — writes directly to a buffer.\n/// Works in `core`-only environments (no alloc, no heap).\npub fn format_temp_into(temp: &Temperature, buf: &mut [u8]) -> usize {\n    use core::fmt::Write;\n    struct SliceWriter<'a> {\n        buf: &'a mut [u8],\n        pos: usize,\n    }\n    impl<'a> Write for SliceWriter<'a> {\n        fn write_str(&mut self, s: &str) -> fmt::Result {\n            let bytes = s.as_bytes();\n            let remaining = self.buf.len() - self.pos;\n            if bytes.len() > remaining {\n                // Buffer full — signal the error instead of silently truncating.\n                // Callers can check the returned pos for partial writes.\n                return Err(fmt::Error);\n            }\n            self.buf[self.pos..self.pos + bytes.len()].copy_from_slice(bytes);\n            self.pos += bytes.len();\n            Ok(())\n        }\n    }\n    let mut w = SliceWriter { buf, pos: 0 };\n    let _ = write!(w, \"{}\", temp);\n    w.pos\n}\n```\n\n```toml\n# Cargo.toml for a no_std crate\n[package]\nname = \"thermal-sensor\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\ndefault = [\"alloc\"]\nalloc = []    # Enable Vec, String, etc.\nstd = []      # Enable full std (implies alloc)\n\n[dependencies]\n# Use no_std-compatible crates\nserde = { version = \"1.0\", default-features = false, features = [\"derive\"] }\n# ↑ default-features = false drops std dependency!\n```\n\n> **Key crate pattern**: Many popular crates (serde, log, rand, embedded-hal)\n> support `no_std` via `default-features = false`. Always check whether a\n> dependency requires `std` before using it in a `no_std` context. Note that\n> some crates (e.g., `regex`) require at least `alloc` and don't work in\n> `core`-only environments.\n\n### Custom Panic Handlers and Allocators\n\nIn `#![no_std]` binaries (not libraries), you must provide a panic handler\nand optionally a global allocator:\n\n```rust\n// src/main.rs — a no_std binary (e.g., UEFI diagnostic)\n#![no_std]\n#![no_main]\n\nextern crate alloc;\n\nuse core::panic::PanicInfo;\n\n// Required: what to do on panic (no stack unwinding available)\n#[panic_handler]\nfn panic(info: &PanicInfo) -> ! {\n    // In embedded: blink an LED, write to UART, hang\n    // In UEFI: write to console, halt\n    // Minimal: just loop forever\n    loop {\n        core::hint::spin_loop();\n    }\n}\n\n// Required if using alloc: provide a global allocator\nuse alloc::alloc::{GlobalAlloc, Layout};\n\nstruct BumpAllocator {\n    // Simple bump allocator for embedded/UEFI\n    // In practice, use a crate like `linked_list_allocator` or `embedded-alloc`\n}\n\n// WARNING: This is a non-functional placeholder! Calling alloc() will return\n// null, causing immediate UB (the global allocator contract requires non-null\n// returns for non-zero-sized allocations). In real code, use an established\n// allocator crate:\n//   - embedded-alloc (embedded targets)\n//   - linked_list_allocator (UEFI / OS kernels)\n//   - talc (general-purpose no_std)\nunsafe impl GlobalAlloc for BumpAllocator {\n    /// # Safety\n    /// Layout must have non-zero size. Returns null (placeholder — will crash).\n    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {\n        // PLACEHOLDER — will crash! Replace with real allocation logic.\n        core::ptr::null_mut()\n    }\n    /// # Safety\n    /// `_ptr` must have been returned by `alloc` with a compatible layout.\n    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {\n        // No-op for bump allocator\n    }\n}\n\n#[global_allocator]\nstatic ALLOCATOR: BumpAllocator = BumpAllocator {};\n\n// Entry point (platform-specific, not fn main)\n// For UEFI: #[entry] or efi_main\n// For embedded: #[cortex_m_rt::entry]\n```\n\n### Testing `no_std` Code\n\nTests run on the host machine, which has `std`. The trick: your library is\n`no_std`, but your test harness uses `std`:\n\n```rust\n// Your crate: #![no_std] in src/lib.rs\n// But tests run under std automatically:\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    // std is available here — println!, assert!, Vec all work\n\n    #[test]\n    fn test_temperature_conversion() {\n        let temp = Temperature::from_raw(800); // 50.0°C\n        assert_eq!(temp.millidegrees_c(), 50000);\n        assert!((temp.degrees_c() - 50.0).abs() < 0.01);\n    }\n\n    #[test]\n    fn test_format_into_buffer() {\n        let temp = Temperature::from_raw(800);\n        let mut buf = [0u8; 32];\n        let len = format_temp_into(&temp, &mut buf);\n        let s = core::str::from_utf8(&buf[..len]).unwrap();\n        assert_eq!(s, \"50.000°C\");\n    }\n}\n```\n\n**Testing on the actual target** (when `std` isn't available at all):\n\n```bash\n# Use defmt-test for on-device testing (embedded ARM)\n# Use uefi-test-runner for UEFI targets\n# Use QEMU for cross-architecture tests without hardware\n\n# Run no_std library tests on host (always works):\ncargo test --lib\n\n# Verify no_std compilation against a no_std target:\ncargo check --target thumbv7em-none-eabihf  # ARM Cortex-M\ncargo check --target riscv32imac-unknown-none-elf  # RISC-V\n```\n\n### `no_std` Decision Tree\n\n```mermaid\nflowchart TD\n    START[\"Does your code need\\nthe standard library?\"] --> NEED_FS{\"File system,\\nnetwork, threads?\"}\n    NEED_FS -->|\"Yes\"| USE_STD[\"Use std\\nNormal application\"]\n    NEED_FS -->|\"No\"| NEED_HEAP{\"Need heap allocation?\\nVec, String, Box\"}\n    NEED_HEAP -->|\"Yes\"| USE_ALLOC[\"#![no_std]\\nextern crate alloc\"]\n    NEED_HEAP -->|\"No\"| USE_CORE[\"#![no_std]\\ncore only\"]\n    \n    USE_ALLOC --> VERIFY[\"cargo-hack\\n--each-feature\"]\n    USE_CORE --> VERIFY\n    USE_STD --> VERIFY\n    VERIFY --> TARGET{\"Target has OS?\"}\n    TARGET -->|\"Yes\"| HOST_TEST[\"cargo test --lib\\nStandard testing\"]\n    TARGET -->|\"No\"| CROSS_TEST[\"QEMU / defmt-test\\nOn-device testing\"]\n    \n    style USE_STD fill:#91e5a3,color:#000\n    style USE_ALLOC fill:#ffd43b,color:#000\n    style USE_CORE fill:#ff6b6b,color:#000\n```\n\n### 🏋️ Exercises\n\n#### 🟡 Exercise 1: Feature Combination Verification\n\nInstall `cargo-hack` and run `cargo hack check --each-feature --workspace` on a project with multiple features. Does it find any broken combinations?\n\n<details>\n<summary>Solution</summary>\n\n```bash\ncargo install cargo-hack\n\n# Check each feature individually\ncargo hack check --each-feature --workspace --no-dev-deps\n\n# If a feature combination fails:\n# error[E0433]: failed to resolve: use of undeclared crate or module `std`\n# → This means a feature gate is missing a #[cfg] guard\n\n# Check all features + no features + each individually:\ncargo hack check --each-feature --workspace\ncargo check --workspace --all-features\ncargo check --workspace --no-default-features\n```\n</details>\n\n#### 🔴 Exercise 2: Build a `no_std` Library\n\nCreate a library crate that compiles with `#![no_std]`. Implement a simple stack-allocated ring buffer. Verify it compiles for `thumbv7em-none-eabihf` (ARM Cortex-M).\n\n<details>\n<summary>Solution</summary>\n\n```rust\n// lib.rs\n#![no_std]\n\npub struct RingBuffer<const N: usize> {\n    data: [u8; N],\n    head: usize,\n    len: usize,\n}\n\nimpl<const N: usize> RingBuffer<N> {\n    pub const fn new() -> Self {\n        Self { data: [0; N], head: 0, len: 0 }\n    }\n\n    pub fn push(&mut self, byte: u8) -> bool {\n        if self.len == N { return false; }\n        let idx = (self.head + self.len) % N;\n        self.data[idx] = byte;\n        self.len += 1;\n        true\n    }\n\n    pub fn pop(&mut self) -> Option<u8> {\n        if self.len == 0 { return None; }\n        let byte = self.data[self.head];\n        self.head = (self.head + 1) % N;\n        self.len -= 1;\n        Some(byte)\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn push_pop() {\n        let mut rb = RingBuffer::<4>::new();\n        assert!(rb.push(1));\n        assert!(rb.push(2));\n        assert_eq!(rb.pop(), Some(1));\n        assert_eq!(rb.pop(), Some(2));\n        assert_eq!(rb.pop(), None);\n    }\n}\n```\n\n```bash\nrustup target add thumbv7em-none-eabihf\ncargo check --target thumbv7em-none-eabihf\n# ✅ Compiles for bare-metal ARM\n```\n</details>\n\n### Key Takeaways\n\n- `cargo-hack --each-feature` is essential for any crate with conditional compilation — run it in CI\n- `core` → `alloc` → `std` are layered: each adds capabilities but requires more runtime support\n- Custom panic handlers and allocators are required for bare-metal `no_std` binaries\n- Test `no_std` libraries on the host with `cargo test --lib` — no hardware needed\n- Run `--feature-powerset` only for core libraries with <8 features — it's $2^n$ combinations\n\n---\n",
+  "contentPlain": "nostd and Feature Verification 🔴 What you'll learn: - Verifying feature combinations systematically with cargo-hack - The three layers of Rust: core vs alloc vs std and when to use each - Building nostd crates with custom panic handlers and allocators - Testing nostd code on host and with QEMU Cross-references: Windows & Conditional Compilation — the platform half of this topic · Cross-Compilation — cross-compiling to ARM and embedded targets · Miri and Sanitizers — verifying unsafe code in nostd environments · Build Scripts — cfg flags emitted by build.rs Rust runs everywhere from 8-bit microcontrollers to cloud servers. This chapter covers the foundation: stripping the standard library with #![nostd] and verifying that your feature combinations actually compile. Verifying Feature Combinations with cargo-hack cargo-hack tests all feature combinations systematically — essential for crates with #[cfg(...)] code: Why this matters for the project: If you add platform features (linux, windows, direct-ipmi, direct-accel-api), cargo-hack catches combinations that break: CI integration: Rule of thumb: Run cargo hack check --each-feature in CI for any crate with 2+ features. Run --feature-powerset only for core library crates with Key crate pattern: Many popular crates (serde, log, rand, embedded-hal) support nostd via default-features = false. Always check whether a dependency requires std before using it in a nostd context. Note that some crates (e.g., regex) require at least alloc and don't work in core-only environments. Custom Panic Handlers and Allocators In #![nostd] binaries (not libraries), you must provide a panic handler and optionally a global allocator: Testing nostd Code Tests run on the host machine, which has std. The trick: your library is nostd, but your test harness uses std: Testing on the actual target (when std isn't available at all): nostd Decision Tree 🏋️ Exercises 🟡 Exercise 1: Feature Combination Verification Install cargo-hack and run cargo hack check --each-feature --workspace on a project with multiple features. Does it find any broken combinations? Solution 🔴 Exercise 2: Build a nostd Library Create a library crate that compiles with #![nostd]. Implement a simple stack-allocated ring buffer. Verify it compiles for thumbv7em-none-eabihf (ARM Cortex-M). Solution Key Takeaways - cargo-hack --each-feature is essential for any crate with conditional compilation — run it in CI - core → alloc → std are layered: each adds capabilities but requires more runtime support - Custom panic handlers and allocators are required for bare-metal nostd binaries - Test nostd libraries on the host with cargo test --lib — no hardware needed - Run --feature-powerset only for core libraries with <8 features — it's $2^n$ combinations ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "advanced",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://github.com/taiki-e/cargo-hack"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "no_std-and-feature-verification-",
+      "text": "no_std and Feature Verification 🔴"
+    },
+    {
+      "depth": 3,
+      "slug": "verifying-feature-combinations-with-cargo-hack",
+      "text": "Verifying Feature Combinations with cargo-hack"
+    },
+    {
+      "depth": 1,
+      "slug": "install",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "check-that-every-feature-compiles-individually",
+      "text": "Check that every feature compiles individually"
+    },
+    {
+      "depth": 1,
+      "slug": "the-nuclear-option-test-all-feature-combinations-exponential",
+      "text": "The nuclear option: test ALL feature combinations (exponential!)"
+    },
+    {
+      "depth": 1,
+      "slug": "only-practical-for-crates-with-8-features",
+      "text": "Only practical for crates with <8 features."
+    },
+    {
+      "depth": 1,
+      "slug": "practical-compromise-test-each-feature-alone--all-features--no-features",
+      "text": "Practical compromise: test each feature alone + all features + no features"
+    },
+    {
+      "depth": 1,
+      "slug": "example-features-that-gate-platform-code",
+      "text": "Example: features that gate platform code"
+    },
+    {
+      "depth": 1,
+      "slug": "verify-all-features-compile-in-isolation-and-together",
+      "text": "Verify all features compile in isolation AND together"
+    },
+    {
+      "depth": 1,
+      "slug": "catches-feature-windows-doesnt-compile-without-direct-ipmi",
+      "text": "Catches: \"feature 'windows' doesn't compile without 'direct-ipmi'\""
+    },
+    {
+      "depth": 1,
+      "slug": "catches-cfgfeature--linux-has-a-typo--its-lnux",
+      "text": "Catches: \"#[cfg(feature = \\\"linux\\\")] has a typo — it's 'lnux'\""
+    },
+    {
+      "depth": 1,
+      "slug": "add-to-ci-pipeline-fast--just-compilation-checks",
+      "text": "Add to CI pipeline (fast — just compilation checks)"
+    },
+    {
+      "depth": 3,
+      "slug": "no_std--when-and-why",
+      "text": "no_std — When and Why"
+    },
+    {
+      "depth": 3,
+      "slug": "core-vs-alloc-vs-std--the-three-layers",
+      "text": "core vs alloc vs std — The Three Layers"
+    },
+    {
+      "depth": 3,
+      "slug": "building-a-no_std-crate",
+      "text": "Building a no_std Crate"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml-for-a-no_std-crate",
+      "text": "Cargo.toml for a no_std crate"
+    },
+    {
+      "depth": 1,
+      "slug": "use-no_std-compatible-crates",
+      "text": "Use no_std-compatible crates"
+    },
+    {
+      "depth": 1,
+      "slug": "-default-features--false-drops-std-dependency",
+      "text": "↑ default-features = false drops std dependency!"
+    },
+    {
+      "depth": 3,
+      "slug": "custom-panic-handlers-and-allocators",
+      "text": "Custom Panic Handlers and Allocators"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-no_std-code",
+      "text": "Testing no_std Code"
+    },
+    {
+      "depth": 1,
+      "slug": "use-defmt-test-for-on-device-testing-embedded-arm",
+      "text": "Use defmt-test for on-device testing (embedded ARM)"
+    },
+    {
+      "depth": 1,
+      "slug": "use-uefi-test-runner-for-uefi-targets",
+      "text": "Use uefi-test-runner for UEFI targets"
+    },
+    {
+      "depth": 1,
+      "slug": "use-qemu-for-cross-architecture-tests-without-hardware",
+      "text": "Use QEMU for cross-architecture tests without hardware"
+    },
+    {
+      "depth": 1,
+      "slug": "run-no_std-library-tests-on-host-always-works",
+      "text": "Run no_std library tests on host (always works):"
+    },
+    {
+      "depth": 1,
+      "slug": "verify-no_std-compilation-against-a-no_std-target",
+      "text": "Verify no_std compilation against a no_std target:"
+    },
+    {
+      "depth": 3,
+      "slug": "no_std-decision-tree",
+      "text": "no_std Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-feature-combination-verification",
+      "text": "🟡 Exercise 1: Feature Combination Verification"
+    },
+    {
+      "depth": 1,
+      "slug": "check-each-feature-individually",
+      "text": "Check each feature individually"
+    },
+    {
+      "depth": 1,
+      "slug": "if-a-feature-combination-fails",
+      "text": "If a feature combination fails:"
+    },
+    {
+      "depth": 1,
+      "slug": "errore0433-failed-to-resolve-use-of-undeclared-crate-or-module-std",
+      "text": "error[E0433]: failed to resolve: use of undeclared crate or module std"
+    },
+    {
+      "depth": 1,
+      "slug": "-this-means-a-feature-gate-is-missing-a-cfg-guard",
+      "text": "→ This means a feature gate is missing a #[cfg] guard"
+    },
+    {
+      "depth": 1,
+      "slug": "check-all-features--no-features--each-individually",
+      "text": "Check all features + no features + each individually:"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-build-a-no_std-library",
+      "text": "🔴 Exercise 2: Build a no_std Library"
+    },
+    {
+      "depth": 1,
+      "slug": "-compiles-for-bare-metal-arm",
+      "text": "✅ Compiles for bare-metal ARM"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/engineering-book/ch10-windows-and-conditional-compilation",
+    "/books/engineering-book/ch02-cross-compilation-one-source-many-target",
+    "/books/engineering-book/ch05-miri-valgrind-and-sanitizers-verifying-u",
+    "/books/engineering-book/ch01-build-scripts-buildrs-in-depth"
+  ],
+  "mermaidCount": 1,
+  "order": 10,
+  "partTitle": "Part III — Harden & Optimize",
+  "pathSlug": "engineering",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 4,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "verifying-feature-combinations-with-cargo-hack",
+      "text": "Verifying Feature Combinations with cargo-hack"
+    },
+    {
+      "depth": 3,
+      "slug": "no_std--when-and-why",
+      "text": "no_std — When and Why"
+    },
+    {
+      "depth": 3,
+      "slug": "core-vs-alloc-vs-std--the-three-layers",
+      "text": "core vs alloc vs std — The Three Layers"
+    },
+    {
+      "depth": 3,
+      "slug": "building-a-no_std-crate",
+      "text": "Building a no_std Crate"
+    },
+    {
+      "depth": 3,
+      "slug": "custom-panic-handlers-and-allocators",
+      "text": "Custom Panic Handlers and Allocators"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-no_std-code",
+      "text": "Testing no_std Code"
+    },
+    {
+      "depth": 3,
+      "slug": "no_std-decision-tree",
+      "text": "no_std Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-feature-combination-verification",
+      "text": "🟡 Exercise 1: Feature Combination Verification"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-build-a-no_std-library",
+      "text": "🔴 Exercise 2: Build a no_std Library"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "engineering-book/src/ch09-no-std-and-feature-verification.md",
+  "summaryLabel": "9. `no_std` and Feature Verification",
+  "title": "no_std and Feature Verification",
+  "titleRaw": "no_std and Feature Verification 🔴",
+  "totalCodeBlockCount": 28,
+  "whatYouWillLearn": [
+    "Verifying feature combinations systematically with cargo-hack",
+    "The three layers of Rust: core vs alloc vs std and when to use each",
+    "Building no_std crates with custom panic handlers and allocators",
+    "Testing no_std code on host and with QEMU"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 423
+}

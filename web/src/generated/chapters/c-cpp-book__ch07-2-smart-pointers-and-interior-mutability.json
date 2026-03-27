@@ -1,0 +1,156 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch07-2-smart-pointers-and-interior-mutability",
+  "chapterSlug": "ch07-2-smart-pointers-and-interior-mutability",
+  "codeLanguages": [
+    "rust",
+    "mermaid",
+    "c"
+  ],
+  "content": "# Rust `Box<T>`\n\n> **What you'll learn:** Rust's smart pointer types — `Box<T>` for heap allocation, `Rc<T>` for shared ownership, and `Cell<T>`/`RefCell<T>` for interior mutability. These build on the ownership and lifetime concepts from the previous sections. You'll also see a brief introduction to `Weak<T>` for breaking reference cycles.\n\n**Why `Box<T>`?** In C, you use `malloc`/`free` for heap allocation. In C++, `std::unique_ptr<T>` wraps `new`/`delete`. Rust's `Box<T>` is the equivalent — a heap-allocated, single-owner pointer that is automatically freed when it goes out of scope. Unlike `malloc`, there's no matching `free` to forget. Unlike `unique_ptr`, there's no use-after-move — the compiler prevents it entirely.\n\n**When to use `Box` vs stack allocation:**\n- The contained type is large and you don't want to copy it on the stack\n- You need a recursive type (e.g., a linked list node that contains itself)\n- You need trait objects (`Box<dyn Trait>`)\n\n- ```Box<T>``` can be use to create a pointer to a heap allocated type. The pointer is always a fixed size regardless of the type of ```<T>```\n```rust\nfn main() {\n    // Creates a pointer to an integer (with value 42) created on the heap\n    let f = Box::new(42);\n    println!(\"{} {}\", *f, f);\n    // Cloning a box creates a new heap allocation\n    let mut g = f.clone();\n    *g = 43;\n    println!(\"{f} {g}\");\n    // g and f go out of scope here and are automatically deallocated\n}\n```\n```mermaid\ngraph LR\n    subgraph \"Stack\"\n        F[\"f: Box&lt;i32&gt;\"]\n        G[\"g: Box&lt;i32&gt;\"]\n    end\n\n    subgraph \"Heap\"\n        HF[\"42\"]\n        HG[\"43\"]\n    end\n\n    F -->|\"owns\"| HF\n    G -->|\"owns (cloned)\"| HG\n\n    style F fill:#51cf66,color:#000,stroke:#333\n    style G fill:#51cf66,color:#000,stroke:#333\n    style HF fill:#91e5a3,color:#000,stroke:#333\n    style HG fill:#91e5a3,color:#000,stroke:#333\n```\n\n## Ownership and Borrowing Visualization\n\n### C/C++ vs Rust: Pointer and Ownership Management\n\n```c\n// C - Manual memory management, potential issues\nvoid c_pointer_problems() {\n    int* ptr1 = malloc(sizeof(int));\n    *ptr1 = 42;\n    \n    int* ptr2 = ptr1;  // Both point to same memory\n    int* ptr3 = ptr1;  // Three pointers to same memory\n    \n    free(ptr1);        // Frees the memory\n    \n    *ptr2 = 43;        // Use after free - undefined behavior!\n    *ptr3 = 44;        // Use after free - undefined behavior!\n}\n```\n\n> **For C++ developers:** Smart pointers help, but don't prevent all issues:\n>\n> ```cpp\n> // C++ - Smart pointers help, but don't prevent all issues\n> void cpp_pointer_issues() {\n>     auto ptr1 = std::make_unique<int>(42);\n>     \n>     // auto ptr2 = ptr1;  // Compile error: unique_ptr not copyable\n>     auto ptr2 = std::move(ptr1);  // OK: ownership transferred\n>     \n>     // But C++ still allows use-after-move:\n>     // std::cout << *ptr1;  // Compiles! But undefined behavior!\n>     \n>     // shared_ptr aliasing:\n>     auto shared1 = std::make_shared<int>(42);\n>     auto shared2 = shared1;  // Both own the data\n>     // Who \"really\" owns it? Neither. Ref count overhead everywhere.\n> }\n> ```\n\n```rust\n// Rust - Ownership system prevents these issues\nfn rust_ownership_safety() {\n    let data = Box::new(42);  // data owns the heap allocation\n    \n    let moved_data = data;    // Ownership transferred to moved_data\n    // data is no longer accessible - compile error if used\n    \n    let borrowed = &moved_data;  // Immutable borrow\n    println!(\"{}\", borrowed);    // Safe to use\n    \n    // moved_data automatically freed when it goes out of scope\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C/C++ Memory Management Issues\"\n        CP1[\"int* ptr1\"] --> CM[\"Heap Memory<br/>value: 42\"]\n        CP2[\"int* ptr2\"] --> CM\n        CP3[\"int* ptr3\"] --> CM\n        CF[\"free(ptr1)\"] --> CM_F[\"[ERROR] Freed Memory\"]\n        CP2 -.->|\"Use after free<br/>Undefined Behavior\"| CM_F\n        CP3 -.->|\"Use after free<br/>Undefined Behavior\"| CM_F\n    end\n    \n    subgraph \"Rust Ownership System\"\n        RO1[\"data: Box<i32>\"] --> RM[\"Heap Memory<br/>value: 42\"]\n        RO1 -.->|\"Move ownership\"| RO2[\"moved_data: Box<i32>\"]\n        RO2 --> RM\n        RO1_X[\"data: [WARNING] MOVED<br/>Cannot access\"]\n        RB[\"&moved_data<br/>Immutable borrow\"] -.->|\"Safe reference\"| RM\n        RD[\"Drop automatically<br/>when out of scope\"] --> RM\n    end\n    \n    style CM_F fill:#ff6b6b,color:#000\n    style CP2 fill:#ff6b6b,color:#000\n    style CP3 fill:#ff6b6b,color:#000\n    style RO1_X fill:#ffa07a,color:#000\n    style RO2 fill:#51cf66,color:#000\n    style RB fill:#91e5a3,color:#000\n    style RD fill:#91e5a3,color:#000\n```\n\n### Borrowing Rules Visualization\n\n```rust\nfn borrowing_rules_example() {\n    let mut data = vec![1, 2, 3, 4, 5];\n    \n    // Multiple immutable borrows - OK\n    let ref1 = &data;\n    let ref2 = &data;\n    println!(\"{:?} {:?}\", ref1, ref2);  // Both can be used\n    \n    // Mutable borrow - exclusive access\n    let ref_mut = &mut data;\n    ref_mut.push(6);\n    // ref1 and ref2 can't be used while ref_mut is active\n    \n    // After ref_mut is done, immutable borrows work again\n    let ref3 = &data;\n    println!(\"{:?}\", ref3);\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"Rust Borrowing Rules\"\n        D[\"mut data: Vec<i32>\"]\n        \n        subgraph \"Phase 1: Multiple Immutable Borrows [OK]\"\n            IR1[\"&data (ref1)\"]\n            IR2[\"&data (ref2)\"]\n            D --> IR1\n            D --> IR2\n            IR1 -.->|\"Read-only access\"| MEM1[\"Memory: [1,2,3,4,5]\"]\n            IR2 -.->|\"Read-only access\"| MEM1\n        end\n        \n        subgraph \"Phase 2: Exclusive Mutable Borrow [OK]\"\n            MR[\"&mut data (ref_mut)\"]\n            D --> MR\n            MR -.->|\"Exclusive read/write\"| MEM2[\"Memory: [1,2,3,4,5,6]\"]\n            BLOCK[\"[ERROR] Other borrows blocked\"]\n        end\n        \n        subgraph \"Phase 3: Immutable Borrows Again [OK]\"\n            IR3[\"&data (ref3)\"]\n            D --> IR3\n            IR3 -.->|\"Read-only access\"| MEM3[\"Memory: [1,2,3,4,5,6]\"]\n        end\n    end\n    \n    subgraph \"What C/C++ Allows (Dangerous)\"\n        CP[\"int* ptr\"]\n        CP2[\"int* ptr2\"]\n        CP3[\"int* ptr3\"]\n        CP --> CMEM[\"Same Memory\"]\n        CP2 --> CMEM\n        CP3 --> CMEM\n        RACE[\"[ERROR] Data races possible<br/>[ERROR] Use after free possible\"]\n    end\n    \n    style MEM1 fill:#91e5a3,color:#000\n    style MEM2 fill:#91e5a3,color:#000\n    style MEM3 fill:#91e5a3,color:#000\n    style BLOCK fill:#ffa07a,color:#000\n    style RACE fill:#ff6b6b,color:#000\n    style CMEM fill:#ff6b6b,color:#000\n```\n\n---\n\n## Interior Mutability: `Cell<T>` and `RefCell<T>`\n\nRecall that by default variables are immutable in Rust. Sometimes it's desirable to have most of a type read-only while permitting write access to a single field.\n\n```rust\nstruct Employee {\n    employee_id : u64,   // This must be immutable\n    on_vacation: bool,   // What if we wanted to permit write-access to this field, but make employee_id immutable?\n}\n```\n\n- Recall that Rust permits a *single mutable* reference to a variable and any number of *immutable* references — enforced at *compile-time*\n- What if we wanted to pass an *immutable* vector of employees, *but* allow the `on_vacation` field to be updated, while ensuring `employee_id` cannot be mutated?\n\n### `Cell<T>` — interior mutability for Copy types\n\n- `Cell<T>` provides **interior mutability**, i.e., write access to specific elements of references that are otherwise read-only\n- Works by copying values in and out (requires `T: Copy` for `.get()`)\n\n### `RefCell<T>` — interior mutability with runtime borrow checking\n\n- `RefCell<T>` provides a variation that works with references\n    - Enforces Rust borrow-checks at **runtime** instead of compile-time\n    - Allows a single *mutable* borrow, but **panics** if there are any other references outstanding\n    - Use `.borrow()` for immutable access and `.borrow_mut()` for mutable access\n\n### When to Choose `Cell` vs `RefCell`\n\n| Criterion | `Cell<T>` | `RefCell<T>` |\n|-----------|-----------|-------------|\n| Works with | `Copy` types (integers, bools, floats) | Any type (`String`, `Vec`, structs) |\n| Access pattern | Copies values in/out (`.get()`, `.set()`) | Borrows in place (`.borrow()`, `.borrow_mut()`) |\n| Failure mode | Cannot fail — no runtime checks | **Panics** if you borrow mutably while another borrow is active |\n| Overhead | Zero — just copies bytes | Small — tracks borrow state at runtime |\n| Use when | You need a mutable flag, counter, or small value inside an immutable struct | You need to mutate a `String`, `Vec`, or complex type inside an immutable struct |\n\n---\n\n## Shared Ownership: `Rc<T>`\n\n`Rc<T>` allows reference-counted shared ownership of *immutable* data. What if we wanted to store the same `Employee` in multiple places without copying?\n\n```rust\n#[derive(Debug)]\nstruct Employee {\n    employee_id: u64,\n}\nfn main() {\n    let mut us_employees = vec![];\n    let mut all_global_employees = Vec::<Employee>::new();\n    let employee = Employee { employee_id: 42 };\n    us_employees.push(employee);\n    // Won't compile — employee was already moved\n    //all_global_employees.push(employee);\n}\n```\n\n`Rc<T>` solves the problem by allowing shared *immutable* access:\n- The contained type is automatically dereferenced\n- The type is dropped when the reference count goes to 0\n\n```rust\nuse std::rc::Rc;\n#[derive(Debug)]\nstruct Employee {employee_id: u64}\nfn main() {\n    let mut us_employees = vec![];\n    let mut all_global_employees = vec![];\n    let employee = Employee { employee_id: 42 };\n    let employee_rc = Rc::new(employee);\n    us_employees.push(employee_rc.clone());\n    all_global_employees.push(employee_rc.clone());\n    let employee_one = all_global_employees.get(0); // Shared immutable reference\n    for e in us_employees {\n        println!(\"{}\", e.employee_id);  // Shared immutable reference\n    }\n    println!(\"{employee_one:?}\");\n}\n```\n\n> **For C++ developers: Smart Pointer Mapping**\n>\n> | C++ Smart Pointer | Rust Equivalent | Key Difference |\n> |---|---|---|\n> | `std::unique_ptr<T>` | `Box<T>` | Rust's version is the default — move is language-level, not opt-in |\n> | `std::shared_ptr<T>` | `Rc<T>` (single-thread) / `Arc<T>` (multi-thread) | No atomic overhead for `Rc`; use `Arc` only when sharing across threads |\n> | `std::weak_ptr<T>` | `Weak<T>` (from `Rc::downgrade()` or `Arc::downgrade()`) | Same purpose: break reference cycles |\n>\n> **Key distinction**: In C++, you *choose* to use smart pointers. In Rust, owned values (`T`) and borrowing (`&T`) cover most use cases — reach for `Box`/`Rc`/`Arc` only when you need heap allocation or shared ownership.\n\n### Breaking Reference Cycles with `Weak<T>`\n\n`Rc<T>` uses reference counting — if two `Rc` values point to each other, neither will ever be dropped (a cycle). `Weak<T>` solves this:\n\n```rust\nuse std::rc::{Rc, Weak};\n\nstruct Node {\n    value: i32,\n    parent: Option<Weak<Node>>,  // Weak reference — doesn't prevent drop\n}\n\nfn main() {\n    let parent = Rc::new(Node { value: 1, parent: None });\n    let child = Rc::new(Node {\n        value: 2,\n        parent: Some(Rc::downgrade(&parent)),  // Weak ref to parent\n    });\n\n    // To use a Weak, try to upgrade it — returns Option<Rc<T>>\n    if let Some(parent_rc) = child.parent.as_ref().unwrap().upgrade() {\n        println!(\"Parent value: {}\", parent_rc.value);\n    }\n    println!(\"Parent strong count: {}\", Rc::strong_count(&parent)); // 1, not 2\n}\n```\n\n> `Weak<T>` is covered in more depth in [Avoiding Excessive clone()](ch17-1-avoiding-excessive-clone.md). For now, the key takeaway: **use `Weak` for \"back-references\" in tree/graph structures to avoid memory leaks.**\n\n---\n\n## Combining `Rc` with Interior Mutability\n\nThe real power emerges when you combine `Rc<T>` (shared ownership) with `Cell<T>` or `RefCell<T>` (interior mutability). This lets multiple owners **read and modify** shared data:\n\n| Pattern | Use case |\n|---------|----------|\n| `Rc<RefCell<T>>` | Shared, mutable data (single-threaded) |\n| `Arc<Mutex<T>>` | Shared, mutable data (multi-threaded — see [ch13](ch13-concurrency.md)) |\n| `Rc<Cell<T>>` | Shared, mutable Copy types (simple flags, counters) |\n\n---\n\n# Exercise: Shared ownership and interior mutability\n\n🟡 **Intermediate**\n\n- **Part 1 (Rc)**: Create an `Employee` struct with `employee_id: u64` and `name: String`. Place it in an `Rc<Employee>` and clone it into two separate `Vec`s (`us_employees` and `global_employees`). Print from both vectors to show they share the same data.\n- **Part 2 (Cell)**: Add an `on_vacation: Cell<bool>` field to `Employee`. Pass an immutable `&Employee` reference to a function and toggle `on_vacation` from inside that function — without making the reference mutable.\n- **Part 3 (RefCell)**: Replace `name: String` with `name: RefCell<String>` and write a function that appends a suffix to the employee's name through an `&Employee` (immutable reference).\n\n**Starter code:**\n```rust\nuse std::cell::{Cell, RefCell};\nuse std::rc::Rc;\n\n#[derive(Debug)]\nstruct Employee {\n    employee_id: u64,\n    name: RefCell<String>,\n    on_vacation: Cell<bool>,\n}\n\nfn toggle_vacation(emp: &Employee) {\n    // TODO: Flip on_vacation using Cell::set()\n}\n\nfn append_title(emp: &Employee, title: &str) {\n    // TODO: Borrow name mutably via RefCell and push_str the title\n}\n\nfn main() {\n    // TODO: Create an employee, wrap in Rc, clone into two Vecs,\n    // call toggle_vacation and append_title, print results\n}\n```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nuse std::cell::{Cell, RefCell};\nuse std::rc::Rc;\n\n#[derive(Debug)]\nstruct Employee {\n    employee_id: u64,\n    name: RefCell<String>,\n    on_vacation: Cell<bool>,\n}\n\nfn toggle_vacation(emp: &Employee) {\n    emp.on_vacation.set(!emp.on_vacation.get());\n}\n\nfn append_title(emp: &Employee, title: &str) {\n    emp.name.borrow_mut().push_str(title);\n}\n\nfn main() {\n    let emp = Rc::new(Employee {\n        employee_id: 42,\n        name: RefCell::new(\"Alice\".to_string()),\n        on_vacation: Cell::new(false),\n    });\n\n    let mut us_employees = vec![];\n    let mut global_employees = vec![];\n    us_employees.push(Rc::clone(&emp));\n    global_employees.push(Rc::clone(&emp));\n\n    // Toggle vacation through an immutable reference\n    toggle_vacation(&emp);\n    println!(\"On vacation: {}\", emp.on_vacation.get()); // true\n\n    // Append title through an immutable reference\n    append_title(&emp, \", Sr. Engineer\");\n    println!(\"Name: {}\", emp.name.borrow()); // \"Alice, Sr. Engineer\"\n\n    // Both Vecs see the same data (Rc shares ownership)\n    println!(\"US: {:?}\", us_employees[0].name.borrow());\n    println!(\"Global: {:?}\", global_employees[0].name.borrow());\n    println!(\"Rc strong count: {}\", Rc::strong_count(&emp));\n}\n// Output:\n// On vacation: true\n// Name: Alice, Sr. Engineer\n// US: \"Alice, Sr. Engineer\"\n// Global: \"Alice, Sr. Engineer\"\n// Rc strong count: 3\n```\n\n</details>\n",
+  "contentPlain": "Rust Box What you'll learn: Rust's smart pointer types — Box for heap allocation, Rc for shared ownership, and Cell /RefCell for interior mutability. These build on the ownership and lifetime concepts from the previous sections. You'll also see a brief introduction to Weak for breaking reference cycles. Why Box ? In C, you use malloc/free for heap allocation. In C++, std::uniqueptr wraps new/delete. Rust's Box is the equivalent — a heap-allocated, single-owner pointer that is automatically freed when it goes out of scope. Unlike malloc, there's no matching free to forget. Unlike uniqueptr, there's no use-after-move — the compiler prevents it entirely. When to use Box vs stack allocation: - The contained type is large and you don't want to copy it on the stack - You need a recursive type (e.g., a linked list node that contains itself) - You need trait objects (Box ) - can be use to create a pointer to a heap allocated type. The pointer is always a fixed size regardless of the type of Ownership and Borrowing Visualization C/C++ vs Rust: Pointer and Ownership Management For C++ developers: Smart pointers help, but don't prevent all issues: Borrowing Rules Visualization --- Interior Mutability: Cell and RefCell Recall that by default variables are immutable in Rust. Sometimes it's desirable to have most of a type read-only while permitting write access to a single field. - Recall that Rust permits a single mutable reference to a variable and any number of immutable references — enforced at compile-time - What if we wanted to pass an immutable vector of employees, but allow the onvacation field to be updated, while ensuring employeeid cannot be mutated? Cell — interior mutability for Copy types - Cell provides interior mutability, i.e., write access to specific elements of references that are otherwise read-only - Works by copying values in and out (requires T: Copy for .get()) RefCell — interior mutability with runtime borrow checking - RefCell provides a variation that works with references - Enforces Rust borrow-checks at runtime instead of compile-time - Allows a single mutable borrow, but panics if there are any other references outstanding - Use .borrow() for immutable access and .borrowmut() for mutable access When to Choose Cell vs RefCell | Criterion | Cell | RefCell | |-----------|-----------|-------------| | Works with | Copy types (integers, bools, floats) | Any type (String, Vec, structs) | | Access pattern | Copies values in/out (.get(), .set()) | Borrows in place (.borrow(), .borrowmut()) | | Failure mode | Cannot fail — no runtime checks | Panics if you borrow mutably while another borrow is active | | Overhead | Zero — just copies bytes | Small — tracks borrow state at runtime | | Use when | You need a mutable flag, counter, or small value inside an immutable struct | You need to mutate a String, Vec, or complex type inside an immutable struct | --- Shared Ownership: Rc Rc allows reference-counted shared ownership of immutable data. What if we wanted to store the same Employee in multiple places without copying? Rc solves the problem by allowing shared immutable access: - The contained type is automatically dereferenced - The type is dropped when the reference count goes to 0 For C++ developers: Smart Pointer Mapping | C++ Smart Pointer | Rust Equivalent | Key Difference | |---|---|---| | std::uniqueptr | Box | Rust's version is the default — move is language-level, not opt-in | | std::sharedptr | Rc (single-thread) / Arc (multi-thread) | No atomic overhead for Rc; use Arc only when sharing across threads | | std::weakptr | Weak (from Rc::downgrade() or Arc::downgrade()) | Same purpose: break reference cycles | Key distinction: In C++, you choose to use smart pointers. In Rust, owned values (T) and borrowing (&T) cover most use cases — reach for Box/Rc/Arc only when you need heap allocation or shared ownership. Breaking Reference Cycles with Weak Rc uses reference counting — if two Rc values point to each other, neither will ever be dropped (a cycle). Weak solves this: Weak is covered in more depth in Avoiding Excessive clone(). For now, the key takeaway: use Weak for \"back-references\" in tree/graph structures to avoid memory leaks. --- Combining Rc with Interior Mutability The real power emerges when you combine Rc (shared ownership) with Cell or RefCell (interior mutability). This lets multiple owners read and modify shared data: | Pattern | Use case | |---------|----------| | Rc > | Shared, mutable data (single-threaded) | | Arc > | Shared, mutable data (multi-threaded — see ch13) | | Rc > | Shared, mutable Copy types (simple flags, counters) | --- Exercise: Shared ownership and interior mutability 🟡 Intermediate - Part 1 (Rc): Create an Employee struct with employeeid: u64 and name: String. Place it in an Rc and clone it into two separate Vecs (usemployees and globalemployees). Print from both vectors to show they share the same data. - Part 2 (Cell): Add an onvacation: Cell field to Employee. Pass an immutable &Employee reference to a function and toggle onvacation from inside that function — without making the reference mutable. - Part 3 (RefCell): Replace name: String with name: RefCell and write a function that appends a suffix to the employee's name through an &Employee (immutable reference). Starter code: Solution (click to expand)",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "Why Box<T>? In C, you use malloc/free for heap allocation. In C++, std::unique_ptr<T> wraps new/delete. Rust's Box<T> is the equivalent — a heap-allocated, single-owner pointer that is automatically freed when it goes ou",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-boxt",
+      "text": "Rust Box<T>"
+    },
+    {
+      "depth": 2,
+      "slug": "ownership-and-borrowing-visualization",
+      "text": "Ownership and Borrowing Visualization"
+    },
+    {
+      "depth": 3,
+      "slug": "cc-vs-rust-pointer-and-ownership-management",
+      "text": "C/C++ vs Rust: Pointer and Ownership Management"
+    },
+    {
+      "depth": 3,
+      "slug": "borrowing-rules-visualization",
+      "text": "Borrowing Rules Visualization"
+    },
+    {
+      "depth": 2,
+      "slug": "interior-mutability-cellt-and-refcellt",
+      "text": "Interior Mutability: Cell<T> and RefCell<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "cellt--interior-mutability-for-copy-types",
+      "text": "Cell<T> — interior mutability for Copy types"
+    },
+    {
+      "depth": 3,
+      "slug": "refcellt--interior-mutability-with-runtime-borrow-checking",
+      "text": "RefCell<T> — interior mutability with runtime borrow checking"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-choose-cell-vs-refcell",
+      "text": "When to Choose Cell vs RefCell"
+    },
+    {
+      "depth": 2,
+      "slug": "shared-ownership-rct",
+      "text": "Shared Ownership: Rc<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "breaking-reference-cycles-with-weakt",
+      "text": "Breaking Reference Cycles with Weak<T>"
+    },
+    {
+      "depth": 2,
+      "slug": "combining-rc-with-interior-mutability",
+      "text": "Combining Rc with Interior Mutability"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-shared-ownership-and-interior-mutability",
+      "text": "Exercise: Shared ownership and interior mutability"
+    }
+  ],
+  "localLinks": [
+    "/books/c-cpp-book/ch17-1-avoiding-excessive-clone",
+    "/books/c-cpp-book/ch13-concurrency"
+  ],
+  "mermaidCount": 3,
+  "order": 11,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 4,
+  "rustBlockCount": 9,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "ownership-and-borrowing-visualization",
+      "text": "Ownership and Borrowing Visualization"
+    },
+    {
+      "depth": 3,
+      "slug": "cc-vs-rust-pointer-and-ownership-management",
+      "text": "C/C++ vs Rust: Pointer and Ownership Management"
+    },
+    {
+      "depth": 3,
+      "slug": "borrowing-rules-visualization",
+      "text": "Borrowing Rules Visualization"
+    },
+    {
+      "depth": 2,
+      "slug": "interior-mutability-cellt-and-refcellt",
+      "text": "Interior Mutability: Cell<T> and RefCell<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "cellt--interior-mutability-for-copy-types",
+      "text": "Cell<T> — interior mutability for Copy types"
+    },
+    {
+      "depth": 3,
+      "slug": "refcellt--interior-mutability-with-runtime-borrow-checking",
+      "text": "RefCell<T> — interior mutability with runtime borrow checking"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-choose-cell-vs-refcell",
+      "text": "When to Choose Cell vs RefCell"
+    },
+    {
+      "depth": 2,
+      "slug": "shared-ownership-rct",
+      "text": "Shared Ownership: Rc<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "breaking-reference-cycles-with-weakt",
+      "text": "Breaking Reference Cycles with Weak<T>"
+    },
+    {
+      "depth": 2,
+      "slug": "combining-rc-with-interior-mutability",
+      "text": "Combining Rc with Interior Mutability"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "c-cpp-book/src/ch07-2-smart-pointers-and-interior-mutability.md",
+  "summaryLabel": "Smart Pointers and Interior Mutability",
+  "title": "Rust Box<T>",
+  "titleRaw": "Rust Box<T>",
+  "totalCodeBlockCount": 26,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 885
+}

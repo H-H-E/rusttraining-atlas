@@ -1,0 +1,320 @@
+{
+  "bookSlug": "engineering-book",
+  "bookTitle": "Rust Engineering Practices — Beyond cargo build",
+  "chapterId": "engineering-book:ch12-tricks-from-the-trenches",
+  "chapterSlug": "ch12-tricks-from-the-trenches",
+  "codeLanguages": [
+    "yaml",
+    "toml",
+    "bash",
+    "rust"
+  ],
+  "content": "# Tricks from the Trenches 🟡\n\n> **What you'll learn:**\n> - Battle-tested patterns that don't fit neatly into one chapter\n> - Common pitfalls and their fixes — from CI flake to binary bloat\n> - Quick-win techniques you can apply to any Rust project today\n>\n> **Cross-references:** Every chapter in this book — these tricks cut across all topics\n\nThis chapter collects engineering patterns that come up repeatedly in\nproduction Rust codebases. Each trick is self-contained — read them in\nany order.\n\n---\n\n### 1. The `deny(warnings)` Trap\n\n**Problem**: `#![deny(warnings)]` in source code breaks builds when Clippy\nadds new lints — your code that compiled yesterday fails today.\n\n**Fix**: Use `CARGO_ENCODED_RUSTFLAGS` in CI instead of a source-level attribute:\n\n```yaml\n# CI: treat warnings as errors without touching source\nenv:\n  CARGO_ENCODED_RUSTFLAGS: \"-Dwarnings\"\n```\n\nOr use `[workspace.lints]` for finer control:\n\n```toml\n# Cargo.toml\n[workspace.lints.rust]\nunsafe_code = \"deny\"\n\n[workspace.lints.clippy]\nall = { level = \"deny\", priority = -1 }\npedantic = { level = \"warn\", priority = -1 }\n```\n\n> See [Compile-Time Tools, Workspace Lints](ch08-compile-time-and-developer-tools.md) for the full pattern.\n\n---\n\n### 2. Compile Once, Test Everywhere\n\n**Problem**: `cargo test` recompiles when switching between `--lib`, `--doc`,\nand `--test` because they use different profiles.\n\n**Fix**: Use `cargo nextest` for unit/integration tests and run doc-tests\nseparately:\n\n```bash\ncargo nextest run --workspace        # Fast: parallel, cached\ncargo test --workspace --doc         # Doc-tests (nextest can't run these)\n```\n\n> See [Compile-Time Tools](ch08-compile-time-and-developer-tools.md) for `cargo-nextest` setup.\n\n---\n\n### 3. Feature Flag Hygiene\n\n**Problem**: A library crate has `default = [\"std\"]` but nobody tests\n`--no-default-features`. One day an embedded user reports it doesn't compile.\n\n**Fix**: Add `cargo-hack` to CI:\n\n```yaml\n- name: Feature matrix\n  run: |\n    cargo hack check --each-feature --no-dev-deps\n    cargo check --no-default-features\n    cargo check --all-features\n```\n\n> See [`no_std` and Feature Verification](ch09-no-std-and-feature-verification.md) for the full pattern.\n\n---\n\n### 4. The Lock File Debate — Commit or Ignore?\n\n**Rule of thumb:**\n\n| Crate Type | Commit `Cargo.lock`? | Why |\n|------------|---------------------|-----|\n| Binary / application | **Yes** | Reproducible builds |\n| Library | **No** (`.gitignore`) | Let downstream choose versions |\n| Workspace with both | **Yes** | Binary wins |\n\nAdd a CI check to ensure the lock file stays up-to-date:\n\n```yaml\n- name: Check lock file\n  run: cargo update --locked  # Fails if Cargo.lock is stale\n```\n\n---\n\n### 5. Debug Builds with Optimized Dependencies\n\n**Problem**: Debug builds are painfully slow because dependencies (especially\n`serde`, `regex`) aren't optimized.\n\n**Fix**: Optimize deps in dev profile while keeping your code unoptimized\nfor fast recompilation:\n\n```toml\n# Cargo.toml\n[profile.dev.package.\"*\"]\nopt-level = 2  # Optimize all dependencies in dev mode\n```\n\nThis slows the first build slightly but makes runtime dramatically faster\nduring development. Particularly impactful for database-backed services and\nparsers.\n\n> See [Release Profiles](ch07-release-profiles-and-binary-size.md) for per-crate profile overrides.\n\n---\n\n### 6. CI Cache Thrashing\n\n**Problem**: `Swatinem/rust-cache@v2` saves a new cache on every PR, bloating\nstorage and slowing restore times.\n\n**Fix**: Only save cache from `main`, restore from anywhere:\n\n```yaml\n- uses: Swatinem/rust-cache@v2\n  with:\n    save-if: ${{ github.ref == 'refs/heads/main' }}\n```\n\nFor workspaces with multiple binaries, add a `shared-key`:\n\n```yaml\n- uses: Swatinem/rust-cache@v2\n  with:\n    shared-key: \"ci-${{ matrix.target }}\"\n    save-if: ${{ github.ref == 'refs/heads/main' }}\n```\n\n> See [CI/CD Pipeline](ch11-putting-it-all-together-a-production-cic.md) for the full workflow.\n\n---\n\n### 7. `RUSTFLAGS` vs `CARGO_ENCODED_RUSTFLAGS`\n\n**Problem**: `RUSTFLAGS=\"-Dwarnings\"` applies to *everything* — including\nbuild scripts and proc-macros. A warning in `serde_derive`'s build.rs\nfails your CI.\n\n**Fix**: Use `CARGO_ENCODED_RUSTFLAGS` which only applies to the top-level\ncrate:\n\n```bash\n# BAD — breaks on third-party build script warnings\nRUSTFLAGS=\"-Dwarnings\" cargo build\n\n# GOOD — only affects your crate\nCARGO_ENCODED_RUSTFLAGS=\"-Dwarnings\" cargo build\n\n# ALSO GOOD — workspace lints (Cargo.toml)\n[workspace.lints.rust]\nwarnings = \"deny\"\n```\n\n---\n\n### 8. Reproducible Builds with `SOURCE_DATE_EPOCH`\n\n**Problem**: Embedding `chrono::Utc::now()` in `build.rs` makes builds\nnon-reproducible — every build produces a different binary hash.\n\n**Fix**: Honor `SOURCE_DATE_EPOCH`:\n\n```rust\n// build.rs\nlet timestamp = std::env::var(\"SOURCE_DATE_EPOCH\")\n    .ok()\n    .and_then(|s| s.parse::<i64>().ok())\n    .unwrap_or_else(|| chrono::Utc::now().timestamp());\nprintln!(\"cargo:rustc-env=BUILD_TIMESTAMP={timestamp}\");\n```\n\n> See [Build Scripts](ch01-build-scripts-buildrs-in-depth.md) for the full build.rs patterns.\n\n---\n\n### 9. The `cargo tree` Deduplication Workflow\n\n**Problem**: `cargo tree --duplicates` shows 5 versions of `syn` and 3 of\n`tokio-util`. Compile time is painful.\n\n**Fix**: Systematic deduplication:\n\n```bash\n# Step 1: Find duplicates\ncargo tree --duplicates\n\n# Step 2: Find who pulls the old version\ncargo tree --invert --package syn@1.0.109\n\n# Step 3: Update the culprit\ncargo update -p serde_derive  # Might pull in syn 2.x\n\n# Step 4: If no update available, pin in [patch]\n# [patch.crates-io]\n# old-crate = { git = \"...\", branch = \"syn2-migration\" }\n\n# Step 5: Verify\ncargo tree --duplicates  # Should be shorter\n```\n\n> See [Dependency Management](ch06-dependency-management-and-supply-chain-s.md) for `cargo-deny` and supply chain security.\n\n---\n\n### 10. Pre-Push Smoke Test\n\n**Problem**: You push, CI takes 10 minutes, fails on a formatting issue.\n\n**Fix**: Run the fast checks locally before push:\n\n```toml\n# Makefile.toml (cargo-make)\n[tasks.pre-push]\ndescription = \"Local smoke test before pushing\"\nscript = '''\ncargo fmt --all -- --check\ncargo clippy --workspace --all-targets -- -D warnings\ncargo test --workspace --lib\n'''\n```\n\n```bash\ncargo make pre-push  # < 30 seconds\ngit push\n```\n\nOr use a git pre-push hook:\n\n```bash\n#!/bin/sh\n# .git/hooks/pre-push\ncargo fmt --all -- --check && cargo clippy --workspace -- -D warnings\n```\n\n> See [CI/CD Pipeline](ch11-putting-it-all-together-a-production-cic.md) for `Makefile.toml` patterns.\n\n---\n\n### 🏋️ Exercises\n\n#### 🟢 Exercise 1: Apply Three Tricks\n\nPick three tricks from this chapter and apply them to an existing Rust project. Which had the biggest impact?\n\n<details>\n<summary>Solution</summary>\n\nTypical high-impact combination:\n\n1. **`[profile.dev.package.\"*\"] opt-level = 2`** — Immediate improvement in dev-mode runtime (2-10× faster for parsing-heavy code)\n\n2. **`CARGO_ENCODED_RUSTFLAGS`** — Eliminates false CI failures from third-party warnings\n\n3. **`cargo-hack --each-feature`** — Usually finds at least one broken feature combination in any project with 3+ features\n\n```bash\n# Apply trick 5:\necho '[profile.dev.package.\"*\"]' >> Cargo.toml\necho 'opt-level = 2' >> Cargo.toml\n\n# Apply trick 7 in CI:\n# Replace RUSTFLAGS with CARGO_ENCODED_RUSTFLAGS\n\n# Apply trick 3:\ncargo install cargo-hack\ncargo hack check --each-feature --no-dev-deps\n```\n</details>\n\n#### 🟡 Exercise 2: Deduplicate Your Dependency Tree\n\nRun `cargo tree --duplicates` on a real project. Eliminate at least one duplicate. Measure compile-time before and after.\n\n<details>\n<summary>Solution</summary>\n\n```bash\n# Before\ntime cargo build --release 2>&1 | tail -1\ncargo tree --duplicates | wc -l  # Count duplicate lines\n\n# Find and fix one duplicate\ncargo tree --duplicates\ncargo tree --invert --package <duplicate-crate>@<old-version>\ncargo update -p <parent-crate>\n\n# After\ntime cargo build --release 2>&1 | tail -1\ncargo tree --duplicates | wc -l  # Should be fewer\n\n# Typical result: 5-15% compile time reduction per eliminated\n# duplicate (especially for heavy crates like syn, tokio)\n```\n</details>\n\n### Key Takeaways\n\n- Use `CARGO_ENCODED_RUSTFLAGS` instead of `RUSTFLAGS` to avoid breaking third-party build scripts\n- `[profile.dev.package.\"*\"] opt-level = 2` is the single highest-impact dev experience trick\n- Cache tuning (`save-if` on main only) prevents CI cache bloat on active repositories\n- `cargo tree --duplicates` + `cargo update` is a free compile-time win — do it monthly\n- Run fast checks locally with `cargo make pre-push` to avoid CI round-trip waste\n\n---\n",
+  "contentPlain": "Tricks from the Trenches 🟡 What you'll learn: - Battle-tested patterns that don't fit neatly into one chapter - Common pitfalls and their fixes — from CI flake to binary bloat - Quick-win techniques you can apply to any Rust project today Cross-references: Every chapter in this book — these tricks cut across all topics This chapter collects engineering patterns that come up repeatedly in production Rust codebases. Each trick is self-contained — read them in any order. --- 1. The deny(warnings) Trap Problem: #![deny(warnings)] in source code breaks builds when Clippy adds new lints — your code that compiled yesterday fails today. Fix: Use CARGOENCODEDRUSTFLAGS in CI instead of a source-level attribute: Or use [workspace.lints] for finer control: See Compile-Time Tools, Workspace Lints for the full pattern. --- 2. Compile Once, Test Everywhere Problem: cargo test recompiles when switching between --lib, --doc, and --test because they use different profiles. Fix: Use cargo nextest for unit/integration tests and run doc-tests separately: See Compile-Time Tools for cargo-nextest setup. --- 3. Feature Flag Hygiene Problem: A library crate has default = [\"std\"] but nobody tests --no-default-features. One day an embedded user reports it doesn't compile. Fix: Add cargo-hack to CI: See nostd and Feature Verification for the full pattern. --- 4. The Lock File Debate — Commit or Ignore? Rule of thumb: | Crate Type | Commit Cargo.lock? | Why | |------------|---------------------|-----| | Binary / application | Yes | Reproducible builds | | Library | No (.gitignore) | Let downstream choose versions | | Workspace with both | Yes | Binary wins | Add a CI check to ensure the lock file stays up-to-date: --- 5. Debug Builds with Optimized Dependencies Problem: Debug builds are painfully slow because dependencies (especially serde, regex) aren't optimized. Fix: Optimize deps in dev profile while keeping your code unoptimized for fast recompilation: This slows the first build slightly but makes runtime dramatically faster during development. Particularly impactful for database-backed services and parsers. See Release Profiles for per-crate profile overrides. --- 6. CI Cache Thrashing Problem: Swatinem/rust-cache@v2 saves a new cache on every PR, bloating storage and slowing restore times. Fix: Only save cache from main, restore from anywhere: For workspaces with multiple binaries, add a shared-key: See CI/CD Pipeline for the full workflow. --- 7. RUSTFLAGS vs CARGOENCODEDRUSTFLAGS Problem: RUSTFLAGS=\"-Dwarnings\" applies to everything — including build scripts and proc-macros. A warning in serdederive's build.rs fails your CI. Fix: Use CARGOENCODEDRUSTFLAGS which only applies to the top-level crate: --- 8. Reproducible Builds with SOURCEDATEEPOCH Problem: Embedding chrono::Utc::now() in build.rs makes builds non-reproducible — every build produces a different binary hash. Fix: Honor SOURCEDATEEPOCH: See Build Scripts for the full build.rs patterns. --- 9. The cargo tree Deduplication Workflow Problem: cargo tree --duplicates shows 5 versions of syn and 3 of tokio-util. Compile time is painful. Fix: Systematic deduplication: See Dependency Management for cargo-deny and supply chain security. --- 10. Pre-Push Smoke Test Problem: You push, CI takes 10 minutes, fails on a formatting issue. Fix: Run the fast checks locally before push: Or use a git pre-push hook: See CI/CD Pipeline for Makefile.toml patterns. --- 🏋️ Exercises 🟢 Exercise 1: Apply Three Tricks Pick three tricks from this chapter and apply them to an existing Rust project. Which had the biggest impact? Solution Typical high-impact combination: 1. [profile.dev.package.\"\"] opt-level = 2 — Immediate improvement in dev-mode runtime (2-10× faster for parsing-heavy code) 2. CARGOENCODEDRUSTFLAGS — Eliminates false CI failures from third-party warnings 3. cargo-hack --each-feature — Usually finds at least one broken feature combination in any project with 3+ features 🟡 Exercise 2: Deduplicate Your Dependency Tree Run cargo tree --duplicates on a real project. Eliminate at least one duplicate. Measure compile-time before and after. Solution Key Takeaways - Use CARGOENCODEDRUSTFLAGS instead of RUSTFLAGS to avoid breaking third-party build scripts - [profile.dev.package.\"\"] opt-level = 2 is the single highest-impact dev experience trick - Cache tuning (save-if on main only) prevents CI cache bloat on active repositories - cargo tree --duplicates + cargo update is a free compile-time win — do it monthly - Run fast checks locally with cargo make pre-push to avoid CI round-trip waste ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "tricks-from-the-trenches-",
+      "text": "Tricks from the Trenches 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "1-the-denywarnings-trap",
+      "text": "1. The deny(warnings) Trap"
+    },
+    {
+      "depth": 1,
+      "slug": "ci-treat-warnings-as-errors-without-touching-source",
+      "text": "CI: treat warnings as errors without touching source"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "2-compile-once-test-everywhere",
+      "text": "2. Compile Once, Test Everywhere"
+    },
+    {
+      "depth": 3,
+      "slug": "3-feature-flag-hygiene",
+      "text": "3. Feature Flag Hygiene"
+    },
+    {
+      "depth": 3,
+      "slug": "4-the-lock-file-debate--commit-or-ignore",
+      "text": "4. The Lock File Debate — Commit or Ignore?"
+    },
+    {
+      "depth": 3,
+      "slug": "5-debug-builds-with-optimized-dependencies",
+      "text": "5. Debug Builds with Optimized Dependencies"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml-1",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "6-ci-cache-thrashing",
+      "text": "6. CI Cache Thrashing"
+    },
+    {
+      "depth": 3,
+      "slug": "7-rustflags-vs-cargo_encoded_rustflags",
+      "text": "7. RUSTFLAGS vs CARGO_ENCODED_RUSTFLAGS"
+    },
+    {
+      "depth": 1,
+      "slug": "bad--breaks-on-third-party-build-script-warnings",
+      "text": "BAD — breaks on third-party build script warnings"
+    },
+    {
+      "depth": 1,
+      "slug": "good--only-affects-your-crate",
+      "text": "GOOD — only affects your crate"
+    },
+    {
+      "depth": 1,
+      "slug": "also-good--workspace-lints-cargotoml",
+      "text": "ALSO GOOD — workspace lints (Cargo.toml)"
+    },
+    {
+      "depth": 3,
+      "slug": "8-reproducible-builds-with-source_date_epoch",
+      "text": "8. Reproducible Builds with SOURCE_DATE_EPOCH"
+    },
+    {
+      "depth": 3,
+      "slug": "9-the-cargo-tree-deduplication-workflow",
+      "text": "9. The cargo tree Deduplication Workflow"
+    },
+    {
+      "depth": 1,
+      "slug": "step-1-find-duplicates",
+      "text": "Step 1: Find duplicates"
+    },
+    {
+      "depth": 1,
+      "slug": "step-2-find-who-pulls-the-old-version",
+      "text": "Step 2: Find who pulls the old version"
+    },
+    {
+      "depth": 1,
+      "slug": "step-3-update-the-culprit",
+      "text": "Step 3: Update the culprit"
+    },
+    {
+      "depth": 1,
+      "slug": "step-4-if-no-update-available-pin-in-patch",
+      "text": "Step 4: If no update available, pin in [patch]"
+    },
+    {
+      "depth": 1,
+      "slug": "patchcrates-io",
+      "text": "[patch.crates-io]"
+    },
+    {
+      "depth": 1,
+      "slug": "old-crate---git---branch--syn2-migration-",
+      "text": "old-crate = { git = \"...\", branch = \"syn2-migration\" }"
+    },
+    {
+      "depth": 1,
+      "slug": "step-5-verify",
+      "text": "Step 5: Verify"
+    },
+    {
+      "depth": 3,
+      "slug": "10-pre-push-smoke-test",
+      "text": "10. Pre-Push Smoke Test"
+    },
+    {
+      "depth": 1,
+      "slug": "makefiletoml-cargo-make",
+      "text": "Makefile.toml (cargo-make)"
+    },
+    {
+      "depth": 1,
+      "slug": "githookspre-push",
+      "text": ".git/hooks/pre-push"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-apply-three-tricks",
+      "text": "🟢 Exercise 1: Apply Three Tricks"
+    },
+    {
+      "depth": 1,
+      "slug": "apply-trick-5",
+      "text": "Apply trick 5:"
+    },
+    {
+      "depth": 1,
+      "slug": "apply-trick-7-in-ci",
+      "text": "Apply trick 7 in CI:"
+    },
+    {
+      "depth": 1,
+      "slug": "replace-rustflags-with-cargo_encoded_rustflags",
+      "text": "Replace RUSTFLAGS with CARGO_ENCODED_RUSTFLAGS"
+    },
+    {
+      "depth": 1,
+      "slug": "apply-trick-3",
+      "text": "Apply trick 3:"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-deduplicate-your-dependency-tree",
+      "text": "🟡 Exercise 2: Deduplicate Your Dependency Tree"
+    },
+    {
+      "depth": 1,
+      "slug": "before",
+      "text": "Before"
+    },
+    {
+      "depth": 1,
+      "slug": "find-and-fix-one-duplicate",
+      "text": "Find and fix one duplicate"
+    },
+    {
+      "depth": 1,
+      "slug": "after",
+      "text": "After"
+    },
+    {
+      "depth": 1,
+      "slug": "typical-result-5-15-compile-time-reduction-per-eliminated",
+      "text": "Typical result: 5-15% compile time reduction per eliminated"
+    },
+    {
+      "depth": 1,
+      "slug": "duplicate-especially-for-heavy-crates-like-syn-tokio",
+      "text": "duplicate (especially for heavy crates like syn, tokio)"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/engineering-book/ch08-compile-time-and-developer-tools",
+    "/books/engineering-book/ch09-no-std-and-feature-verification",
+    "/books/engineering-book/ch07-release-profiles-and-binary-size",
+    "/books/engineering-book/ch11-putting-it-all-together-a-production-cic",
+    "/books/engineering-book/ch01-build-scripts-buildrs-in-depth",
+    "/books/engineering-book/ch06-dependency-management-and-supply-chain-s"
+  ],
+  "mermaidCount": 0,
+  "order": 13,
+  "partTitle": "Part IV — Integrate",
+  "pathSlug": "engineering",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 1,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "1-the-denywarnings-trap",
+      "text": "1. The deny(warnings) Trap"
+    },
+    {
+      "depth": 3,
+      "slug": "2-compile-once-test-everywhere",
+      "text": "2. Compile Once, Test Everywhere"
+    },
+    {
+      "depth": 3,
+      "slug": "3-feature-flag-hygiene",
+      "text": "3. Feature Flag Hygiene"
+    },
+    {
+      "depth": 3,
+      "slug": "4-the-lock-file-debate--commit-or-ignore",
+      "text": "4. The Lock File Debate — Commit or Ignore?"
+    },
+    {
+      "depth": 3,
+      "slug": "5-debug-builds-with-optimized-dependencies",
+      "text": "5. Debug Builds with Optimized Dependencies"
+    },
+    {
+      "depth": 3,
+      "slug": "6-ci-cache-thrashing",
+      "text": "6. CI Cache Thrashing"
+    },
+    {
+      "depth": 3,
+      "slug": "7-rustflags-vs-cargo_encoded_rustflags",
+      "text": "7. RUSTFLAGS vs CARGO_ENCODED_RUSTFLAGS"
+    },
+    {
+      "depth": 3,
+      "slug": "8-reproducible-builds-with-source_date_epoch",
+      "text": "8. Reproducible Builds with SOURCE_DATE_EPOCH"
+    },
+    {
+      "depth": 3,
+      "slug": "9-the-cargo-tree-deduplication-workflow",
+      "text": "9. The cargo tree Deduplication Workflow"
+    },
+    {
+      "depth": 3,
+      "slug": "10-pre-push-smoke-test",
+      "text": "10. Pre-Push Smoke Test"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-apply-three-tricks",
+      "text": "🟢 Exercise 1: Apply Three Tricks"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-deduplicate-your-dependency-tree",
+      "text": "🟡 Exercise 2: Deduplicate Your Dependency Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "engineering-book/src/ch12-tricks-from-the-trenches.md",
+  "summaryLabel": "12. Tricks from the Trenches",
+  "title": "Tricks from the Trenches",
+  "titleRaw": "Tricks from the Trenches 🟡",
+  "totalCodeBlockCount": 32,
+  "whatYouWillLearn": [
+    "Battle-tested patterns that don't fit neatly into one chapter",
+    "Common pitfalls and their fixes — from CI flake to binary bloat",
+    "Quick-win techniques you can apply to any Rust project today"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 690
+}

@@ -1,0 +1,76 @@
+{
+  "bookSlug": "type-driven-correctness-book",
+  "bookTitle": "Type-Driven Correctness in Rust",
+  "chapterId": "type-driven-correctness-book:ch10-putting-it-all-together-a-complete-diagn",
+  "chapterSlug": "ch10-putting-it-all-together-a-complete-diagn",
+  "codeLanguages": [],
+  "content": "# Putting It All Together — A Complete Diagnostic Platform 🟡\n\n> **What you'll learn:** How all seven core patterns (ch02–ch09) compose into a single diagnostic workflow — authentication, sessions, typed commands, audit tokens, dimensional results, validated data, and phantom-typed registers — with zero total runtime overhead.\n>\n> **Cross-references:** Every core pattern chapter (ch02–ch09), [ch14](ch14-testing-type-level-guarantees.md) (testing these guarantees)\n\n## Goal\n\nThis chapter combines **seven patterns** from chapters 2–9 into a single, realistic\ndiagnostic workflow. We'll build a server health check that:\n\n1. **Authenticates** (capability token — ch04)\n2. **Opens an IPMI session** (type-state — ch05)\n3. **Sends typed commands** (typed commands — ch02)\n4. **Uses single-use tokens** for audit logging (single-use types — ch03)\n5. **Returns dimensional results** (dimensional analysis — ch06)\n6. **Validates FRU data** (validated boundaries — ch07)\n7. **Reads typed registers** (phantom types — ch09)\n\n```rust,ignore\nuse std::marker::PhantomData;\nuse std::io;\n// ──── Pattern 1: Dimensional Types (ch06) ────\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Celsius(pub f64);\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Rpm(pub f64);\n\n#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]\npub struct Volts(pub f64);\n\n// ──── Pattern 2: Typed Commands (ch02) ────\n\n/// Same trait shape as ch02, using methods (not associated constants)\n/// for consistency. Associated constants (`const NETFN: u8`) are an\n/// equally valid alternative when the value is truly fixed per type.\npub trait IpmiCmd {\n    type Response;\n    fn net_fn(&self) -> u8;\n    fn cmd_byte(&self) -> u8;\n    fn payload(&self) -> Vec<u8>;\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Self::Response>;\n}\n\npub struct ReadTemp { pub sensor_id: u8 }\nimpl IpmiCmd for ReadTemp {\n    type Response = Celsius;   // ← dimensional type!\n    fn net_fn(&self) -> u8 { 0x04 }\n    fn cmd_byte(&self) -> u8 { 0x2D }\n    fn payload(&self) -> Vec<u8> { vec![self.sensor_id] }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Celsius> {\n        if raw.is_empty() {\n            return Err(io::Error::new(io::ErrorKind::InvalidData, \"empty\"));\n        }\n        Ok(Celsius(raw[0] as f64))\n    }\n}\n\npub struct ReadFanSpeed { pub fan_id: u8 }\nimpl IpmiCmd for ReadFanSpeed {\n    type Response = Rpm;\n    fn net_fn(&self) -> u8 { 0x04 }\n    fn cmd_byte(&self) -> u8 { 0x2D }\n    fn payload(&self) -> Vec<u8> { vec![self.fan_id] }\n    fn parse_response(&self, raw: &[u8]) -> io::Result<Rpm> {\n        if raw.len() < 2 {\n            return Err(io::Error::new(io::ErrorKind::InvalidData, \"need 2 bytes\"));\n        }\n        Ok(Rpm(u16::from_le_bytes([raw[0], raw[1]]) as f64))\n    }\n}\n\n// ──── Pattern 3: Capability Token (ch04) ────\n\npub struct AdminToken { _private: () }\n\npub fn authenticate(user: &str, pass: &str) -> Result<AdminToken, &'static str> {\n    if user == \"admin\" && pass == \"secret\" {\n        Ok(AdminToken { _private: () })\n    } else {\n        Err(\"authentication failed\")\n    }\n}\n\n// ──── Pattern 4: Type-State Session (ch05) ────\n\npub struct Idle;\npub struct Active;\n\npub struct Session<State> {\n    host: String,\n    _state: PhantomData<State>,\n}\n\nimpl Session<Idle> {\n    pub fn connect(host: &str) -> Self {\n        Session { host: host.to_string(), _state: PhantomData }\n    }\n\n    pub fn activate(\n        self,\n        _admin: &AdminToken,  // ← requires capability token\n    ) -> Result<Session<Active>, String> {\n        println!(\"Session activated on {}\", self.host);\n        Ok(Session { host: self.host, _state: PhantomData })\n    }\n}\n\nimpl Session<Active> {\n    /// Execute a typed command — only available on Active sessions.\n    /// Returns io::Result to propagate transport errors (consistent with ch02).\n    pub fn execute<C: IpmiCmd>(&mut self, cmd: &C) -> io::Result<C::Response> {\n        let raw_response = self.raw_send(cmd.net_fn(), cmd.cmd_byte(), &cmd.payload())?;\n        cmd.parse_response(&raw_response)\n    }\n\n    fn raw_send(&self, _nf: u8, _cmd: u8, _data: &[u8]) -> io::Result<Vec<u8>> {\n        Ok(vec![42, 0x1E]) // stub: raw IPMI response\n    }\n\n    pub fn close(self) { println!(\"Session closed\"); }\n}\n\n// ──── Pattern 5: Single-Use Audit Token (ch03) ────\n\n/// Each diagnostic run gets a unique audit token.\n/// Not Clone, not Copy — ensures each audit entry is unique.\npub struct AuditToken {\n    run_id: u64,\n}\n\nimpl AuditToken {\n    pub fn issue(run_id: u64) -> Self {\n        AuditToken { run_id }\n    }\n\n    /// Consume the token to write an audit log entry.\n    pub fn log(self, message: &str) {\n        println!(\"[AUDIT run_id={}] {}\", self.run_id, message);\n        // token is consumed — can't log the same run_id twice\n    }\n}\n\n// ──── Pattern 6: Validated Boundary (ch07) ────\n// Simplified from ch07's full ValidFru — only the fields needed for this\n// composite example.  See ch07 for the complete TryFrom<RawFruData> version.\n\npub struct ValidFru {\n    pub board_serial: String,\n    pub product_name: String,\n}\n\nimpl ValidFru {\n    pub fn parse(raw: &[u8]) -> Result<Self, &'static str> {\n        if raw.len() < 8 { return Err(\"FRU too short\"); }\n        if raw[0] != 0x01 { return Err(\"bad FRU version\"); }\n        Ok(ValidFru {\n            board_serial: \"SN12345\".to_string(),  // stub\n            product_name: \"ServerX\".to_string(),\n        })\n    }\n}\n\n// ──── Pattern 7: Phantom-Typed Registers (ch09) ────\n\npub struct Width16;\npub struct Reg<W> { offset: u16, _w: PhantomData<W> }\n\nimpl Reg<Width16> {\n    pub fn read(&self) -> u16 { 0x8086 } // stub\n}\n\npub struct PcieDev {\n    pub vendor_id: Reg<Width16>,\n    pub device_id: Reg<Width16>,\n}\n\nimpl PcieDev {\n    pub fn new() -> Self {\n        PcieDev {\n            vendor_id: Reg { offset: 0x00, _w: PhantomData },\n            device_id: Reg { offset: 0x02, _w: PhantomData },\n        }\n    }\n}\n\n// ──── Composite Workflow ────\n\nfn full_diagnostic() -> Result<(), String> {\n    // 1. Authenticate → get capability token\n    let admin = authenticate(\"admin\", \"secret\")\n        .map_err(|e| e.to_string())?;\n\n    // 2. Connect and activate session (type-state: Idle → Active)\n    let session = Session::connect(\"192.168.1.100\");\n    let mut session = session.activate(&admin)?;  // requires AdminToken\n\n    // 3. Send typed commands (response type matches command)\n    let temp: Celsius = session.execute(&ReadTemp { sensor_id: 0 })\n        .map_err(|e| e.to_string())?;\n    let fan: Rpm = session.execute(&ReadFanSpeed { fan_id: 1 })\n        .map_err(|e| e.to_string())?;\n\n    // Type mismatch would be caught:\n    // let wrong: Volts = session.execute(&ReadTemp { sensor_id: 0 })?;\n    //  ❌ ERROR: expected Celsius, found Volts\n\n    // 4. Read phantom-typed PCIe registers\n    let pcie = PcieDev::new();\n    let vid: u16 = pcie.vendor_id.read();  // guaranteed u16\n\n    // 5. Validate FRU data at the boundary\n    let raw_fru = vec![0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0xFD];\n    let fru = ValidFru::parse(&raw_fru)\n        .map_err(|e| e.to_string())?;\n\n    // 6. Issue single-use audit token\n    let audit = AuditToken::issue(1001);\n\n    // 7. Generate report (all data is typed and validated)\n    let report = format!(\n        \"Server: {} (SN: {}), VID: 0x{:04X}, CPU: {:?}, Fan: {:?}\",\n        fru.product_name, fru.board_serial, vid, temp, fan,\n    );\n\n    // 8. Consume audit token — can't log twice\n    audit.log(&report);\n    // audit.log(\"oops\");  // ❌ use of moved value\n\n    // 9. Close session (type-state: Active → dropped)\n    session.close();\n\n    Ok(())\n}\n```\n\n### What the Compiler Proves\n\n| Bug class | How it's prevented | Pattern |\n|-----------|-------------------|---------|\n| Unauthenticated access | `activate()` requires `&AdminToken` | Capability token |\n| Command in wrong session state | `execute()` only exists on `Session<Active>` | Type-state |\n| Wrong response type | `ReadTemp::Response = Celsius`, fixed by trait | Typed commands |\n| Unit confusion (°C vs RPM) | `Celsius` ≠ `Rpm` ≠ `Volts` | Dimensional types |\n| Register width mismatch | `Reg<Width16>` returns `u16` | Phantom types |\n| Processing unvalidated data | Must call `ValidFru::parse()` first | Validated boundary |\n| Duplicate audit entries | `AuditToken` is consumed on log | Single-use type |\n| Out-of-order power sequencing | Each step requires previous token | Capability tokens (ch04) |\n\n**Total runtime overhead of ALL these guarantees: zero.**\n\nEvery check happens at compile time. The generated assembly is identical to\nhand-written C code with no checks at all — but **C can have bugs, this can't**.\n\n## Key Takeaways\n\n1. **Seven patterns compose seamlessly** — capability tokens, type-state, typed commands, single-use types, dimensional types, validated boundaries, and phantom types all work together.\n2. **The compiler proves eight bug classes impossible** — see the \"What the Compiler Proves\" table above.\n3. **Zero total runtime overhead** — the generated assembly is identical to unchecked C code.\n4. **Each pattern is independently useful** — you don't need all seven; adopt them incrementally.\n5. **The integration chapter is a design template** — use it as a starting point for your own typed diagnostic workflows.\n6. **From IPMI to Redfish at scale** — ch17 and ch18 apply these same seven patterns (plus capability mixins from ch08) to a full Redfish client and server. The IPMI workflow here is the foundation; the Redfish walkthroughs show how the composition scales to production systems with multiple data sources and schema-version constraints.\n\n---\n\n",
+  "contentPlain": "Putting It All Together — A Complete Diagnostic Platform 🟡 What you'll learn: How all seven core patterns (ch02–ch09) compose into a single diagnostic workflow — authentication, sessions, typed commands, audit tokens, dimensional results, validated data, and phantom-typed registers — with zero total runtime overhead. Cross-references: Every core pattern chapter (ch02–ch09), ch14 (testing these guarantees) Goal This chapter combines seven patterns from chapters 2–9 into a single, realistic diagnostic workflow. We'll build a server health check that: 1. Authenticates (capability token — ch04) 2. Opens an IPMI session (type-state — ch05) 3. Sends typed commands (typed commands — ch02) 4. Uses single-use tokens for audit logging (single-use types — ch03) 5. Returns dimensional results (dimensional analysis — ch06) 6. Validates FRU data (validated boundaries — ch07) 7. Reads typed registers (phantom types — ch09) What the Compiler Proves | Bug class | How it's prevented | Pattern | |-----------|-------------------|---------| | Unauthenticated access | activate() requires &AdminToken | Capability token | | Command in wrong session state | execute() only exists on Session | Type-state | | Wrong response type | ReadTemp::Response = Celsius, fixed by trait | Typed commands | | Unit confusion (°C vs RPM) | Celsius ≠ Rpm ≠ Volts | Dimensional types | | Register width mismatch | Reg returns u16 | Phantom types | | Processing unvalidated data | Must call ValidFru::parse() first | Validated boundary | | Duplicate audit entries | AuditToken is consumed on log | Single-use type | | Out-of-order power sequencing | Each step requires previous token | Capability tokens (ch04) | Total runtime overhead of ALL these guarantees: zero. Every check happens at compile time. The generated assembly is identical to hand-written C code with no checks at all — but C can have bugs, this can't. Key Takeaways 1. Seven patterns compose seamlessly — capability tokens, type-state, typed commands, single-use types, dimensional types, validated boundaries, and phantom types all work together. 2. The compiler proves eight bug classes impossible — see the \"What the Compiler Proves\" table above. 3. Zero total runtime overhead — the generated assembly is identical to unchecked C code. 4. Each pattern is independently useful — you don't need all seven; adopt them incrementally. 5. The integration chapter is a design template — use it as a starting point for your own typed diagnostic workflows. 6. From IPMI to Redfish at scale — ch17 and ch18 apply these same seven patterns (plus capability mixins from ch08) to a full Redfish client and server. The IPMI workflow here is the foundation; the Redfish walkthroughs show how the composition scales to production systems with multiple data sources and schema-version constraints. ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "putting-it-all-together--a-complete-diagnostic-platform-",
+      "text": "Putting It All Together — A Complete Diagnostic Platform 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "goal",
+      "text": "Goal"
+    },
+    {
+      "depth": 3,
+      "slug": "what-the-compiler-proves",
+      "text": "What the Compiler Proves"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/type-driven-correctness-book/ch14-testing-type-level-guarantees"
+  ],
+  "mermaidCount": 0,
+  "order": 13,
+  "partTitle": "Part III — Integration & Practice",
+  "pathSlug": "correctness",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "goal",
+      "text": "Goal"
+    },
+    {
+      "depth": 3,
+      "slug": "what-the-compiler-proves",
+      "text": "What the Compiler Proves"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "type-driven-correctness-book/src/ch10-putting-it-all-together-a-complete-diagn.md",
+  "summaryLabel": "12. Putting It All Together — A Complete Diagnostic Platform",
+  "title": "Putting It All Together — A Complete Diagnostic Platform",
+  "titleRaw": "Putting It All Together — A Complete Diagnostic Platform 🟡",
+  "totalCodeBlockCount": 1,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 443
+}

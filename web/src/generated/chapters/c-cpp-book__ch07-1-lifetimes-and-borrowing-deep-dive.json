@@ -1,0 +1,127 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch07-1-lifetimes-and-borrowing-deep-dive",
+  "chapterSlug": "ch07-1-lifetimes-and-borrowing-deep-dive",
+  "codeLanguages": [
+    "rust",
+    "mermaid"
+  ],
+  "content": "# Rust lifetime and borrowing\n\n> **What you'll learn:** How Rust's lifetime system ensures references never dangle — from implicit lifetimes through explicit annotations to the three elision rules that make most code annotation-free. Understanding lifetimes here is essential before moving on to smart pointers in the next section.\n\n- Rust enforces a single mutable reference and any number of immutable references\n    - The lifetime of any reference must be at least as long as the original owning lifetime. These are implicit lifetimes and are inferred by the compiler (see https://doc.rust-lang.org/nomicon/lifetime-elision.html)\n```rust\nfn borrow_mut(x: &mut u32) {\n    *x = 43;\n}\nfn main() {\n    let mut x = 42;\n    let y = &mut x;\n    borrow_mut(y);\n    let _z = &x; // Permitted because the compiler knows y isn't subsequently used\n    //println!(\"{y}\"); // Will not compile if this is uncommented\n    borrow_mut(&mut x); // Permitted because _z isn't used \n    let z = &x; // Ok -- mutable borrow of x ended after borrow_mut() returned\n    println!(\"{z}\");\n}\n```\n\n# Rust lifetime annotations\n- Explicit lifetime annotations are needed when dealing with multiple lifetimes\n    - Lifetimes are denoted with `'` and can be any identifier (`'a`, `'b`, `'static`, etc.)\n    - The compiler needs help when it can't figure out how long references should live\n- **Common scenario**: Function returns a reference, but which input does it come from?\n```rust\n#[derive(Debug)]\nstruct Point {x: u32, y: u32}\n\n// Without lifetime annotation, this won't compile:\n// fn left_or_right(pick_left: bool, left: &Point, right: &Point) -> &Point\n\n// With lifetime annotation - all references share the same lifetime 'a\nfn left_or_right<'a>(pick_left: bool, left: &'a Point, right: &'a Point) -> &'a Point {\n    if pick_left { left } else { right }\n}\n\n// More complex: different lifetimes for inputs\nfn get_x_coordinate<'a, 'b>(p1: &'a Point, _p2: &'b Point) -> &'a u32 {\n    &p1.x  // Return value lifetime tied to p1, not p2\n}\n\nfn main() {\n    let p1 = Point {x: 20, y: 30};\n    let result;\n    {\n        let p2 = Point {x: 42, y: 50};\n        result = left_or_right(true, &p1, &p2);\n        // This works because we use result before p2 goes out of scope\n        println!(\"Selected: {result:?}\");\n    }\n    // This would NOT work - result references p2 which is now gone:\n    // println!(\"After scope: {result:?}\");\n}\n```\n\n# Rust lifetime annotations\n- Lifetime annotations are also needed for references in data structures\n```rust\nuse std::collections::HashMap;\n#[derive(Debug)]\nstruct Point {x: u32, y: u32}\nstruct Lookup<'a> {\n    map: HashMap<u32, &'a Point>,\n}\nfn main() {\n    let p = Point{x: 42, y: 42};\n    let p1 = Point{x: 50, y: 60};\n    let mut m = Lookup {map : HashMap::new()};\n    m.map.insert(0, &p);\n    m.map.insert(1, &p1);\n    {\n        let p3 = Point{x: 60, y:70};\n        //m.map.insert(3, &p3); // Will not compile\n        // p3 is dropped here, but m will outlive\n    }\n    for (k, v) in m.map {\n        println!(\"{v:?}\");\n    }\n    // m is dropped here\n    // p1 and p are dropped here in that order\n} \n```\n\n# Exercise: First word with lifetimes\n\n🟢 **Starter** — practice lifetime elision in action\n\nWrite a function `fn first_word(s: &str) -> &str` that returns the first whitespace-delimited word from a string. Think about why this compiles without explicit lifetime annotations (hint: elision rule #1 and #2).\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nfn first_word(s: &str) -> &str {\n    // The compiler applies elision rules:\n    // Rule 1: input &str gets lifetime 'a → fn first_word(s: &'a str) -> &str\n    // Rule 2: single input lifetime → output gets same → fn first_word(s: &'a str) -> &'a str\n    match s.find(' ') {\n        Some(pos) => &s[..pos],\n        None => s,\n    }\n}\n\nfn main() {\n    let text = \"hello world foo\";\n    let word = first_word(text);\n    println!(\"First word: {word}\");  // \"hello\"\n    \n    let single = \"onlyone\";\n    println!(\"First word: {}\", first_word(single));  // \"onlyone\"\n}\n```\n\n</details>\n\n# Exercise: Slice storage with lifetimes\n\n🟡 **Intermediate** — your first encounter with lifetime annotations\n- Create a structure that stores references to the slice of a ```&str```\n    - Create a long ```&str``` and store references slices from it inside the structure\n    - Write a function that accepts the structure and returns the contained slice\n```rust\n// TODO: Create a structure to store a reference to a slice\nstruct SliceStore {\n\n}\nfn main() {\n    let s = \"This is long string\";\n    let s1 = &s[0..];\n    let s2 = &s[1..2];\n    // let slice = struct SliceStore {...};\n    // let slice2 = struct SliceStore {...};\n}\n```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nstruct SliceStore<'a> {\n    slice: &'a str,\n}\n\nimpl<'a> SliceStore<'a> {\n    fn new(slice: &'a str) -> Self {\n        SliceStore { slice }\n    }\n\n    fn get_slice(&self) -> &'a str {\n        self.slice\n    }\n}\n\nfn main() {\n    let s = \"This is a long string\";\n    let store1 = SliceStore::new(&s[0..4]);   // \"This\"\n    let store2 = SliceStore::new(&s[5..7]);   // \"is\"\n    println!(\"store1: {}\", store1.get_slice());\n    println!(\"store2: {}\", store2.get_slice());\n}\n// Output:\n// store1: This\n// store2: is\n```\n\n</details>\n\n---\n\n## Lifetime Elision Rules Deep Dive\n\nC programmers often ask: \"If lifetimes are so important, why don't most Rust functions\nhave `'a` annotations?\" The answer is **lifetime elision** — the compiler applies three\ndeterministic rules to infer lifetimes automatically.\n\n### The Three Elision Rules\n\nThe Rust compiler applies these rules **in order** to function signatures. If all output\nlifetimes are determined after applying the rules, no annotations are needed.\n\n```mermaid\nflowchart TD\n    A[\"Function signature with references\"] --> R1\n    R1[\"Rule 1: Each input reference<br/>gets its own lifetime<br/><br/>fn f(&str, &str)<br/>→ fn f<'a,'b>(&'a str, &'b str)\"]\n    R1 --> R2\n    R2[\"Rule 2: If exactly ONE input<br/>lifetime, assign it to ALL outputs<br/><br/>fn f(&str) → &str<br/>→ fn f<'a>(&'a str) → &'a str\"]\n    R2 --> R3\n    R3[\"Rule 3: If one input is &self<br/>or &mut self, assign its lifetime<br/>to ALL outputs<br/><br/>fn f(&self, &str) → &str<br/>→ fn f<'a>(&'a self, &str) → &'a str\"]\n    R3 --> CHECK{{\"All output lifetimes<br/>determined?\"}}\n    CHECK -->|\"Yes\"| OK[\"✅ No annotations needed\"]\n    CHECK -->|\"No\"| ERR[\"❌ Compile error:<br/>must annotate manually\"]\n    \n    style OK fill:#91e5a3,color:#000\n    style ERR fill:#ff6b6b,color:#000\n```\n\n### Rule-by-Rule Examples\n\n**Rule 1** — each input reference gets its own lifetime parameter:\n```rust\n// What you write:\nfn first_word(s: &str) -> &str { ... }\n\n// What the compiler sees after Rule 1:\nfn first_word<'a>(s: &'a str) -> &str { ... }\n// Only one input lifetime → Rule 2 applies\n```\n\n**Rule 2** — single input lifetime propagates to all outputs:\n```rust\n// After Rule 2:\nfn first_word<'a>(s: &'a str) -> &'a str { ... }\n// ✅ All output lifetimes determined — no annotation needed!\n```\n\n**Rule 3** — `&self` lifetime propagates to outputs:\n```rust\n// What you write:\nimpl SliceStore<'_> {\n    fn get_slice(&self) -> &str { self.slice }\n}\n\n// What the compiler sees after Rules 1 + 3:\nimpl SliceStore<'_> {\n    fn get_slice<'a>(&'a self) -> &'a str { self.slice }\n}\n// ✅ No annotation needed — &self lifetime used for output\n```\n\n**When elision fails** — you must annotate:\n```rust\n// Two input references, no &self → Rules 2 and 3 don't apply\n// fn longest(a: &str, b: &str) -> &str  ← WON'T COMPILE\n\n// Fix: tell the compiler which input the output borrows from\nfn longest<'a>(a: &'a str, b: &'a str) -> &'a str {\n    if a.len() >= b.len() { a } else { b }\n}\n```\n\n### C Programmer Mental Model\n\nIn C, every pointer is independent — the programmer mentally tracks which allocation\neach pointer refers to, and the compiler trusts you completely. In Rust, lifetimes make\nthis tracking **explicit and compiler-verified**:\n\n| C | Rust | What happens |\n|---|------|-------------|\n| `char* get_name(struct User* u)` | `fn get_name(&self) -> &str` | Rule 3 elides: output borrows from `self` |\n| `char* concat(char* a, char* b)` | `fn concat<'a>(a: &'a str, b: &'a str) -> &'a str` | Must annotate — two inputs |\n| `void process(char* in, char* out)` | `fn process(input: &str, output: &mut String)` | No output reference — no lifetime needed |\n| `char* buf; /* who owns this? */` | Compile error if lifetime is wrong | Compiler catches dangling pointers |\n\n### The `'static` Lifetime\n\n`'static` means the reference is valid for the **entire program duration**. It's the\nRust equivalent of a C global or string literal:\n\n```rust\n// String literals are always 'static — they live in the binary's read-only section\nlet s: &'static str = \"hello\";  // Same as: static const char* s = \"hello\"; in C\n\n// Constants are also 'static\nstatic GREETING: &str = \"hello\";\n\n// Common in trait bounds for thread spawning:\nfn spawn<F: FnOnce() + Send + 'static>(f: F) { /* ... */ }\n// 'static here means: \"the closure must not borrow any local variables\"\n// (either move them in, or use only 'static data)\n```\n\n### Exercise: Predict the Elision\n\n🟡 **Intermediate**\n\nFor each function signature below, predict whether the compiler can elide lifetimes.\nIf not, add the necessary annotations:\n\n```rust\n// 1. Can the compiler elide?\nfn trim_prefix(s: &str) -> &str { &s[1..] }\n\n// 2. Can the compiler elide?\nfn pick(flag: bool, a: &str, b: &str) -> &str {\n    if flag { a } else { b }\n}\n\n// 3. Can the compiler elide?\nstruct Parser { data: String }\nimpl Parser {\n    fn next_token(&self) -> &str { &self.data[..5] }\n}\n\n// 4. Can the compiler elide?\nfn split_at(s: &str, pos: usize) -> (&str, &str) {\n    (&s[..pos], &s[pos..])\n}\n```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust,ignore\n// 1. YES — Rule 1 gives 'a to s, Rule 2 propagates to output\nfn trim_prefix(s: &str) -> &str { &s[1..] }\n\n// 2. NO — Two input references, no &self. Must annotate:\nfn pick<'a>(flag: bool, a: &'a str, b: &'a str) -> &'a str {\n    if flag { a } else { b }\n}\n\n// 3. YES — Rule 1 gives 'a to &self, Rule 3 propagates to output\nimpl Parser {\n    fn next_token(&self) -> &str { &self.data[..5] }\n}\n\n// 4. YES — Rule 1 gives 'a to s (only one input reference),\n//    Rule 2 propagates to BOTH outputs. Both slices borrow from s.\nfn split_at(s: &str, pos: usize) -> (&str, &str) {\n    (&s[..pos], &s[pos..])\n}\n```\n\n</details>\n",
+  "contentPlain": "Rust lifetime and borrowing What you'll learn: How Rust's lifetime system ensures references never dangle — from implicit lifetimes through explicit annotations to the three elision rules that make most code annotation-free. Understanding lifetimes here is essential before moving on to smart pointers in the next section. - Rust enforces a single mutable reference and any number of immutable references - The lifetime of any reference must be at least as long as the original owning lifetime. These are implicit lifetimes and are inferred by the compiler (see https://doc.rust-lang.org/nomicon/lifetime-elision.html) Rust lifetime annotations - Explicit lifetime annotations are needed when dealing with multiple lifetimes - Lifetimes are denoted with ' and can be any identifier ('a, 'b, 'static, etc.) - The compiler needs help when it can't figure out how long references should live - Common scenario: Function returns a reference, but which input does it come from? Rust lifetime annotations - Lifetime annotations are also needed for references in data structures Exercise: First word with lifetimes 🟢 Starter — practice lifetime elision in action Write a function fn firstword(s: &str) -> &str that returns the first whitespace-delimited word from a string. Think about why this compiles without explicit lifetime annotations (hint: elision rule #1 and #2). Solution (click to expand) Exercise: Slice storage with lifetimes 🟡 Intermediate — your first encounter with lifetime annotations - Create a structure that stores references to the slice of a - Create a long and store references slices from it inside the structure - Write a function that accepts the structure and returns the contained slice Solution (click to expand) --- Lifetime Elision Rules Deep Dive C programmers often ask: \"If lifetimes are so important, why don't most Rust functions have 'a annotations?\" The answer is lifetime elision — the compiler applies three deterministic rules to infer lifetimes automatically. The Three Elision Rules The Rust compiler applies these rules in order to function signatures. If all output lifetimes are determined after applying the rules, no annotations are needed. Rule-by-Rule Examples Rule 1 — each input reference gets its own lifetime parameter: Rule 2 — single input lifetime propagates to all outputs: Rule 3 — &self lifetime propagates to outputs: When elision fails — you must annotate: C Programmer Mental Model In C, every pointer is independent — the programmer mentally tracks which allocation each pointer refers to, and the compiler trusts you completely. In Rust, lifetimes make this tracking explicit and compiler-verified: | C | Rust | What happens | |---|------|-------------| | char getname(struct User u) | fn getname(&self) -> &str | Rule 3 elides: output borrows from self | | char concat(char a, char b) | fn concat (a: &'a str, b: &'a str) -> &'a str | Must annotate — two inputs | | void process(char in, char out) | fn process(input: &str, output: &mut String) | No output reference — no lifetime needed | | char buf; / who owns this? / | Compile error if lifetime is wrong | Compiler catches dangling pointers | The 'static Lifetime 'static means the reference is valid for the entire program duration. It's the Rust equivalent of a C global or string literal: Exercise: Predict the Elision 🟡 Intermediate For each function signature below, predict whether the compiler can elide lifetimes. If not, add the necessary annotations: Solution (click to expand)",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "fn borrow_mut(x: &mut u32) {",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-lifetime-and-borrowing",
+      "text": "Rust lifetime and borrowing"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-lifetime-annotations",
+      "text": "Rust lifetime annotations"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-lifetime-annotations-1",
+      "text": "Rust lifetime annotations"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-first-word-with-lifetimes",
+      "text": "Exercise: First word with lifetimes"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-slice-storage-with-lifetimes",
+      "text": "Exercise: Slice storage with lifetimes"
+    },
+    {
+      "depth": 2,
+      "slug": "lifetime-elision-rules-deep-dive",
+      "text": "Lifetime Elision Rules Deep Dive"
+    },
+    {
+      "depth": 3,
+      "slug": "the-three-elision-rules",
+      "text": "The Three Elision Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "rule-by-rule-examples",
+      "text": "Rule-by-Rule Examples"
+    },
+    {
+      "depth": 3,
+      "slug": "c-programmer-mental-model",
+      "text": "C Programmer Mental Model"
+    },
+    {
+      "depth": 3,
+      "slug": "the-static-lifetime",
+      "text": "The 'static Lifetime"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-predict-the-elision",
+      "text": "Exercise: Predict the Elision"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 10,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 12,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "lifetime-elision-rules-deep-dive",
+      "text": "Lifetime Elision Rules Deep Dive"
+    },
+    {
+      "depth": 3,
+      "slug": "the-three-elision-rules",
+      "text": "The Three Elision Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "rule-by-rule-examples",
+      "text": "Rule-by-Rule Examples"
+    },
+    {
+      "depth": 3,
+      "slug": "c-programmer-mental-model",
+      "text": "C Programmer Mental Model"
+    },
+    {
+      "depth": 3,
+      "slug": "the-static-lifetime",
+      "text": "The 'static Lifetime"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-predict-the-elision",
+      "text": "Exercise: Predict the Elision"
+    }
+  ],
+  "solutionCount": 3,
+  "sourcePath": "c-cpp-book/src/ch07-1-lifetimes-and-borrowing-deep-dive.md",
+  "summaryLabel": "Lifetimes and Borrowing Deep Dive",
+  "title": "Rust lifetime and borrowing",
+  "titleRaw": "Rust lifetime and borrowing",
+  "totalCodeBlockCount": 27,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 557
+}

@@ -1,0 +1,163 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch15-migration-patterns-and-case-studies",
+  "chapterSlug": "ch15-migration-patterns-and-case-studies",
+  "codeLanguages": [
+    "mermaid",
+    "csharp",
+    "rust"
+  ],
+  "content": "## Common C# Patterns in Rust\n\n> **What you'll learn:** How to translate the Repository pattern, Builder pattern, dependency injection,\n> LINQ chains, Entity Framework queries, and configuration patterns from C# to idiomatic Rust.\n>\n> **Difficulty:** 🟡 Intermediate\n\n```mermaid\ngraph LR\n    subgraph \"C# Pattern\"\n        I[\"interface IRepo&lt;T&gt;\"] --> DI[\"DI Container\"]\n        EX[\"try / catch\"] --> LOG[\"ILogger\"]\n        LINQ[\"LINQ .Where().Select()\"] --> LIST[\"List&lt;T&gt;\"]\n    end\n    subgraph \"Rust Equivalent\"\n        TR[\"trait Repo&lt;T&gt;\"] --> GEN[\"Generic&lt;R: Repo&gt;\"]\n        RES[\"Result&lt;T, E&gt; + ?\"] --> THISERR[\"thiserror / anyhow\"]\n        ITER[\".iter().filter().map()\"] --> VEC[\"Vec&lt;T&gt;\"]\n    end\n    I -->|\"becomes\"| TR\n    EX -->|\"becomes\"| RES\n    LINQ -->|\"becomes\"| ITER\n\n    style TR fill:#c8e6c9,color:#000\n    style RES fill:#c8e6c9,color:#000\n    style ITER fill:#c8e6c9,color:#000\n```\n\n### Repository Pattern\n```csharp\n// C# Repository Pattern\npublic interface IRepository<T> where T : IEntity\n{\n    Task<T> GetByIdAsync(int id);\n    Task<IEnumerable<T>> GetAllAsync();\n    Task<T> AddAsync(T entity);\n    Task UpdateAsync(T entity);\n    Task DeleteAsync(int id);\n}\n\npublic class UserRepository : IRepository<User>\n{\n    private readonly DbContext _context;\n    \n    public UserRepository(DbContext context)\n    {\n        _context = context;\n    }\n    \n    public async Task<User> GetByIdAsync(int id)\n    {\n        return await _context.Users.FindAsync(id);\n    }\n    \n    // ... other implementations\n}\n```\n\n```rust\n// Rust Repository Pattern with traits and generics\nuse async_trait::async_trait;\nuse std::fmt::Debug;\n\n#[async_trait]\npub trait Repository<T, E> \nwhere \n    T: Clone + Debug + Send + Sync,\n    E: std::error::Error + Send + Sync,\n{\n    async fn get_by_id(&self, id: u64) -> Result<Option<T>, E>;\n    async fn get_all(&self) -> Result<Vec<T>, E>;\n    async fn add(&self, entity: T) -> Result<T, E>;\n    async fn update(&self, entity: T) -> Result<T, E>;\n    async fn delete(&self, id: u64) -> Result<(), E>;\n}\n\n#[derive(Debug, Clone)]\npub struct User {\n    pub id: u64,\n    pub name: String,\n    pub email: String,\n}\n\n#[derive(Debug)]\npub enum RepositoryError {\n    NotFound(u64),\n    DatabaseError(String),\n    ValidationError(String),\n}\n\nimpl std::fmt::Display for RepositoryError {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        match self {\n            RepositoryError::NotFound(id) => write!(f, \"Entity with id {} not found\", id),\n            RepositoryError::DatabaseError(msg) => write!(f, \"Database error: {}\", msg),\n            RepositoryError::ValidationError(msg) => write!(f, \"Validation error: {}\", msg),\n        }\n    }\n}\n\nimpl std::error::Error for RepositoryError {}\n\npub struct UserRepository {\n    // database connection pool, etc.\n}\n\n#[async_trait]\nimpl Repository<User, RepositoryError> for UserRepository {\n    async fn get_by_id(&self, id: u64) -> Result<Option<User>, RepositoryError> {\n        // Simulate database lookup\n        if id == 0 {\n            return Ok(None);\n        }\n        \n        Ok(Some(User {\n            id,\n            name: format!(\"User {}\", id),\n            email: format!(\"user{}@example.com\", id),\n        }))\n    }\n    \n    async fn get_all(&self) -> Result<Vec<User>, RepositoryError> {\n        // Implementation here\n        Ok(vec![])\n    }\n    \n    async fn add(&self, entity: User) -> Result<User, RepositoryError> {\n        // Validation and database insertion\n        if entity.name.is_empty() {\n            return Err(RepositoryError::ValidationError(\"Name cannot be empty\".to_string()));\n        }\n        Ok(entity)\n    }\n    \n    async fn update(&self, entity: User) -> Result<User, RepositoryError> {\n        // Implementation here\n        Ok(entity)\n    }\n    \n    async fn delete(&self, id: u64) -> Result<(), RepositoryError> {\n        // Implementation here\n        Ok(())\n    }\n}\n```\n\n### Builder Pattern\n```csharp\n// C# Builder Pattern (fluent interface)\npublic class HttpClientBuilder\n{\n    private TimeSpan? _timeout;\n    private string _baseAddress;\n    private Dictionary<string, string> _headers = new();\n    \n    public HttpClientBuilder WithTimeout(TimeSpan timeout)\n    {\n        _timeout = timeout;\n        return this;\n    }\n    \n    public HttpClientBuilder WithBaseAddress(string baseAddress)\n    {\n        _baseAddress = baseAddress;\n        return this;\n    }\n    \n    public HttpClientBuilder WithHeader(string name, string value)\n    {\n        _headers[name] = value;\n        return this;\n    }\n    \n    public HttpClient Build()\n    {\n        var client = new HttpClient();\n        if (_timeout.HasValue)\n            client.Timeout = _timeout.Value;\n        if (!string.IsNullOrEmpty(_baseAddress))\n            client.BaseAddress = new Uri(_baseAddress);\n        foreach (var header in _headers)\n            client.DefaultRequestHeaders.Add(header.Key, header.Value);\n        return client;\n    }\n}\n\n// Usage\nvar client = new HttpClientBuilder()\n    .WithTimeout(TimeSpan.FromSeconds(30))\n    .WithBaseAddress(\"https://api.example.com\")\n    .WithHeader(\"Accept\", \"application/json\")\n    .Build();\n```\n\n```rust\n// Rust Builder Pattern (consuming builder)\nuse std::collections::HashMap;\nuse std::time::Duration;\n\n#[derive(Debug)]\npub struct HttpClient {\n    timeout: Duration,\n    base_address: String,\n    headers: HashMap<String, String>,\n}\n\npub struct HttpClientBuilder {\n    timeout: Option<Duration>,\n    base_address: Option<String>,\n    headers: HashMap<String, String>,\n}\n\nimpl HttpClientBuilder {\n    pub fn new() -> Self {\n        HttpClientBuilder {\n            timeout: None,\n            base_address: None,\n            headers: HashMap::new(),\n        }\n    }\n    \n    pub fn with_timeout(mut self, timeout: Duration) -> Self {\n        self.timeout = Some(timeout);\n        self\n    }\n    \n    pub fn with_base_address<S: Into<String>>(mut self, base_address: S) -> Self {\n        self.base_address = Some(base_address.into());\n        self\n    }\n    \n    pub fn with_header<K: Into<String>, V: Into<String>>(mut self, name: K, value: V) -> Self {\n        self.headers.insert(name.into(), value.into());\n        self\n    }\n    \n    pub fn build(self) -> Result<HttpClient, String> {\n        let base_address = self.base_address.ok_or(\"Base address is required\")?;\n        \n        Ok(HttpClient {\n            timeout: self.timeout.unwrap_or(Duration::from_secs(30)),\n            base_address,\n            headers: self.headers,\n        })\n    }\n}\n\n// Usage\nlet client = HttpClientBuilder::new()\n    .with_timeout(Duration::from_secs(30))\n    .with_base_address(\"https://api.example.com\")\n    .with_header(\"Accept\", \"application/json\")\n    .build()?;\n\n// Alternative: Using Default trait for common cases\nimpl Default for HttpClientBuilder {\n    fn default() -> Self {\n        Self::new()\n    }\n}\n```\n\n***\n\n## C# to Rust Concept Mapping\n\n### Dependency Injection → Constructor Injection + Traits\n```csharp\n// C# with DI container\nservices.AddScoped<IUserRepository, UserRepository>();\nservices.AddScoped<IUserService, UserService>();\n\npublic class UserService\n{\n    private readonly IUserRepository _repository;\n    \n    public UserService(IUserRepository repository)\n    {\n        _repository = repository;\n    }\n}\n```\n\n```rust\n// Rust: Constructor injection with traits\npub trait UserRepository {\n    async fn find_by_id(&self, id: Uuid) -> Result<Option<User>, Error>;\n    async fn save(&self, user: &User) -> Result<(), Error>;\n}\n\npub struct UserService<R> \nwhere \n    R: UserRepository,\n{\n    repository: R,\n}\n\nimpl<R> UserService<R> \nwhere \n    R: UserRepository,\n{\n    pub fn new(repository: R) -> Self {\n        Self { repository }\n    }\n    \n    pub async fn get_user(&self, id: Uuid) -> Result<Option<User>, Error> {\n        self.repository.find_by_id(id).await\n    }\n}\n\n// Usage\nlet repository = PostgresUserRepository::new(pool);\nlet service = UserService::new(repository);\n```\n\n### LINQ → Iterator Chains\n```csharp\n// C# LINQ\nvar result = users\n    .Where(u => u.Age > 18)\n    .Select(u => u.Name.ToUpper())\n    .OrderBy(name => name)\n    .Take(10)\n    .ToList();\n```\n\n```rust\n// Rust: Iterator chains (zero-cost!)\nlet result: Vec<String> = users\n    .iter()\n    .filter(|u| u.age > 18)\n    .map(|u| u.name.to_uppercase())\n    .collect::<Vec<_>>()\n    .into_iter()\n    .sorted()\n    .take(10)\n    .collect();\n\n// Or with itertools crate for more LINQ-like operations\nuse itertools::Itertools;\n\nlet result: Vec<String> = users\n    .iter()\n    .filter(|u| u.age > 18)\n    .map(|u| u.name.to_uppercase())\n    .sorted()\n    .take(10)\n    .collect();\n```\n\n### Entity Framework → SQLx + Migrations\n```csharp\n// C# Entity Framework\npublic class ApplicationDbContext : DbContext\n{\n    public DbSet<User> Users { get; set; }\n}\n\nvar user = await context.Users\n    .Where(u => u.Email == email)\n    .FirstOrDefaultAsync();\n```\n\n```rust\n// Rust: SQLx with compile-time checked queries\nuse sqlx::{PgPool, FromRow};\n\n#[derive(FromRow)]\nstruct User {\n    id: Uuid,\n    email: String,\n    name: String,\n}\n\n// Compile-time checked query\nlet user = sqlx::query_as!(\n    User,\n    \"SELECT id, email, name FROM users WHERE email = $1\",\n    email\n)\n.fetch_optional(&pool)\n.await?;\n\n// Or with dynamic queries\nlet user = sqlx::query_as::<_, User>(\n    \"SELECT id, email, name FROM users WHERE email = $1\"\n)\n.bind(email)\n.fetch_optional(&pool)\n.await?;\n```\n\n### Configuration → Config Crates\n```csharp\n// C# Configuration\npublic class AppSettings\n{\n    public string DatabaseUrl { get; set; }\n    public int Port { get; set; }\n}\n\nvar config = builder.Configuration.Get<AppSettings>();\n```\n\n```rust\n// Rust: Config with serde\nuse config::{Config, ConfigError, Environment, File};\nuse serde::Deserialize;\n\n#[derive(Debug, Deserialize)]\nstruct AppSettings {\n    database_url: String,\n    port: u16,\n}\n\nimpl AppSettings {\n    pub fn new() -> Result<Self, ConfigError> {\n        let s = Config::builder()\n            .add_source(File::with_name(\"config/default\"))\n            .add_source(Environment::with_prefix(\"APP\"))\n            .build()?;\n\n        s.try_deserialize()\n    }\n}\n\n// Usage\nlet settings = AppSettings::new()?;\n```\n\n---\n\n## Case Studies\n\n### Case Study 1: CLI Tool Migration (csvtool)\n\n**Background**: A team maintained a C# console app (`CsvProcessor`) that read large CSV files, applied transformations, and wrote output. At 500 MB files, memory usage spiked to 4 GB and GC pauses caused 30-second stalls.\n\n**Migration approach**: Rewrote in Rust over 2 weeks, one module at a time.\n\n| Step | What Changed | C# → Rust |\n|------|-------------|-----------|\n| 1 | CSV parsing | `CsvHelper` → `csv` crate (streaming `Reader`) |\n| 2 | Data model | `class Record` → `struct Record` (stack-allocated, `#[derive(Deserialize)]`) |\n| 3 | Transformations | LINQ `.Select().Where()` → `.iter().map().filter()` |\n| 4 | File I/O | `StreamReader` → `BufReader<File>` with `?` error propagation |\n| 5 | CLI args | `System.CommandLine` → `clap` with derive macros |\n| 6 | Parallel processing | `Parallel.ForEach` → `rayon`'s `.par_iter()` |\n\n**Results**:\n- Memory: 4 GB → 12 MB (streaming instead of loading entire file)\n- Speed: 45s → 3s for 500 MB file\n- Binary size: single 2 MB executable, no runtime dependency\n\n**Key lesson**: The biggest win wasn't Rust itself — it was that Rust's ownership model *forced* a streaming design. In C#, it was easy to `.ToList()` everything into memory. In Rust, the borrow checker naturally steered toward `Iterator`-based processing.\n\n### Case Study 2: Microservice Replacement (auth-gateway)\n\n**Background**: A C# ASP.NET Core authentication gateway handled JWT validation and rate limiting for 50+ backend services. At 10K req/s, p99 latency hit 200ms with GC spikes.\n\n**Migration approach**: Replaced with a Rust service using `axum` + `tower`, keeping the API contract identical.\n\n```rust\n// Before (C#):  services.AddAuthentication().AddJwtBearer(...)\n// After (Rust):  tower middleware layer\n\nuse axum::{Router, middleware};\nuse tower::ServiceBuilder;\n\nlet app = Router::new()\n    .route(\"/api/*path\", any(proxy_handler))\n    .layer(\n        ServiceBuilder::new()\n            .layer(middleware::from_fn(validate_jwt))\n            .layer(middleware::from_fn(rate_limit))\n    );\n```\n\n| Metric | C# (ASP.NET Core) | Rust (axum) |\n|--------|-------------------|-------------|\n| p50 latency | 5ms | 0.8ms |\n| p99 latency | 200ms (GC spikes) | 4ms |\n| Memory | 300 MB | 8 MB |\n| Docker image | 210 MB (.NET runtime) | 12 MB (static binary) |\n| Cold start | 2.1s | 0.05s |\n\n**Key lessons**:\n1. **Keep the same API contract** — no client changes needed. Rust service was a drop-in replacement.\n2. **Start with the hot path** — JWT validation was the bottleneck. Migrating just that one middleware would have captured 80% of the win.\n3. **Use `tower` middleware** — it mirrors ASP.NET Core's middleware pipeline pattern, so C# developers found the Rust architecture familiar.\n4. **p99 latency improvement** came from eliminating GC pauses, not from faster code — Rust's steady-state throughput was only 2x faster, but the absence of GC made the tail latency predictable.\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Migrate a C# Service</strong> (click to expand)</summary>\n\nTranslate this C# service to idiomatic Rust:\n\n```csharp\npublic interface IUserService\n{\n    Task<User?> GetByIdAsync(int id);\n    Task<List<User>> SearchAsync(string query);\n}\n\npublic class UserService : IUserService\n{\n    private readonly IDatabase _db;\n    public UserService(IDatabase db) { _db = db; }\n\n    public async Task<User?> GetByIdAsync(int id)\n    {\n        try { return await _db.QuerySingleAsync<User>(id); }\n        catch (NotFoundException) { return null; }\n    }\n\n    public async Task<List<User>> SearchAsync(string query)\n    {\n        return await _db.QueryAsync<User>($\"SELECT * WHERE name LIKE '%{query}%'\");\n    }\n}\n```\n\n**Hints**: Use a trait, `Option<User>` instead of null, `Result` instead of try/catch, and fix the SQL injection vulnerability.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse async_trait::async_trait;\n\n#[derive(Debug, Clone)]\nstruct User { id: i64, name: String }\n\n#[async_trait]\ntrait Database: Send + Sync {\n    async fn get_user(&self, id: i64) -> Result<Option<User>, sqlx::Error>;\n    async fn search_users(&self, query: &str) -> Result<Vec<User>, sqlx::Error>;\n}\n\n#[async_trait]\ntrait UserService: Send + Sync {\n    async fn get_by_id(&self, id: i64) -> Result<Option<User>, AppError>;\n    async fn search(&self, query: &str) -> Result<Vec<User>, AppError>;\n}\n\nstruct UserServiceImpl<D: Database> {\n    db: D,  // No Arc needed — Rust's ownership handles it\n}\n\n#[async_trait]\nimpl<D: Database> UserService for UserServiceImpl<D> {\n    async fn get_by_id(&self, id: i64) -> Result<Option<User>, AppError> {\n        // Option instead of null; Result instead of try/catch\n        Ok(self.db.get_user(id).await?)\n    }\n\n    async fn search(&self, query: &str) -> Result<Vec<User>, AppError> {\n        // Parameterized query — NO SQL injection!\n        // (sqlx uses $1 placeholders, not string interpolation)\n        self.db.search_users(query).await.map_err(Into::into)\n    }\n}\n```\n\n**Key changes from C#**:\n- `null` → `Option<User>` (compile-time null safety)\n- `try/catch` → `Result` + `?` (explicit error propagation)\n- SQL injection fixed: parameterized queries, not string interpolation\n- `IDatabase _db` → generic `D: Database` (static dispatch, no boxing)\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Common C# Patterns in Rust What you'll learn: How to translate the Repository pattern, Builder pattern, dependency injection, LINQ chains, Entity Framework queries, and configuration patterns from C# to idiomatic Rust. Difficulty: 🟡 Intermediate Repository Pattern Builder Pattern C# to Rust Concept Mapping Dependency Injection → Constructor Injection + Traits LINQ → Iterator Chains Entity Framework → SQLx + Migrations Configuration → Config Crates --- Case Studies Case Study 1: CLI Tool Migration (csvtool) Background: A team maintained a C# console app (CsvProcessor) that read large CSV files, applied transformations, and wrote output. At 500 MB files, memory usage spiked to 4 GB and GC pauses caused 30-second stalls. Migration approach: Rewrote in Rust over 2 weeks, one module at a time. | Step | What Changed | C# → Rust | |------|-------------|-----------| | 1 | CSV parsing | CsvHelper → csv crate (streaming Reader) | | 2 | Data model | class Record → struct Record (stack-allocated, #[derive(Deserialize)]) | | 3 | Transformations | LINQ .Select().Where() → .iter().map().filter() | | 4 | File I/O | StreamReader → BufReader with ? error propagation | | 5 | CLI args | System.CommandLine → clap with derive macros | | 6 | Parallel processing | Parallel.ForEach → rayon's .pariter() | Results: - Memory: 4 GB → 12 MB (streaming instead of loading entire file) - Speed: 45s → 3s for 500 MB file - Binary size: single 2 MB executable, no runtime dependency Key lesson: The biggest win wasn't Rust itself — it was that Rust's ownership model forced a streaming design. In C#, it was easy to .ToList() everything into memory. In Rust, the borrow checker naturally steered toward Iterator-based processing. Case Study 2: Microservice Replacement (auth-gateway) Background: A C# ASP.NET Core authentication gateway handled JWT validation and rate limiting for 50+ backend services. At 10K req/s, p99 latency hit 200ms with GC spikes. Migration approach: Replaced with a Rust service using axum + tower, keeping the API contract identical. | Metric | C# (ASP.NET Core) | Rust (axum) | |--------|-------------------|-------------| | p50 latency | 5ms | 0.8ms | | p99 latency | 200ms (GC spikes) | 4ms | | Memory | 300 MB | 8 MB | | Docker image | 210 MB (.NET runtime) | 12 MB (static binary) | | Cold start | 2.1s | 0.05s | Key lessons: 1. Keep the same API contract — no client changes needed. Rust service was a drop-in replacement. 2. Start with the hot path — JWT validation was the bottleneck. Migrating just that one middleware would have captured 80% of the win. 3. Use tower middleware — it mirrors ASP.NET Core's middleware pipeline pattern, so C# developers found the Rust architecture familiar. 4. p99 latency improvement came from eliminating GC pauses, not from faster code — Rust's steady-state throughput was only 2x faster, but the absence of GC made the tail latency predictable. --- Exercises 🏋️ Exercise: Migrate a C# Service (click to expand) Translate this C# service to idiomatic Rust: Hints: Use a trait, Option instead of null, Result instead of try/catch, and fix the SQL injection vulnerability. 🔑 Solution Key changes from C#: - null → Option (compile-time null safety) - try/catch → Result + ? (explicit error propagation) - SQL injection fixed: parameterized queries, not string interpolation - IDatabase db → generic D: Database (static dispatch, no boxing)",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "common-c-patterns-in-rust",
+      "text": "Common C# Patterns in Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "repository-pattern",
+      "text": "Repository Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "builder-pattern",
+      "text": "Builder Pattern"
+    },
+    {
+      "depth": 2,
+      "slug": "c-to-rust-concept-mapping",
+      "text": "C# to Rust Concept Mapping"
+    },
+    {
+      "depth": 3,
+      "slug": "dependency-injection--constructor-injection--traits",
+      "text": "Dependency Injection → Constructor Injection + Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "linq--iterator-chains",
+      "text": "LINQ → Iterator Chains"
+    },
+    {
+      "depth": 3,
+      "slug": "entity-framework--sqlx--migrations",
+      "text": "Entity Framework → SQLx + Migrations"
+    },
+    {
+      "depth": 3,
+      "slug": "configuration--config-crates",
+      "text": "Configuration → Config Crates"
+    },
+    {
+      "depth": 2,
+      "slug": "case-studies",
+      "text": "Case Studies"
+    },
+    {
+      "depth": 3,
+      "slug": "case-study-1-cli-tool-migration-csvtool",
+      "text": "Case Study 1: CLI Tool Migration (csvtool)"
+    },
+    {
+      "depth": 3,
+      "slug": "case-study-2-microservice-replacement-auth-gateway",
+      "text": "Case Study 2: Microservice Replacement (auth-gateway)"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 31,
+  "partTitle": "Part III — Migration & Best Practices",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 8,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "common-c-patterns-in-rust",
+      "text": "Common C# Patterns in Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "repository-pattern",
+      "text": "Repository Pattern"
+    },
+    {
+      "depth": 3,
+      "slug": "builder-pattern",
+      "text": "Builder Pattern"
+    },
+    {
+      "depth": 2,
+      "slug": "c-to-rust-concept-mapping",
+      "text": "C# to Rust Concept Mapping"
+    },
+    {
+      "depth": 3,
+      "slug": "dependency-injection--constructor-injection--traits",
+      "text": "Dependency Injection → Constructor Injection + Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "linq--iterator-chains",
+      "text": "LINQ → Iterator Chains"
+    },
+    {
+      "depth": 3,
+      "slug": "entity-framework--sqlx--migrations",
+      "text": "Entity Framework → SQLx + Migrations"
+    },
+    {
+      "depth": 3,
+      "slug": "configuration--config-crates",
+      "text": "Configuration → Config Crates"
+    },
+    {
+      "depth": 2,
+      "slug": "case-studies",
+      "text": "Case Studies"
+    },
+    {
+      "depth": 3,
+      "slug": "case-study-1-cli-tool-migration-csvtool",
+      "text": "Case Study 1: CLI Tool Migration (csvtool)"
+    },
+    {
+      "depth": 3,
+      "slug": "case-study-2-microservice-replacement-auth-gateway",
+      "text": "Case Study 2: Microservice Replacement (auth-gateway)"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch15-migration-patterns-and-case-studies.md",
+  "summaryLabel": "15. Migration Patterns and Case Studies",
+  "title": "Common C# Patterns in Rust",
+  "titleRaw": "Common C# Patterns in Rust",
+  "totalCodeBlockCount": 32,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 561
+}

@@ -1,0 +1,115 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch10-async-traits",
+  "chapterSlug": "ch10-async-traits",
+  "codeLanguages": [
+    "mermaid",
+    "rust"
+  ],
+  "content": "# 10. Async Traits 🟡\n\n> **What you'll learn:**\n> - Why async methods in traits took years to stabilize\n> - RPITIT: native async trait methods (Rust 1.75+)\n> - The dyn dispatch challenge and `trait_variant` workaround\n> - Async closures (Rust 1.85+): `async Fn()` and `async FnOnce()`\n\n```mermaid\ngraph TD\n    subgraph \"Async Trait Approaches\"\n        direction TB\n        RPITIT[\"RPITIT (Rust 1.75+)<br/>async fn in trait<br/>Static dispatch only\"]\n        VARIANT[\"trait_variant<br/>Auto-generates Send variant<br/>Enables dyn dispatch\"]\n        BOXED[\"Box&lt;dyn Future&gt;<br/>Manual boxing<br/>Works everywhere\"]\n        CLOSURE[\"Async Closures (1.85+)<br/>async Fn() / async FnOnce()<br/>Callbacks & middleware\"]\n    end\n\n    RPITIT -->|\"Need dyn?\"| VARIANT\n    RPITIT -->|\"Pre-1.75?\"| BOXED\n    CLOSURE -->|\"Replaces\"| BOXED\n\n    style RPITIT fill:#d4efdf,stroke:#27ae60,color:#000\n    style VARIANT fill:#e8f4f8,stroke:#2980b9,color:#000\n    style BOXED fill:#fef9e7,stroke:#f39c12,color:#000\n    style CLOSURE fill:#e8daef,stroke:#8e44ad,color:#000\n```\n\n## The History: Why It Took So Long\n\nAsync methods in traits were Rust's most requested feature for years. The problem:\n\n```rust\n// This didn't compile until Rust 1.75 (Dec 2023):\ntrait DataStore {\n    async fn get(&self, key: &str) -> Option<String>;\n}\n// Why? Because async fn returns `impl Future<Output = T>`,\n// and `impl Trait` in trait return position wasn't supported.\n```\n\nThe fundamental challenge: when a trait method returns `impl Future`, each implementor returns a *different concrete type*. The compiler needs to know the size of the return type, but trait methods are dynamically dispatched.\n\n### RPITIT: Return Position Impl Trait in Trait\n\nSince Rust 1.75, this just works for static dispatch:\n\n```rust\ntrait DataStore {\n    async fn get(&self, key: &str) -> Option<String>;\n    // Desugars to:\n    // fn get(&self, key: &str) -> impl Future<Output = Option<String>>;\n}\n\nstruct InMemoryStore {\n    data: std::collections::HashMap<String, String>,\n}\n\nimpl DataStore for InMemoryStore {\n    async fn get(&self, key: &str) -> Option<String> {\n        self.data.get(key).cloned()\n    }\n}\n\n// ✅ Works with generics (static dispatch):\nasync fn lookup<S: DataStore>(store: &S, key: &str) {\n    if let Some(val) = store.get(key).await {\n        println!(\"{key} = {val}\");\n    }\n}\n```\n\n### dyn Dispatch and Send Bounds\n\nThe limitation: you can't use `dyn DataStore` directly because the compiler doesn't know the size of the returned future:\n\n```rust\n// ❌ Doesn't work:\n// async fn lookup_dyn(store: &dyn DataStore, key: &str) { ... }\n// Error: the trait `DataStore` is not dyn-compatible because method `get`\n//        is `async`\n\n// ✅ Workaround: Return a boxed future\ntrait DynDataStore {\n    fn get(&self, key: &str) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>>;\n}\n\n// Or use the trait_variant macro (see below)\n```\n\n**The Send problem**: In multi-threaded runtimes, spawned tasks must be `Send`. But async trait methods don't automatically add `Send` bounds:\n\n```rust\ntrait Worker {\n    async fn run(&self); // Future might or might not be Send\n}\n\nstruct MyWorker;\n\nimpl Worker for MyWorker {\n    async fn run(&self) {\n        // If this uses !Send types, the future is !Send\n        let rc = std::rc::Rc::new(42);\n        some_work().await;\n        println!(\"{rc}\");\n    }\n}\n\n// ❌ This fails if the future isn't Send:\n// tokio::spawn(worker.run()); // Requires Send + 'static\n```\n\n### The trait_variant Crate\n\nThe `trait_variant` crate (from the Rust async working group) generates a `Send` variant automatically:\n\n```rust\n// Cargo.toml: trait-variant = \"0.1\"\n\n#[trait_variant::make(SendDataStore: Send)]\ntrait DataStore {\n    async fn get(&self, key: &str) -> Option<String>;\n    async fn set(&self, key: &str, value: String);\n}\n\n// Now you have two traits:\n// - DataStore: no Send bound on the futures\n// - SendDataStore: all futures are Send\n// Both have the same methods, implementors implement DataStore\n// and get SendDataStore for free if their futures are Send.\n\n// Use SendDataStore when you need to spawn:\nasync fn spawn_lookup(store: Arc<dyn SendDataStore>) {\n    tokio::spawn(async move {\n        store.get(\"key\").await;\n    });\n}\n```\n\n### Quick Reference: Async Traits\n\n| Approach | Static Dispatch | Dynamic Dispatch | Send | Syntax Overhead |\n|----------|:---:|:---:|:---:|---|\n| Native `async fn` in trait | ✅ | ❌ | Implicit | None |\n| `trait_variant` | ✅ | ✅ | Explicit | `#[trait_variant::make]` |\n| Manual `Box::pin` | ✅ | ✅ | Explicit | High |\n| `async-trait` crate | ✅ | ✅ | `#[async_trait]` | Medium (proc macro) |\n\n> **Recommendation**: For new code (Rust 1.75+), use native async traits with\n> `trait_variant` when you need `dyn` dispatch. The `async-trait` crate is still\n> widely used but boxes every future — the native approach is zero-cost for\n> static dispatch.\n\n### Async Closures (Rust 1.85+)\n\nSince Rust 1.85, `async closures` are stable — closures that capture their environment and return a future:\n\n```rust\n// Before 1.85: awkward workaround\nlet urls = vec![\"https://a.com\", \"https://b.com\"];\nlet fetchers: Vec<_> = urls.iter().map(|url| {\n    let url = url.to_string();\n    // Returns a non-async closure that returns an async block\n    move || async move { reqwest::get(&url).await }\n}).collect();\n\n// After 1.85: async closures just work\nlet fetchers: Vec<_> = urls.iter().map(|url| {\n    async move || { reqwest::get(url).await }\n    // ↑ This is an async closure — captures url, returns a Future\n}).collect();\n```\n\nAsync closures implement the new `AsyncFn`, `AsyncFnMut`, and `AsyncFnOnce` traits, which mirror `Fn`, `FnMut`, `FnOnce`:\n\n```rust\n// Generic function accepting an async closure\nasync fn retry<F>(max: usize, f: F) -> Result<String, Error>\nwhere\n    F: AsyncFn() -> Result<String, Error>,\n{\n    for _ in 0..max {\n        if let Ok(val) = f().await {\n            return Ok(val);\n        }\n    }\n    f().await\n}\n```\n\n> **Migration tip**: If you have code using `Fn() -> impl Future<Output = T>`,\n> consider switching to `AsyncFn() -> T` for cleaner signatures.\n\n<details>\n<summary><strong>🏋️ Exercise: Design an Async Service Trait</strong> (click to expand)</summary>\n\n**Challenge**: Design a `Cache` trait with async `get` and `set` methods. Implement it twice: once with a `HashMap` (in-memory) and once with a simulated Redis backend (use `tokio::time::sleep` to simulate network latency). Write a generic function that works with both.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::collections::HashMap;\nuse std::sync::Arc;\nuse tokio::sync::Mutex;\nuse tokio::time::{sleep, Duration};\n\ntrait Cache {\n    async fn get(&self, key: &str) -> Option<String>;\n    async fn set(&self, key: &str, value: String);\n}\n\n// --- In-memory implementation ---\nstruct MemoryCache {\n    store: Mutex<HashMap<String, String>>,\n}\n\nimpl MemoryCache {\n    fn new() -> Self {\n        MemoryCache {\n            store: Mutex::new(HashMap::new()),\n        }\n    }\n}\n\nimpl Cache for MemoryCache {\n    async fn get(&self, key: &str) -> Option<String> {\n        self.store.lock().await.get(key).cloned()\n    }\n\n    async fn set(&self, key: &str, value: String) {\n        self.store.lock().await.insert(key.to_string(), value);\n    }\n}\n\n// --- Simulated Redis implementation ---\nstruct RedisCache {\n    store: Mutex<HashMap<String, String>>,\n    latency: Duration,\n}\n\nimpl RedisCache {\n    fn new(latency_ms: u64) -> Self {\n        RedisCache {\n            store: Mutex::new(HashMap::new()),\n            latency: Duration::from_millis(latency_ms),\n        }\n    }\n}\n\nimpl Cache for RedisCache {\n    async fn get(&self, key: &str) -> Option<String> {\n        sleep(self.latency).await; // Simulate network round-trip\n        self.store.lock().await.get(key).cloned()\n    }\n\n    async fn set(&self, key: &str, value: String) {\n        sleep(self.latency).await;\n        self.store.lock().await.insert(key.to_string(), value);\n    }\n}\n\n// --- Generic function working with any Cache ---\nasync fn cache_demo<C: Cache>(cache: &C, label: &str) {\n    cache.set(\"greeting\", \"Hello, async!\".into()).await;\n    let val = cache.get(\"greeting\").await;\n    println!(\"[{label}] greeting = {val:?}\");\n}\n\n#[tokio::main]\nasync fn main() {\n    let mem = MemoryCache::new();\n    cache_demo(&mem, \"memory\").await;\n\n    let redis = RedisCache::new(50);\n    cache_demo(&redis, \"redis\").await;\n}\n```\n\n**Key takeaway**: The same generic function works with both implementations through static dispatch. No boxing, no allocation overhead. For dynamic dispatch, add `trait_variant::make(SendCache: Send)`.\n\n</details>\n</details>\n\n> **Key Takeaways — Async Traits**\n> - Since Rust 1.75, you can write `async fn` directly in traits (no `#[async_trait]` crate needed)\n> - `trait_variant::make` auto-generates a `Send` variant for dynamic dispatch\n> - Async closures (`async Fn()`) stabilized in 1.85 — use for callbacks and middleware\n> - Prefer static dispatch (`<S: Service>`) over `dyn` for performance-critical code\n\n> **See also:** [Ch 13 — Production Patterns](ch13-production-patterns.md) for Tower's `Service` trait, [Ch 6 — Building Futures by Hand](ch06-building-futures-by-hand.md) for manual trait implementations\n\n***\n\n\n",
+  "contentPlain": "10. Async Traits 🟡 What you'll learn: - Why async methods in traits took years to stabilize - RPITIT: native async trait methods (Rust 1.75+) - The dyn dispatch challenge and traitvariant workaround - Async closures (Rust 1.85+): async Fn() and async FnOnce() The History: Why It Took So Long Async methods in traits were Rust's most requested feature for years. The problem: The fundamental challenge: when a trait method returns impl Future, each implementor returns a different concrete type. The compiler needs to know the size of the return type, but trait methods are dynamically dispatched. RPITIT: Return Position Impl Trait in Trait Since Rust 1.75, this just works for static dispatch: dyn Dispatch and Send Bounds The limitation: you can't use dyn DataStore directly because the compiler doesn't know the size of the returned future: The Send problem: In multi-threaded runtimes, spawned tasks must be Send. But async trait methods don't automatically add Send bounds: The traitvariant Crate The traitvariant crate (from the Rust async working group) generates a Send variant automatically: Quick Reference: Async Traits | Approach | Static Dispatch | Dynamic Dispatch | Send | Syntax Overhead | |----------|:---:|:---:|:---:|---| | Native async fn in trait | ✅ | ❌ | Implicit | None | | traitvariant | ✅ | ✅ | Explicit | #[traitvariant::make] | | Manual Box::pin | ✅ | ✅ | Explicit | High | | async-trait crate | ✅ | ✅ | #[asynctrait] | Medium (proc macro) | Recommendation: For new code (Rust 1.75+), use native async traits with traitvariant when you need dyn dispatch. The async-trait crate is still widely used but boxes every future — the native approach is zero-cost for static dispatch. Async Closures (Rust 1.85+) Since Rust 1.85, async closures are stable — closures that capture their environment and return a future: Async closures implement the new AsyncFn, AsyncFnMut, and AsyncFnOnce traits, which mirror Fn, FnMut, FnOnce: Migration tip: If you have code using Fn() -> impl Future , consider switching to AsyncFn() -> T for cleaner signatures. 🏋️ Exercise: Design an Async Service Trait (click to expand) Challenge: Design a Cache trait with async get and set methods. Implement it twice: once with a HashMap (in-memory) and once with a simulated Redis backend (use tokio::time::sleep to simulate network latency). Write a generic function that works with both. 🔑 Solution Key takeaway: The same generic function works with both implementations through static dispatch. No boxing, no allocation overhead. For dynamic dispatch, add traitvariant::make(SendCache: Send). Key Takeaways — Async Traits - Since Rust 1.75, you can write async fn directly in traits (no #[asynctrait] crate needed) - traitvariant::make auto-generates a Send variant for dynamic dispatch - Async closures (async Fn()) stabilized in 1.85 — use for callbacks and middleware - Prefer static dispatch ( ) over dyn for performance-critical code See also: Ch 13 — Production Patterns for Tower's Service trait, Ch 6 — Building Futures by Hand for manual trait implementations",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "graph TD",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "10-async-traits-",
+      "text": "10. Async Traits 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "the-history-why-it-took-so-long",
+      "text": "The History: Why It Took So Long"
+    },
+    {
+      "depth": 3,
+      "slug": "rpitit-return-position-impl-trait-in-trait",
+      "text": "RPITIT: Return Position Impl Trait in Trait"
+    },
+    {
+      "depth": 3,
+      "slug": "dyn-dispatch-and-send-bounds",
+      "text": "dyn Dispatch and Send Bounds"
+    },
+    {
+      "depth": 3,
+      "slug": "the-trait_variant-crate",
+      "text": "The trait_variant Crate"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-async-traits",
+      "text": "Quick Reference: Async Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "async-closures-rust-185",
+      "text": "Async Closures (Rust 1.85+)"
+    }
+  ],
+  "localLinks": [
+    "/books/async-book/ch13-production-patterns",
+    "/books/async-book/ch06-building-futures-by-hand"
+  ],
+  "mermaidCount": 1,
+  "order": 11,
+  "partTitle": "Part II: The Ecosystem",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 8,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-history-why-it-took-so-long",
+      "text": "The History: Why It Took So Long"
+    },
+    {
+      "depth": 3,
+      "slug": "rpitit-return-position-impl-trait-in-trait",
+      "text": "RPITIT: Return Position Impl Trait in Trait"
+    },
+    {
+      "depth": 3,
+      "slug": "dyn-dispatch-and-send-bounds",
+      "text": "dyn Dispatch and Send Bounds"
+    },
+    {
+      "depth": 3,
+      "slug": "the-trait_variant-crate",
+      "text": "The trait_variant Crate"
+    },
+    {
+      "depth": 3,
+      "slug": "quick-reference-async-traits",
+      "text": "Quick Reference: Async Traits"
+    },
+    {
+      "depth": 3,
+      "slug": "async-closures-rust-185",
+      "text": "Async Closures (Rust 1.85+)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "async-book/src/ch10-async-traits.md",
+  "summaryLabel": "10. Async Traits",
+  "title": "Async Traits",
+  "titleRaw": "10. Async Traits 🟡",
+  "totalCodeBlockCount": 18,
+  "whatYouWillLearn": [
+    "Why async methods in traits took years to stabilize",
+    "RPITIT: native async trait methods (Rust 1.75+)",
+    "The dyn dispatch challenge and trait_variant workaround",
+    "Async closures (Rust 1.85+): async Fn() and async FnOnce()"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 492
+}

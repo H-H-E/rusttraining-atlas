@@ -1,0 +1,159 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch12-closures-and-iterators",
+  "chapterSlug": "ch12-closures-and-iterators",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid",
+    "toml"
+  ],
+  "content": "## Rust Closures\n\n> **What you'll learn:** Closures with ownership-aware captures (`Fn`/`FnMut`/`FnOnce`) vs C# lambdas,\n> Rust iterators as a zero-cost replacement for LINQ, lazy vs eager evaluation,\n> and parallel iteration with `rayon`.\n>\n> **Difficulty:** 🟡 Intermediate\n\nClosures in Rust are similar to C# lambdas and delegates, but with ownership-aware captures.\n\n### C# Lambdas and Delegates\n```csharp\n// C# - Lambdas capture by reference\nFunc<int, int> doubler = x => x * 2;\nAction<string> printer = msg => Console.WriteLine(msg);\n\n// Closure capturing outer variables\nint multiplier = 3;\nFunc<int, int> multiply = x => x * multiplier;\nConsole.WriteLine(multiply(5)); // 15\n\n// LINQ uses lambdas extensively\nvar evens = numbers.Where(n => n % 2 == 0).ToList();\n```\n\n### Rust Closures\n```rust\n// Rust closures - ownership-aware\nlet doubler = |x: i32| x * 2;\nlet printer = |msg: &str| println!(\"{}\", msg);\n\n// Closure capturing by reference (default for immutable)\nlet multiplier = 3;\nlet multiply = |x: i32| x * multiplier; // borrows multiplier\nprintln!(\"{}\", multiply(5)); // 15\nprintln!(\"{}\", multiplier); // still accessible\n\n// Closure capturing by move\nlet data = vec![1, 2, 3];\nlet owns_data = move || {\n    println!(\"{:?}\", data); // data moved into closure\n};\nowns_data();\n// println!(\"{:?}\", data); // ERROR: data was moved\n\n// Using closures with iterators\nlet numbers = vec![1, 2, 3, 4, 5];\nlet evens: Vec<&i32> = numbers.iter().filter(|&&n| n % 2 == 0).collect();\n```\n\n### Closure Types\n```rust\n// Fn - borrows captured values immutably\nfn apply_fn(f: impl Fn(i32) -> i32, x: i32) -> i32 {\n    f(x)\n}\n\n// FnMut - borrows captured values mutably\nfn apply_fn_mut(mut f: impl FnMut(i32), values: &[i32]) {\n    for &v in values {\n        f(v);\n    }\n}\n\n// FnOnce - takes ownership of captured values\nfn apply_fn_once(f: impl FnOnce() -> Vec<i32>) -> Vec<i32> {\n    f() // can only call once\n}\n\nfn main() {\n    // Fn example\n    let multiplier = 3;\n    let result = apply_fn(|x| x * multiplier, 5);\n    \n    // FnMut example\n    let mut sum = 0;\n    apply_fn_mut(|x| sum += x, &[1, 2, 3, 4, 5]);\n    println!(\"Sum: {}\", sum); // 15\n    \n    // FnOnce example\n    let data = vec![1, 2, 3];\n    let result = apply_fn_once(move || data); // moves data\n}\n```\n\n***\n\n## LINQ vs Rust Iterators\n\n### C# LINQ (Language Integrated Query)\n```csharp\n// C# LINQ - Declarative data processing\nvar numbers = new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };\n\nvar result = numbers\n    .Where(n => n % 2 == 0)           // Filter even numbers\n    .Select(n => n * n)               // Square them\n    .Where(n => n > 10)               // Filter > 10\n    .OrderByDescending(n => n)        // Sort descending\n    .Take(3)                          // Take first 3\n    .ToList();                        // Materialize\n\n// LINQ with complex objects\nvar users = GetUsers();\nvar activeAdults = users\n    .Where(u => u.IsActive && u.Age >= 18)\n    .GroupBy(u => u.Department)\n    .Select(g => new {\n        Department = g.Key,\n        Count = g.Count(),\n        AverageAge = g.Average(u => u.Age)\n    })\n    .OrderBy(x => x.Department)\n    .ToList();\n\n// Async LINQ (with additional libraries)\nvar results = await users\n    .ToAsyncEnumerable()\n    .WhereAwait(async u => await IsActiveAsync(u.Id))\n    .SelectAwait(async u => await EnrichUserAsync(u))\n    .ToListAsync();\n```\n\n### Rust Iterators\n```rust\n// Rust iterators - Lazy, zero-cost abstractions\nlet numbers = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10];\n\nlet result: Vec<i32> = numbers\n    .iter()\n    .filter(|&&n| n % 2 == 0)        // Filter even numbers\n    .map(|&n| n * n)                 // Square them\n    .filter(|&n| n > 10)             // Filter > 10\n    .collect::<Vec<_>>()             // Collect to Vec\n    .into_iter()\n    .rev()                           // Reverse (descending sort)\n    .take(3)                         // Take first 3\n    .collect();                      // Materialize\n\n// Complex iterator chains\nuse std::collections::HashMap;\n\n#[derive(Debug, Clone)]\nstruct User {\n    name: String,\n    age: u32,\n    department: String,\n    is_active: bool,\n}\n\nfn process_users(users: Vec<User>) -> HashMap<String, (usize, f64)> {\n    users\n        .into_iter()\n        .filter(|u| u.is_active && u.age >= 18)\n        .fold(HashMap::new(), |mut acc, user| {\n            let entry = acc.entry(user.department.clone()).or_insert((0, 0.0));\n            entry.0 += 1;  // count\n            entry.1 += user.age as f64;  // sum of ages\n            acc\n        })\n        .into_iter()\n        .map(|(dept, (count, sum))| (dept, (count, sum / count as f64)))  // average\n        .collect()\n}\n\n// Parallel processing with rayon\nuse rayon::prelude::*;\n\nfn parallel_processing(numbers: Vec<i32>) -> Vec<i32> {\n    numbers\n        .par_iter()                  // Parallel iterator\n        .filter(|&&n| n % 2 == 0)\n        .map(|&n| expensive_computation(n))\n        .collect()\n}\n\nfn expensive_computation(n: i32) -> i32 {\n    // Simulate heavy computation\n    (0..1000).fold(n, |acc, _| acc + 1)\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C# LINQ Characteristics\"\n        CS_LINQ[\"LINQ Expression\"]\n        CS_EAGER[\"Often eager evaluation<br/>(ToList(), ToArray())\"]\n        CS_REFLECTION[\"[ERROR] Some runtime reflection<br/>Expression trees\"]\n        CS_ALLOCATIONS[\"[ERROR] Intermediate collections<br/>Garbage collection pressure\"]\n        CS_ASYNC[\"[OK] Async support<br/>(with additional libraries)\"]\n        CS_SQL[\"[OK] LINQ to SQL/EF integration\"]\n        \n        CS_LINQ --> CS_EAGER\n        CS_LINQ --> CS_REFLECTION\n        CS_LINQ --> CS_ALLOCATIONS\n        CS_LINQ --> CS_ASYNC\n        CS_LINQ --> CS_SQL\n    end\n    \n    subgraph \"Rust Iterator Characteristics\"\n        RUST_ITER[\"Iterator Chain\"]\n        RUST_LAZY[\"[OK] Lazy evaluation<br/>No work until .collect()\"]\n        RUST_ZERO[\"[OK] Zero-cost abstractions<br/>Compiles to optimal loops\"]\n        RUST_NO_ALLOC[\"[OK] No intermediate allocations<br/>Stack-based processing\"]\n        RUST_PARALLEL[\"[OK] Easy parallelization<br/>(rayon crate)\"]\n        RUST_FUNCTIONAL[\"[OK] Functional programming<br/>Immutable by default\"]\n        \n        RUST_ITER --> RUST_LAZY\n        RUST_ITER --> RUST_ZERO\n        RUST_ITER --> RUST_NO_ALLOC\n        RUST_ITER --> RUST_PARALLEL\n        RUST_ITER --> RUST_FUNCTIONAL\n    end\n    \n    subgraph \"Performance Comparison\"\n        CS_PERF[\"C# LINQ Performance<br/>[ERROR] Allocation overhead<br/>[ERROR] Virtual dispatch<br/>[OK] Good enough for most cases\"]\n        RUST_PERF[\"Rust Iterator Performance<br/>[OK] Hand-optimized speed<br/>[OK] No allocations<br/>[OK] Compile-time optimization\"]\n    end\n    \n    style CS_REFLECTION fill:#ffcdd2,color:#000\n    style CS_ALLOCATIONS fill:#fff3e0,color:#000\n    style RUST_ZERO fill:#c8e6c9,color:#000\n    style RUST_LAZY fill:#c8e6c9,color:#000\n    style RUST_NO_ALLOC fill:#c8e6c9,color:#000\n    style CS_PERF fill:#fff3e0,color:#000\n    style RUST_PERF fill:#c8e6c9,color:#000\n```\n\n***\n\n\n<details>\n<summary><strong>🏋️ Exercise: LINQ to Iterators Translation</strong> (click to expand)</summary>\n\n**Challenge**: Translate this C# LINQ pipeline to idiomatic Rust iterators.\n\n```csharp\n// C# — translate to Rust\nrecord Employee(string Name, string Dept, int Salary);\n\nvar result = employees\n    .Where(e => e.Salary > 50_000)\n    .GroupBy(e => e.Dept)\n    .Select(g => new {\n        Department = g.Key,\n        Count = g.Count(),\n        AvgSalary = g.Average(e => e.Salary)\n    })\n    .OrderByDescending(x => x.AvgSalary)\n    .ToList();\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::collections::HashMap;\n\nstruct Employee { name: String, dept: String, salary: u32 }\n\n#[derive(Debug)]\nstruct DeptStats { department: String, count: usize, avg_salary: f64 }\n\nfn department_stats(employees: &[Employee]) -> Vec<DeptStats> {\n    let mut by_dept: HashMap<&str, Vec<u32>> = HashMap::new();\n    for e in employees.iter().filter(|e| e.salary > 50_000) {\n        by_dept.entry(&e.dept).or_default().push(e.salary);\n    }\n\n    let mut stats: Vec<DeptStats> = by_dept\n        .into_iter()\n        .map(|(dept, salaries)| {\n            let count = salaries.len();\n            let avg = salaries.iter().sum::<u32>() as f64 / count as f64;\n            DeptStats { department: dept.to_string(), count, avg_salary: avg }\n        })\n        .collect();\n\n    stats.sort_by(|a, b| b.avg_salary.partial_cmp(&a.avg_salary).unwrap());\n    stats\n}\n```\n\n**Key takeaways**:\n- Rust has no built-in `group_by` on iterators — `HashMap` + `fold`/`for` is the idiomatic pattern\n- `itertools` crate adds `.group_by()` for more LINQ-like syntax\n- Iterator chains are zero-cost — the compiler optimizes them to simple loops\n\n</details>\n</details>\n\n\n<!-- ch12.0a: itertools — LINQ Power Tools -->\n## itertools: The Missing LINQ Operations\n\nStandard Rust iterators cover `map`, `filter`, `fold`, `take`, and `collect`. But C# developers using `GroupBy`, `Zip`, `Chunk`, `SelectMany`, and `Distinct` will immediately notice gaps. The **`itertools`** crate fills them.\n\n```toml\n# Cargo.toml\n[dependencies]\nitertools = \"0.12\"\n```\n\n### Side-by-Side: LINQ vs itertools\n\n```csharp\n// C# — GroupBy\nvar byDept = employees.GroupBy(e => e.Department)\n    .Select(g => new { Dept = g.Key, Count = g.Count() });\n\n// C# — Chunk (batching)\nvar batches = items.Chunk(100);  // IEnumerable<T[]>\n\n// C# — Distinct / DistinctBy\nvar unique = users.DistinctBy(u => u.Email);\n\n// C# — SelectMany (flatten)\nvar allTags = posts.SelectMany(p => p.Tags);\n\n// C# — Zip\nvar pairs = names.Zip(scores, (n, s) => new { Name = n, Score = s });\n\n// C# — Sliding window\nvar windows = data.Zip(data.Skip(1), data.Skip(2))\n    .Select(triple => (triple.First + triple.Second + triple.Third) / 3.0);\n```\n\n```rust\nuse itertools::Itertools;\n\n// Rust — group_by (requires sorted input)\nlet by_dept = employees.iter()\n    .sorted_by_key(|e| &e.department)\n    .group_by(|e| &e.department);\nfor (dept, group) in &by_dept {\n    println!(\"{}: {} employees\", dept, group.count());\n}\n\n// Rust — chunks (batching)\nlet batches = items.iter().chunks(100);\nfor batch in &batches {\n    process_batch(batch.collect::<Vec<_>>());\n}\n\n// Rust — unique / unique_by\nlet unique: Vec<_> = users.iter().unique_by(|u| &u.email).collect();\n\n// Rust — flat_map (SelectMany equivalent — built-in!)\nlet all_tags: Vec<&str> = posts.iter().flat_map(|p| &p.tags).collect();\n\n// Rust — zip (built-in!)\nlet pairs: Vec<_> = names.iter().zip(scores.iter()).collect();\n\n// Rust — tuple_windows (sliding window)\nlet moving_avg: Vec<f64> = data.iter()\n    .tuple_windows::<(_, _, _)>()\n    .map(|(a, b, c)| (*a + *b + *c) as f64 / 3.0)\n    .collect();\n```\n\n### itertools Quick Reference\n\n| LINQ Method | itertools Equivalent | Notes |\n|------------|---------------------|-------|\n| `GroupBy(key)` | `.sorted_by_key().group_by()` | Requires sorted input (unlike LINQ) |\n| `Chunk(n)` | `.chunks(n)` | Returns iterator of iterators |\n| `Distinct()` | `.unique()` | Requires `Eq + Hash` |\n| `DistinctBy(key)` | `.unique_by(key)` | |\n| `SelectMany()` | `.flat_map()` | Built into std — no crate needed |\n| `Zip()` | `.zip()` | Built into std |\n| `Aggregate()` | `.fold()` | Built into std |\n| `Any()` / `All()` | `.any()` / `.all()` | Built into std |\n| `First()` / `Last()` | `.next()` / `.last()` | Built into std |\n| `Skip(n)` / `Take(n)` | `.skip(n)` / `.take(n)` | Built into std |\n| `OrderBy()` | `.sorted()` / `.sorted_by()` | `itertools` (std has none) |\n| `ThenBy()` | `.sorted_by(\\|a,b\\| a.x.cmp(&b.x).then(a.y.cmp(&b.y)))` | Chained `Ordering::then` |\n| `Intersect()` | `HashSet` intersection | No direct iterator method |\n| `Concat()` | `.chain()` | Built into std |\n| Sliding window | `.tuple_windows()` | Fixed-size tuples |\n| Cartesian product | `.cartesian_product()` | `itertools` |\n| Interleave | `.interleave()` | `itertools` |\n| Permutations | `.permutations(k)` | `itertools` |\n\n### Real-World Example: Log Analysis Pipeline\n\n```rust\nuse itertools::Itertools;\nuse std::collections::HashMap;\n\n#[derive(Debug)]\nstruct LogEntry { level: String, module: String, message: String }\n\nfn analyze_logs(entries: &[LogEntry]) {\n    // Top 5 noisiest modules (like LINQ GroupBy + OrderByDescending + Take)\n    let noisy: Vec<_> = entries.iter()\n        .into_group_map_by(|e| &e.module) // itertools: direct group into HashMap\n        .into_iter()\n        .sorted_by(|a, b| b.1.len().cmp(&a.1.len()))\n        .take(5)\n        .collect();\n\n    for (module, entries) in &noisy {\n        println!(\"{}: {} entries\", module, entries.len());\n    }\n\n    // Error rate per 100-entry window (sliding window)\n    let error_rates: Vec<f64> = entries.iter()\n        .map(|e| if e.level == \"ERROR\" { 1.0 } else { 0.0 })\n        .collect::<Vec<_>>()\n        .windows(100)  // std slice method\n        .map(|w| w.iter().sum::<f64>() / 100.0)\n        .collect();\n\n    // Deduplicate consecutive identical messages\n    let deduped: Vec<_> = entries.iter().dedup_by(|a, b| a.message == b.message).collect();\n    println!(\"Deduped {} → {} entries\", entries.len(), deduped.len());\n}\n```\n\n***\n\n\n",
+  "contentPlain": "Rust Closures What you'll learn: Closures with ownership-aware captures (Fn/FnMut/FnOnce) vs C# lambdas, Rust iterators as a zero-cost replacement for LINQ, lazy vs eager evaluation, and parallel iteration with rayon. Difficulty: 🟡 Intermediate Closures in Rust are similar to C# lambdas and delegates, but with ownership-aware captures. C# Lambdas and Delegates Rust Closures Closure Types LINQ vs Rust Iterators C# LINQ (Language Integrated Query) Rust Iterators 🏋️ Exercise: LINQ to Iterators Translation (click to expand) Challenge: Translate this C# LINQ pipeline to idiomatic Rust iterators. 🔑 Solution Key takeaways: - Rust has no built-in groupby on iterators — HashMap + fold/for is the idiomatic pattern - itertools crate adds .groupby() for more LINQ-like syntax - Iterator chains are zero-cost — the compiler optimizes them to simple loops itertools: The Missing LINQ Operations Standard Rust iterators cover map, filter, fold, take, and collect. But C# developers using GroupBy, Zip, Chunk, SelectMany, and Distinct will immediately notice gaps. The itertools crate fills them. Side-by-Side: LINQ vs itertools itertools Quick Reference | LINQ Method | itertools Equivalent | Notes | |------------|---------------------|-------| | GroupBy(key) | .sortedbykey().groupby() | Requires sorted input (unlike LINQ) | | Chunk(n) | .chunks(n) | Returns iterator of iterators | | Distinct() | .unique() | Requires Eq + Hash | | DistinctBy(key) | .uniqueby(key) | | | SelectMany() | .flatmap() | Built into std — no crate needed | | Zip() | .zip() | Built into std | | Aggregate() | .fold() | Built into std | | Any() / All() | .any() / .all() | Built into std | | First() / Last() | .next() / .last() | Built into std | | Skip(n) / Take(n) | .skip(n) / .take(n) | Built into std | | OrderBy() | .sorted() / .sortedby() | itertools (std has none) | | ThenBy() | .sortedby(\\|a,b\\| a.x.cmp(&b.x).then(a.y.cmp(&b.y))) | Chained Ordering::then | | Intersect() | HashSet intersection | No direct iterator method | | Concat() | .chain() | Built into std | | Sliding window | .tuplewindows() | Fixed-size tuples | | Cartesian product | .cartesianproduct() | itertools | | Interleave | .interleave() | itertools | | Permutations | .permutations(k) | itertools | Real-World Example: Log Analysis Pipeline",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "rust-closures",
+      "text": "Rust Closures"
+    },
+    {
+      "depth": 3,
+      "slug": "c-lambdas-and-delegates",
+      "text": "C# Lambdas and Delegates"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-closures-1",
+      "text": "Rust Closures"
+    },
+    {
+      "depth": 3,
+      "slug": "closure-types",
+      "text": "Closure Types"
+    },
+    {
+      "depth": 2,
+      "slug": "linq-vs-rust-iterators",
+      "text": "LINQ vs Rust Iterators"
+    },
+    {
+      "depth": 3,
+      "slug": "c-linq-language-integrated-query",
+      "text": "C# LINQ (Language Integrated Query)"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-iterators",
+      "text": "Rust Iterators"
+    },
+    {
+      "depth": 2,
+      "slug": "itertools-the-missing-linq-operations",
+      "text": "itertools: The Missing LINQ Operations"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "side-by-side-linq-vs-itertools",
+      "text": "Side-by-Side: LINQ vs itertools"
+    },
+    {
+      "depth": 3,
+      "slug": "itertools-quick-reference",
+      "text": "itertools Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-example-log-analysis-pipeline",
+      "text": "Real-World Example: Log Analysis Pipeline"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 25,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 6,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "rust-closures",
+      "text": "Rust Closures"
+    },
+    {
+      "depth": 3,
+      "slug": "c-lambdas-and-delegates",
+      "text": "C# Lambdas and Delegates"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-closures-1",
+      "text": "Rust Closures"
+    },
+    {
+      "depth": 3,
+      "slug": "closure-types",
+      "text": "Closure Types"
+    },
+    {
+      "depth": 2,
+      "slug": "linq-vs-rust-iterators",
+      "text": "LINQ vs Rust Iterators"
+    },
+    {
+      "depth": 3,
+      "slug": "c-linq-language-integrated-query",
+      "text": "C# LINQ (Language Integrated Query)"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-iterators",
+      "text": "Rust Iterators"
+    },
+    {
+      "depth": 2,
+      "slug": "itertools-the-missing-linq-operations",
+      "text": "itertools: The Missing LINQ Operations"
+    },
+    {
+      "depth": 3,
+      "slug": "side-by-side-linq-vs-itertools",
+      "text": "Side-by-Side: LINQ vs itertools"
+    },
+    {
+      "depth": 3,
+      "slug": "itertools-quick-reference",
+      "text": "itertools Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-example-log-analysis-pipeline",
+      "text": "Real-World Example: Log Analysis Pipeline"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch12-closures-and-iterators.md",
+  "summaryLabel": "12. Closures and Iterators",
+  "title": "Rust Closures",
+  "titleRaw": "Rust Closures",
+  "totalCodeBlockCount": 24,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 362
+}

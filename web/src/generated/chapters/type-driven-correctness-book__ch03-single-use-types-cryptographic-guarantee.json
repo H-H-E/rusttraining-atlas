@@ -1,0 +1,182 @@
+{
+  "bookSlug": "type-driven-correctness-book",
+  "bookTitle": "Type-Driven Correctness in Rust",
+  "chapterId": "type-driven-correctness-book:ch03-single-use-types-cryptographic-guarantee",
+  "chapterSlug": "ch03-single-use-types-cryptographic-guarantee",
+  "codeLanguages": [
+    "c",
+    "mermaid"
+  ],
+  "content": "# Single-Use Types — Cryptographic Guarantees via Ownership 🟡\n\n> **What you'll learn:** How Rust's move semantics act as a linear type system, making nonce reuse, double key-agreement, and accidental fuse re-programming impossible at compile time.\n>\n> **Cross-references:** [ch01](ch01-the-philosophy-why-types-beat-tests.md) (philosophy), [ch04](ch04-capability-tokens-zero-cost-proof-of-aut.md) (capability tokens), [ch05](ch05-protocol-state-machines-type-state-for-r.md) (type-state), [ch14](ch14-testing-type-level-guarantees.md) (testing compile-fail)\n\n## The Nonce Reuse Catastrophe\n\nIn authenticated encryption (AES-GCM, ChaCha20-Poly1305), reusing a nonce with the\nsame key is **catastrophic** — it leaks the XOR of two plaintexts and often the\nauthentication key itself. This isn't a theoretical concern:\n\n- **2016**: Forbidden Attack on AES-GCM in TLS — nonce reuse allowed plaintext recovery\n- **2020**: Multiple IoT firmware update systems found reusing nonces due to poor RNG\n\nIn C/C++, a nonce is just a `uint8_t[12]`. Nothing prevents you from using it twice.\n\n```c\n// C — nothing stops nonce reuse\nuint8_t nonce[12];\ngenerate_nonce(nonce);\nencrypt(key, nonce, msg1, out1);   // ✅ first use\nencrypt(key, nonce, msg2, out2);   // 🐛 CATASTROPHIC: same nonce\n```\n\n## Move Semantics as Linear Types\n\nRust's ownership system is effectively a **linear type system** — a value can be used\nexactly once (moved) unless it implements `Copy`. The `ring` crate exploits this:\n\n```rust,ignore\n// ring::aead::Nonce is:\n// - NOT Clone\n// - NOT Copy\n// - Consumed by value when used\npub struct Nonce(/* private */);\n\nimpl Nonce {\n    pub fn try_assume_unique_for_key(value: &[u8]) -> Result<Self, Unspecified> {\n        // ...\n    }\n    // No Clone, no Copy — can only be used once\n}\n```\n\nWhen you pass a `Nonce` to `seal_in_place()`, **it moves**:\n\n```rust,ignore\n// Pseudocode mirroring ring's API shape\nfn seal_in_place(\n    key: &SealingKey,\n    nonce: Nonce,       // ← moved, not borrowed\n    data: &mut Vec<u8>,\n) -> Result<(), Error> {\n    // ... encrypt data in place ...\n    // nonce is consumed — cannot be used again\n    Ok(())\n}\n```\n\nAttempting to reuse it:\n\n```rust,ignore\nfn bad_encrypt(key: &SealingKey, data1: &mut Vec<u8>, data2: &mut Vec<u8>) {\n    // .unwrap() is safe — a 12-byte array is always a valid nonce.\n    let nonce = Nonce::try_assume_unique_for_key(&[0u8; 12]).unwrap();\n    seal_in_place(key, nonce, data1).unwrap();  // ✅ nonce moved here\n    // seal_in_place(key, nonce, data2).unwrap();\n    //                    ^^^^^ ERROR: use of moved value ❌\n}\n```\n\nThe compiler **proves** that each nonce is used exactly once. No test required.\n\n## Case Study: ring's Nonce\n\nThe `ring` crate goes further with `NonceSequence` — a trait that **generates**\nnonces and is also non-cloneable:\n\n```rust,ignore\n/// A sequence of unique nonces.\n/// Not Clone — once bound to a key, cannot be duplicated.\npub trait NonceSequence {\n    fn advance(&mut self) -> Result<Nonce, Unspecified>;\n}\n\n/// SealingKey wraps a NonceSequence — each seal() auto-advances.\npub struct SealingKey<N: NonceSequence> {\n    key: UnboundKey,   // consumed during construction\n    nonce_seq: N,\n}\n\nimpl<N: NonceSequence> SealingKey<N> {\n    pub fn new(key: UnboundKey, nonce_seq: N) -> Self {\n        // UnboundKey is moved — can't be used for both sealing AND opening\n        SealingKey { key, nonce_seq }\n    }\n\n    pub fn seal_in_place_append_tag(\n        &mut self,       // &mut — exclusive access\n        aad: Aad<&[u8]>,\n        in_out: &mut Vec<u8>,\n    ) -> Result<(), Unspecified> {\n        let nonce = self.nonce_seq.advance()?; // auto-generate unique nonce\n        // ... encrypt with nonce ...\n        Ok(())\n    }\n}\n# pub struct UnboundKey;\n# pub struct Aad<T>(T);\n# pub struct Unspecified;\n```\n\nThe ownership chain prevents:\n1. **Nonce reuse** — `Nonce` is not `Clone`, consumed on each call\n2. **Key duplication** — `UnboundKey` is moved into `SealingKey`, can't also make an `OpeningKey`\n3. **Sequence duplication** — `NonceSequence` is not `Clone`, so no two keys share a counter\n\n**None of these require runtime checks.** The compiler enforces all three.\n\n## Case Study: Ephemeral Key Agreement\n\nEphemeral Diffie-Hellman keys must be used **exactly once** (that's what \"ephemeral\" means).\n`ring` enforces this:\n\n```rust,ignore\n/// An ephemeral private key. Not Clone, not Copy.\n/// Consumed by agree_ephemeral().\npub struct EphemeralPrivateKey { /* ... */ }\n\n/// Compute shared secret — consumes the private key.\npub fn agree_ephemeral(\n    my_private_key: EphemeralPrivateKey,  // ← moved\n    peer_public_key: &UnparsedPublicKey,\n    error_value: Unspecified,\n    kdf: impl FnOnce(&[u8]) -> Result<SharedSecret, Unspecified>,\n) -> Result<SharedSecret, Unspecified> {\n    // ... DH computation ...\n    // my_private_key is consumed — can never be reused\n    # kdf(&[])\n}\n# pub struct UnparsedPublicKey;\n# pub struct SharedSecret;\n# pub struct Unspecified;\n```\n\nAfter calling `agree_ephemeral()`, the private key **no longer exists in memory**\n(it's been dropped). A C++ developer would need to remember to `memset(key, 0, len)`\nand hope the compiler doesn't optimise it away. In Rust, the key is simply gone.\n\n## Hardware Application: One-Time Fuse Programming\n\nServer platforms have **OTP (one-time programmable) fuses** for security keys,\nboard serial numbers, and feature bits. Writing a fuse is irreversible — doing it\ntwice with different data bricks the board. This is a perfect fit for move semantics:\n\n```rust,ignore\nuse std::io;\n\n/// A fuse write payload. Not Clone, not Copy.\n/// Consumed when the fuse is programmed.\npub struct FusePayload {\n    address: u32,\n    data: Vec<u8>,\n    // private constructor — only created via validated builder\n}\n\n/// Proof that the fuse programmer is in the correct state.\npub struct FuseController {\n    /* hardware handle */\n}\n\nimpl FuseController {\n    /// Program a fuse — consumes the payload, preventing double-write.\n    pub fn program(\n        &mut self,\n        payload: FusePayload,  // ← moved — can't be used twice\n    ) -> io::Result<()> {\n        // ... write to OTP hardware ...\n        // payload is consumed — trying to program again with the same\n        // payload is a compile error\n        Ok(())\n    }\n}\n\n/// Builder with validation — only way to create a FusePayload.\npub struct FusePayloadBuilder {\n    address: Option<u32>,\n    data: Option<Vec<u8>>,\n}\n\nimpl FusePayloadBuilder {\n    pub fn new() -> Self {\n        FusePayloadBuilder { address: None, data: None }\n    }\n\n    pub fn address(mut self, addr: u32) -> Self {\n        self.address = Some(addr);\n        self\n    }\n\n    pub fn data(mut self, data: Vec<u8>) -> Self {\n        self.data = Some(data);\n        self\n    }\n\n    pub fn build(self) -> Result<FusePayload, &'static str> {\n        let address = self.address.ok_or(\"address required\")?;\n        let data = self.data.ok_or(\"data required\")?;\n        if data.len() > 32 { return Err(\"fuse data too long\"); }\n        Ok(FusePayload { address, data })\n    }\n}\n\n// Usage:\nfn program_board_serial(ctrl: &mut FuseController) -> io::Result<()> {\n    let payload = FusePayloadBuilder::new()\n        .address(0x100)\n        .data(b\"SN12345678\".to_vec())\n        .build()\n        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;\n\n    ctrl.program(payload)?;      // ✅ payload consumed\n\n    // ctrl.program(payload);    // ❌ ERROR: use of moved value\n    //              ^^^^^^^ value used after move\n\n    Ok(())\n}\n```\n\n## Hardware Application: Single-Use Calibration Token\n\nSome sensors require a calibration step that must happen **exactly once** per power\ncycle. A calibration token enforces this:\n\n```rust,ignore\n/// Issued once at power-on. Not Clone, not Copy.\npub struct CalibrationToken {\n    _private: (),\n}\n\npub struct SensorController {\n    calibrated: bool,\n}\n\nimpl SensorController {\n    /// Called once at power-on — returns a calibration token.\n    pub fn power_on() -> (Self, CalibrationToken) {\n        (\n            SensorController { calibrated: false },\n            CalibrationToken { _private: () },\n        )\n    }\n\n    /// Calibrate the sensor — consumes the token.\n    pub fn calibrate(&mut self, _token: CalibrationToken) -> io::Result<()> {\n        // ... run calibration sequence ...\n        self.calibrated = true;\n        Ok(())\n    }\n\n    /// Read a sensor — only meaningful after calibration.\n    ///\n    /// **Limitation:** The move-semantics guarantee is *partial*. The caller\n    /// can `drop(cal_token)` without calling `calibrate()` — the token will\n    /// be destroyed but calibration won't run. The `#[must_use]` annotation\n    /// (see below) generates a warning but not a hard error.\n    ///\n    /// The runtime `self.calibrated` check here is the **safety net** for\n    /// that gap. For a fully compile-time solution, see the type-state\n    /// pattern in ch05 where `send_command()` only exists on `IpmiSession<Active>`.\n    pub fn read(&self) -> io::Result<f64> {\n        if !self.calibrated {\n            return Err(io::Error::new(io::ErrorKind::Other, \"not calibrated\"));\n        }\n        Ok(25.0) // stub\n    }\n}\n\nfn sensor_workflow() -> io::Result<()> {\n    let (mut ctrl, cal_token) = SensorController::power_on();\n\n    // Must use cal_token somewhere — it's not Copy, so dropping it\n    // without consuming it generates a warning (or error with #[must_use])\n    ctrl.calibrate(cal_token)?;\n\n    // Now reads work:\n    let temp = ctrl.read()?;\n    println!(\"Temperature: {temp}°C\");\n\n    // Can't calibrate again — token was consumed:\n    // ctrl.calibrate(cal_token);  // ❌ use of moved value\n\n    Ok(())\n}\n```\n\n### When to Use Single-Use Types\n\n| Scenario | Use single-use (move) semantics? |\n|----------|:------:|\n| Cryptographic nonces | ✅ Always — nonce reuse is catastrophic |\n| Ephemeral keys (DH, ECDH) | ✅ Always — reuse weakens forward secrecy |\n| OTP fuse writes | ✅ Always — double-write bricks hardware |\n| License activation codes | ✅ Usually — prevent double-activation |\n| Calibration tokens | ✅ Usually — enforce once-per-session |\n| File write handles | ⚠️ Sometimes — depends on protocol |\n| Database transaction handles | ⚠️ Sometimes — commit/rollback is single-use |\n| General data buffers | ❌ These need reuse — use `&mut [u8]` |\n\n## Single-Use Ownership Flow\n\n```mermaid\nflowchart LR\n    N[\"Nonce::new()\"] -->|move| E[\"encrypt(nonce, msg)\"]\n    E -->|consumed| X[\"❌ nonce gone\"]\n    N -.->|\"reuse attempt\"| ERR[\"COMPILE ERROR:\\nuse of moved value\"]\n    style N fill:#e1f5fe,color:#000\n    style E fill:#c8e6c9,color:#000\n    style X fill:#ffcdd2,color:#000\n    style ERR fill:#ffcdd2,color:#000\n```\n\n## Exercise: Single-Use Firmware Signing Token\n\nDesign a `SigningToken` that can be used exactly once to sign a firmware image:\n- `SigningToken::issue(key_id: &str) -> SigningToken` (not Clone, not Copy)\n- `sign(token: SigningToken, image: &[u8]) -> SignedImage` (consumes the token)\n- Attempting to sign twice should be a compile error.\n\n<details>\n<summary>Solution</summary>\n\n```rust,ignore\npub struct SigningToken {\n    key_id: String,\n    // NOT Clone, NOT Copy\n}\n\npub struct SignedImage {\n    pub signature: Vec<u8>,\n    pub key_id: String,\n}\n\nimpl SigningToken {\n    pub fn issue(key_id: &str) -> Self {\n        SigningToken { key_id: key_id.to_string() }\n    }\n}\n\npub fn sign(token: SigningToken, _image: &[u8]) -> SignedImage {\n    // Token consumed by move — can't be reused\n    SignedImage {\n        signature: vec![0xDE, 0xAD],  // stub\n        key_id: token.key_id,\n    }\n}\n\n// ✅ Compiles:\n// let tok = SigningToken::issue(\"release-key\");\n// let signed = sign(tok, &firmware_bytes);\n//\n// ❌ Compile error:\n// let signed2 = sign(tok, &other_bytes);  // ERROR: use of moved value\n```\n\n</details>\n\n## Key Takeaways\n\n1. **Move = linear use** — a non-Clone, non-Copy type can be consumed exactly once; the compiler enforces this.\n2. **Nonce reuse is catastrophic** — Rust's ownership system prevents it structurally, not by discipline.\n3. **Pattern applies beyond crypto** — OTP fuses, calibration tokens, audit entries — anything that must happen at most once.\n4. **Ephemeral keys get forward secrecy for free** — the key agreement value is moved into the derived secret and vanishes.\n5. **When in doubt, remove `Clone`** — you can always add it later; removing it from a published API is a breaking change.\n\n---\n\n",
+  "contentPlain": "Single-Use Types — Cryptographic Guarantees via Ownership 🟡 What you'll learn: How Rust's move semantics act as a linear type system, making nonce reuse, double key-agreement, and accidental fuse re-programming impossible at compile time. Cross-references: ch01 (philosophy), ch04 (capability tokens), ch05 (type-state), ch14 (testing compile-fail) The Nonce Reuse Catastrophe In authenticated encryption (AES-GCM, ChaCha20-Poly1305), reusing a nonce with the same key is catastrophic — it leaks the XOR of two plaintexts and often the authentication key itself. This isn't a theoretical concern: - 2016: Forbidden Attack on AES-GCM in TLS — nonce reuse allowed plaintext recovery - 2020: Multiple IoT firmware update systems found reusing nonces due to poor RNG In C/C++, a nonce is just a uint8t[12]. Nothing prevents you from using it twice. Move Semantics as Linear Types Rust's ownership system is effectively a linear type system — a value can be used exactly once (moved) unless it implements Copy. The ring crate exploits this: When you pass a Nonce to sealinplace(), it moves: Attempting to reuse it: The compiler proves that each nonce is used exactly once. No test required. Case Study: ring's Nonce The ring crate goes further with NonceSequence — a trait that generates nonces and is also non-cloneable: The ownership chain prevents: 1. Nonce reuse — Nonce is not Clone, consumed on each call 2. Key duplication — UnboundKey is moved into SealingKey, can't also make an OpeningKey 3. Sequence duplication — NonceSequence is not Clone, so no two keys share a counter None of these require runtime checks. The compiler enforces all three. Case Study: Ephemeral Key Agreement Ephemeral Diffie-Hellman keys must be used exactly once (that's what \"ephemeral\" means). ring enforces this: After calling agreeephemeral(), the private key no longer exists in memory (it's been dropped). A C++ developer would need to remember to memset(key, 0, len) and hope the compiler doesn't optimise it away. In Rust, the key is simply gone. Hardware Application: One-Time Fuse Programming Server platforms have OTP (one-time programmable) fuses for security keys, board serial numbers, and feature bits. Writing a fuse is irreversible — doing it twice with different data bricks the board. This is a perfect fit for move semantics: Hardware Application: Single-Use Calibration Token Some sensors require a calibration step that must happen exactly once per power cycle. A calibration token enforces this: When to Use Single-Use Types | Scenario | Use single-use (move) semantics? | |----------|:------:| | Cryptographic nonces | ✅ Always — nonce reuse is catastrophic | | Ephemeral keys (DH, ECDH) | ✅ Always — reuse weakens forward secrecy | | OTP fuse writes | ✅ Always — double-write bricks hardware | | License activation codes | ✅ Usually — prevent double-activation | | Calibration tokens | ✅ Usually — enforce once-per-session | | File write handles | ⚠️ Sometimes — depends on protocol | | Database transaction handles | ⚠️ Sometimes — commit/rollback is single-use | | General data buffers | ❌ These need reuse — use &mut [u8] | Single-Use Ownership Flow Exercise: Single-Use Firmware Signing Token Design a SigningToken that can be used exactly once to sign a firmware image: - SigningToken::issue(keyid: &str) -> SigningToken (not Clone, not Copy) - sign(token: SigningToken, image: &[u8]) -> SignedImage (consumes the token) - Attempting to sign twice should be a compile error. Solution Key Takeaways 1. Move = linear use — a non-Clone, non-Copy type can be consumed exactly once; the compiler enforces this. 2. Nonce reuse is catastrophic — Rust's ownership system prevents it structurally, not by discipline. 3. Pattern applies beyond crypto — OTP fuses, calibration tokens, audit entries — anything that must happen at most once. 4. Ephemeral keys get forward secrecy for free — the key agreement value is moved into the derived secret and vanishes. 5. When in doubt, remove Clone — you can always add it later; removing it from a published API is a breaking change. ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "single-use-types--cryptographic-guarantees-via-ownership-",
+      "text": "Single-Use Types — Cryptographic Guarantees via Ownership 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "the-nonce-reuse-catastrophe",
+      "text": "The Nonce Reuse Catastrophe"
+    },
+    {
+      "depth": 2,
+      "slug": "move-semantics-as-linear-types",
+      "text": "Move Semantics as Linear Types"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-rings-nonce",
+      "text": "Case Study: ring's Nonce"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-unboundkey",
+      "text": "pub struct UnboundKey;"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-aadtt",
+      "text": "pub struct Aad<T>(T);"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-unspecified",
+      "text": "pub struct Unspecified;"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-ephemeral-key-agreement",
+      "text": "Case Study: Ephemeral Key Agreement"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-unparsedpublickey",
+      "text": "pub struct UnparsedPublicKey;"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-sharedsecret",
+      "text": "pub struct SharedSecret;"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-struct-unspecified-1",
+      "text": "pub struct Unspecified;"
+    },
+    {
+      "depth": 2,
+      "slug": "hardware-application-one-time-fuse-programming",
+      "text": "Hardware Application: One-Time Fuse Programming"
+    },
+    {
+      "depth": 2,
+      "slug": "hardware-application-single-use-calibration-token",
+      "text": "Hardware Application: Single-Use Calibration Token"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-single-use-types",
+      "text": "When to Use Single-Use Types"
+    },
+    {
+      "depth": 2,
+      "slug": "single-use-ownership-flow",
+      "text": "Single-Use Ownership Flow"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-single-use-firmware-signing-token",
+      "text": "Exercise: Single-Use Firmware Signing Token"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/type-driven-correctness-book/ch01-the-philosophy-why-types-beat-tests",
+    "/books/type-driven-correctness-book/ch04-capability-tokens-zero-cost-proof-of-aut",
+    "/books/type-driven-correctness-book/ch05-protocol-state-machines-type-state-for-r",
+    "/books/type-driven-correctness-book/ch14-testing-type-level-guarantees"
+  ],
+  "mermaidCount": 1,
+  "order": 4,
+  "partTitle": "Part II — Core Patterns",
+  "pathSlug": "correctness",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-nonce-reuse-catastrophe",
+      "text": "The Nonce Reuse Catastrophe"
+    },
+    {
+      "depth": 2,
+      "slug": "move-semantics-as-linear-types",
+      "text": "Move Semantics as Linear Types"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-rings-nonce",
+      "text": "Case Study: ring's Nonce"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-ephemeral-key-agreement",
+      "text": "Case Study: Ephemeral Key Agreement"
+    },
+    {
+      "depth": 2,
+      "slug": "hardware-application-one-time-fuse-programming",
+      "text": "Hardware Application: One-Time Fuse Programming"
+    },
+    {
+      "depth": 2,
+      "slug": "hardware-application-single-use-calibration-token",
+      "text": "Hardware Application: Single-Use Calibration Token"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-single-use-types",
+      "text": "When to Use Single-Use Types"
+    },
+    {
+      "depth": 2,
+      "slug": "single-use-ownership-flow",
+      "text": "Single-Use Ownership Flow"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-single-use-firmware-signing-token",
+      "text": "Exercise: Single-Use Firmware Signing Token"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "type-driven-correctness-book/src/ch03-single-use-types-cryptographic-guarantee.md",
+  "summaryLabel": "3. Single-Use Types — Cryptographic Guarantees via Ownership",
+  "title": "Single-Use Types — Cryptographic Guarantees via Ownership",
+  "titleRaw": "Single-Use Types — Cryptographic Guarantees via Ownership 🟡",
+  "totalCodeBlockCount": 12,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 652
+}

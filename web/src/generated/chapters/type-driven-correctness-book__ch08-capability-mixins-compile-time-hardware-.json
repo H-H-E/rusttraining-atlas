@@ -1,0 +1,296 @@
+{
+  "bookSlug": "type-driven-correctness-book",
+  "bookTitle": "Type-Driven Correctness in Rust",
+  "chapterId": "type-driven-correctness-book:ch08-capability-mixins-compile-time-hardware-",
+  "chapterSlug": "ch08-capability-mixins-compile-time-hardware-",
+  "codeLanguages": [
+    "c",
+    "mermaid"
+  ],
+  "content": "# Capability Mixins — Compile-Time Hardware Contracts 🟡\n\n> **What you'll learn:** How ingredient traits (bus capabilities) combined with mixin traits and blanket impls eliminate diagnostic code duplication while guaranteeing every hardware dependency is satisfied at compile time.\n>\n> **Cross-references:** [ch04](ch04-capability-tokens-zero-cost-proof-of-aut.md) (capability tokens), [ch09](ch09-phantom-types-for-resource-tracking.md) (phantom types), [ch10](ch10-putting-it-all-together-a-complete-diagn.md) (integration)\n\n## The Problem: Diagnostic Code Duplication\n\nServer platforms share diagnostic patterns across subsystems. Fan diagnostics,\ntemperature monitoring, and power sequencing all follow similar workflows but\noperate on different hardware buses. Without abstraction, you get copy-paste:\n\n```c\n// C — duplicated logic across subsystems\nint run_fan_diag(spi_bus_t *spi, i2c_bus_t *i2c) {\n    // ... 50 lines of SPI sensor read ...\n    // ... 30 lines of I2C register check ...\n    // ... 20 lines of threshold comparison (same as CPU diag) ...\n}\n\nint run_cpu_temp_diag(i2c_bus_t *i2c, gpio_t *gpio) {\n    // ... 30 lines of I2C register check (same as fan diag) ...\n    // ... 15 lines of GPIO alert check ...\n    // ... 20 lines of threshold comparison (same as fan diag) ...\n}\n```\n\nThe threshold comparison logic is identical, but you can't extract it because the\nbus types differ. With capability mixins, each hardware bus is an **ingredient\ntrait**, and diagnostic behaviors are automatically provided when the right\ningredients are present.\n\n## Ingredient Traits (Hardware Capabilities)\n\nEach bus or peripheral is an associated type on a trait. A diagnostic controller\ndeclares which buses it has:\n\n```rust,ignore\n/// SPI bus capability.\npub trait HasSpi {\n    type Spi: SpiBus;\n    fn spi(&self) -> &Self::Spi;\n}\n\n/// I2C bus capability.\npub trait HasI2c {\n    type I2c: I2cBus;\n    fn i2c(&self) -> &Self::I2c;\n}\n\n/// GPIO pin access capability.\npub trait HasGpio {\n    type Gpio: GpioController;\n    fn gpio(&self) -> &Self::Gpio;\n}\n\n/// IPMI access capability.\npub trait HasIpmi {\n    type Ipmi: IpmiClient;\n    fn ipmi(&self) -> &Self::Ipmi;\n}\n\n// Bus trait definitions:\npub trait SpiBus {\n    fn transfer(&self, data: &[u8]) -> Vec<u8>;\n}\n\npub trait I2cBus {\n    fn read_register(&self, addr: u8, reg: u8) -> u8;\n    fn write_register(&self, addr: u8, reg: u8, value: u8);\n}\n\npub trait GpioController {\n    fn read_pin(&self, pin: u32) -> bool;\n    fn set_pin(&self, pin: u32, value: bool);\n}\n\npub trait IpmiClient {\n    fn send_raw(&self, netfn: u8, cmd: u8, data: &[u8]) -> Vec<u8>;\n}\n```\n\n## Mixin Traits (Diagnostic Behaviors)\n\nA mixin provides behavior **automatically** to any type that has the required\ncapabilities:\n\n```rust,ignore\n# pub trait SpiBus { fn transfer(&self, data: &[u8]) -> Vec<u8>; }\n# pub trait I2cBus {\n#     fn read_register(&self, addr: u8, reg: u8) -> u8;\n#     fn write_register(&self, addr: u8, reg: u8, value: u8);\n# }\n# pub trait GpioController { fn read_pin(&self, pin: u32) -> bool; }\n# pub trait IpmiClient { fn send_raw(&self, netfn: u8, cmd: u8, data: &[u8]) -> Vec<u8>; }\n# pub trait HasSpi { type Spi: SpiBus; fn spi(&self) -> &Self::Spi; }\n# pub trait HasI2c { type I2c: I2cBus; fn i2c(&self) -> &Self::I2c; }\n# pub trait HasGpio { type Gpio: GpioController; fn gpio(&self) -> &Self::Gpio; }\n# pub trait HasIpmi { type Ipmi: IpmiClient; fn ipmi(&self) -> &Self::Ipmi; }\n\n/// Fan diagnostic mixin — auto-implemented for anything with SPI + I2C.\npub trait FanDiagMixin: HasSpi + HasI2c {\n    fn read_fan_speed(&self, fan_id: u8) -> u32 {\n        // Read tachometer via SPI\n        let cmd = [0x80 | fan_id, 0x00];\n        let response = self.spi().transfer(&cmd);\n        u32::from_be_bytes([0, 0, response[0], response[1]])\n    }\n\n    fn set_fan_pwm(&self, fan_id: u8, duty_percent: u8) {\n        // Set PWM via I2C controller\n        self.i2c().write_register(0x2E, fan_id, duty_percent);\n    }\n\n    fn run_fan_diagnostic(&self) -> bool {\n        // Full diagnostic: read all fans, check thresholds\n        for fan_id in 0..6 {\n            let speed = self.read_fan_speed(fan_id);\n            if speed < 1000 || speed > 20000 {\n                println!(\"Fan {fan_id}: FAIL ({speed} RPM)\");\n                return false;\n            }\n        }\n        true\n    }\n}\n\n// Blanket implementation — ANY type with SPI + I2C gets FanDiagMixin for free\nimpl<T: HasSpi + HasI2c> FanDiagMixin for T {}\n\n/// Temperature monitoring mixin — requires I2C + GPIO.\npub trait TempMonitorMixin: HasI2c + HasGpio {\n    fn read_temperature(&self, sensor_addr: u8) -> f64 {\n        let raw = self.i2c().read_register(sensor_addr, 0x00);\n        raw as f64 * 0.5  // 0.5°C per LSB\n    }\n\n    fn check_thermal_alert(&self, alert_pin: u32) -> bool {\n        self.gpio().read_pin(alert_pin)\n    }\n\n    fn run_thermal_diagnostic(&self) -> bool {\n        for addr in [0x48, 0x49, 0x4A] {\n            let temp = self.read_temperature(addr);\n            if temp > 95.0 {\n                println!(\"Sensor 0x{addr:02X}: CRITICAL ({temp}°C)\");\n                return false;\n            }\n            if self.check_thermal_alert(addr as u32) {\n                println!(\"Sensor 0x{addr:02X}: ALERT pin asserted\");\n                return false;\n            }\n        }\n        true\n    }\n}\n\nimpl<T: HasI2c + HasGpio> TempMonitorMixin for T {}\n\n/// Power sequencing mixin — requires I2C + IPMI.\npub trait PowerSeqMixin: HasI2c + HasIpmi {\n    fn read_voltage_rail(&self, rail: u8) -> f64 {\n        let raw = self.i2c().read_register(0x40, rail);\n        raw as f64 * 0.01  // 10mV per LSB\n    }\n\n    fn check_power_good(&self) -> bool {\n        let resp = self.ipmi().send_raw(0x04, 0x2D, &[0x01]);\n        !resp.is_empty() && resp[0] == 0x00\n    }\n}\n\nimpl<T: HasI2c + HasIpmi> PowerSeqMixin for T {}\n```\n\n## Concrete Controller — Mix and Match\n\nA concrete diagnostic controller declares its capabilities, and **automatically\ninherits** all matching mixins:\n\n```rust,ignore\n# pub trait SpiBus { fn transfer(&self, data: &[u8]) -> Vec<u8>; }\n# pub trait I2cBus {\n#     fn read_register(&self, addr: u8, reg: u8) -> u8;\n#     fn write_register(&self, addr: u8, reg: u8, value: u8);\n# }\n# pub trait GpioController {\n#     fn read_pin(&self, pin: u32) -> bool;\n#     fn set_pin(&self, pin: u32, value: bool);\n# }\n# pub trait IpmiClient { fn send_raw(&self, netfn: u8, cmd: u8, data: &[u8]) -> Vec<u8>; }\n# pub trait HasSpi { type Spi: SpiBus; fn spi(&self) -> &Self::Spi; }\n# pub trait HasI2c { type I2c: I2cBus; fn i2c(&self) -> &Self::I2c; }\n# pub trait HasGpio { type Gpio: GpioController; fn gpio(&self) -> &Self::Gpio; }\n# pub trait HasIpmi { type Ipmi: IpmiClient; fn ipmi(&self) -> &Self::Ipmi; }\n# pub trait FanDiagMixin: HasSpi + HasI2c {}\n# impl<T: HasSpi + HasI2c> FanDiagMixin for T {}\n# pub trait TempMonitorMixin: HasI2c + HasGpio {}\n# impl<T: HasI2c + HasGpio> TempMonitorMixin for T {}\n# pub trait PowerSeqMixin: HasI2c + HasIpmi {}\n# impl<T: HasI2c + HasIpmi> PowerSeqMixin for T {}\n\n// Concrete bus implementations (stubs for illustration)\npub struct LinuxSpi { bus: u8 }\nimpl SpiBus for LinuxSpi {\n    fn transfer(&self, data: &[u8]) -> Vec<u8> { vec![0; data.len()] }\n}\n\npub struct LinuxI2c { bus: u8 }\nimpl I2cBus for LinuxI2c {\n    fn read_register(&self, _addr: u8, _reg: u8) -> u8 { 42 }\n    fn write_register(&self, _addr: u8, _reg: u8, _value: u8) {}\n}\n\npub struct LinuxGpio;\nimpl GpioController for LinuxGpio {\n    fn read_pin(&self, _pin: u32) -> bool { false }\n    fn set_pin(&self, _pin: u32, _value: bool) {}\n}\n\npub struct IpmiToolClient;\nimpl IpmiClient for IpmiToolClient {\n    fn send_raw(&self, _netfn: u8, _cmd: u8, _data: &[u8]) -> Vec<u8> { vec![0x00] }\n}\n\n/// BaseBoardController has ALL buses → gets ALL mixins.\npub struct BaseBoardController {\n    spi: LinuxSpi,\n    i2c: LinuxI2c,\n    gpio: LinuxGpio,\n    ipmi: IpmiToolClient,\n}\n\nimpl HasSpi for BaseBoardController {\n    type Spi = LinuxSpi;\n    fn spi(&self) -> &LinuxSpi { &self.spi }\n}\n\nimpl HasI2c for BaseBoardController {\n    type I2c = LinuxI2c;\n    fn i2c(&self) -> &LinuxI2c { &self.i2c }\n}\n\nimpl HasGpio for BaseBoardController {\n    type Gpio = LinuxGpio;\n    fn gpio(&self) -> &LinuxGpio { &self.gpio }\n}\n\nimpl HasIpmi for BaseBoardController {\n    type Ipmi = IpmiToolClient;\n    fn ipmi(&self) -> &IpmiToolClient { &self.ipmi }\n}\n\n// BaseBoardController now automatically has:\n// - FanDiagMixin    (because it HasSpi + HasI2c)\n// - TempMonitorMixin (because it HasI2c + HasGpio)\n// - PowerSeqMixin   (because it HasI2c + HasIpmi)\n// No manual implementation needed — blanket impls do it all.\n```\n\n## Correct-by-Construction Aspect\n\nThe mixin pattern is correct-by-construction because:\n\n1. **You can't call `read_fan_speed()` without SPI** — the method only exists on\n   types that implement `HasSpi + HasI2c`\n2. **You can't forget a bus** — if you remove `HasSpi` from `BaseBoardController`,\n   `FanDiagMixin` methods disappear at compile time\n3. **Mock testing is automatic** — replace `LinuxSpi` with `MockSpi` and\n   all mixin logic works with the mock\n4. **New platforms just declare capabilities** — a GPU daughter card with only I2C\n   gets `TempMonitorMixin` (if it also has GPIO) but not `FanDiagMixin` (no SPI)\n\n### When to Use Capability Mixins\n\n| Scenario | Use mixins? |\n|----------|:------:|\n| Cross-cutting diagnostic behaviors | ✅ Yes — prevent copy-paste |\n| Multi-bus hardware controllers | ✅ Yes — declare capabilities, get behaviors |\n| Platform-specific test harnesses | ✅ Yes — mock capabilities for testing |\n| Single-bus simple peripherals | ⚠️ Overhead may not be worth it |\n| Pure business logic (no hardware) | ❌ Simpler patterns suffice |\n\n## Mixin Trait Architecture\n\n```mermaid\nflowchart TD\n    subgraph \"Ingredient Traits\"\n        SPI[\"HasSpi\"]\n        I2C[\"HasI2c\"]\n        GPIO[\"HasGpio\"]\n    end\n    subgraph \"Mixin Traits (blanket impls)\"\n        FAN[\"FanDiagMixin\"]\n        TEMP[\"TempMonitorMixin\"]\n    end\n    SPI & I2C -->|\"requires both\"| FAN\n    I2C & GPIO -->|\"requires both\"| TEMP\n    subgraph \"Concrete Types\"\n        BBC[\"BaseBoardController\"]\n    end\n    BBC -->|\"impl HasSpi + HasI2c + HasGpio\"| FAN & TEMP\n    style SPI fill:#e1f5fe,color:#000\n    style I2C fill:#e1f5fe,color:#000\n    style GPIO fill:#e1f5fe,color:#000\n    style FAN fill:#c8e6c9,color:#000\n    style TEMP fill:#c8e6c9,color:#000\n    style BBC fill:#fff3e0,color:#000\n```\n\n## Exercise: Network Diagnostic Mixins\n\nDesign a mixin system for network diagnostics:\n- Ingredient traits: `HasEthernet`, `HasIpmi`\n- Mixin: `LinkHealthMixin` (requires `HasEthernet`) with `check_link_status(&self)`\n- Mixin: `RemoteDiagMixin` (requires `HasEthernet + HasIpmi`) with `remote_health_check(&self)`\n- Concrete type: `NicController` that implements both ingredients.\n\n<details>\n<summary>Solution</summary>\n\n```rust,ignore\npub trait HasEthernet {\n    fn eth_link_up(&self) -> bool;\n}\n\npub trait HasIpmi {\n    fn ipmi_ping(&self) -> bool;\n}\n\npub trait LinkHealthMixin: HasEthernet {\n    fn check_link_status(&self) -> &'static str {\n        if self.eth_link_up() { \"link: UP\" } else { \"link: DOWN\" }\n    }\n}\nimpl<T: HasEthernet> LinkHealthMixin for T {}\n\npub trait RemoteDiagMixin: HasEthernet + HasIpmi {\n    fn remote_health_check(&self) -> &'static str {\n        if self.eth_link_up() && self.ipmi_ping() {\n            \"remote: HEALTHY\"\n        } else {\n            \"remote: DEGRADED\"\n        }\n    }\n}\nimpl<T: HasEthernet + HasIpmi> RemoteDiagMixin for T {}\n\npub struct NicController;\nimpl HasEthernet for NicController {\n    fn eth_link_up(&self) -> bool { true }\n}\nimpl HasIpmi for NicController {\n    fn ipmi_ping(&self) -> bool { true }\n}\n// NicController automatically gets both mixin methods\n```\n\n</details>\n\n## Key Takeaways\n\n1. **Ingredient traits declare hardware capabilities** — `HasSpi`, `HasI2c`, `HasGpio` are associated-type traits.\n2. **Mixin traits provide behaviour via blanket impls** — `impl<T: HasSpi + HasI2c> FanDiagMixin for T {}`.\n3. **Adding a new platform = listing its capabilities** — the compiler provides all matching mixin methods.\n4. **Removing a bus = compile errors everywhere it's used** — you can't forget to update downstream code.\n5. **Mock testing is free** — swap `LinuxSpi` for `MockSpi`; all mixin logic works unchanged.\n\n---\n\n",
+  "contentPlain": "Capability Mixins — Compile-Time Hardware Contracts 🟡 What you'll learn: How ingredient traits (bus capabilities) combined with mixin traits and blanket impls eliminate diagnostic code duplication while guaranteeing every hardware dependency is satisfied at compile time. Cross-references: ch04 (capability tokens), ch09 (phantom types), ch10 (integration) The Problem: Diagnostic Code Duplication Server platforms share diagnostic patterns across subsystems. Fan diagnostics, temperature monitoring, and power sequencing all follow similar workflows but operate on different hardware buses. Without abstraction, you get copy-paste: The threshold comparison logic is identical, but you can't extract it because the bus types differ. With capability mixins, each hardware bus is an ingredient trait, and diagnostic behaviors are automatically provided when the right ingredients are present. Ingredient Traits (Hardware Capabilities) Each bus or peripheral is an associated type on a trait. A diagnostic controller declares which buses it has: Mixin Traits (Diagnostic Behaviors) A mixin provides behavior automatically to any type that has the required capabilities: Concrete Controller — Mix and Match A concrete diagnostic controller declares its capabilities, and automatically inherits all matching mixins: Correct-by-Construction Aspect The mixin pattern is correct-by-construction because: 1. You can't call readfanspeed() without SPI — the method only exists on types that implement HasSpi + HasI2c 2. You can't forget a bus — if you remove HasSpi from BaseBoardController, FanDiagMixin methods disappear at compile time 3. Mock testing is automatic — replace LinuxSpi with MockSpi and all mixin logic works with the mock 4. New platforms just declare capabilities — a GPU daughter card with only I2C gets TempMonitorMixin (if it also has GPIO) but not FanDiagMixin (no SPI) When to Use Capability Mixins | Scenario | Use mixins? | |----------|:------:| | Cross-cutting diagnostic behaviors | ✅ Yes — prevent copy-paste | | Multi-bus hardware controllers | ✅ Yes — declare capabilities, get behaviors | | Platform-specific test harnesses | ✅ Yes — mock capabilities for testing | | Single-bus simple peripherals | ⚠️ Overhead may not be worth it | | Pure business logic (no hardware) | ❌ Simpler patterns suffice | Mixin Trait Architecture Exercise: Network Diagnostic Mixins Design a mixin system for network diagnostics: - Ingredient traits: HasEthernet, HasIpmi - Mixin: LinkHealthMixin (requires HasEthernet) with checklinkstatus(&self) - Mixin: RemoteDiagMixin (requires HasEthernet + HasIpmi) with remotehealthcheck(&self) - Concrete type: NicController that implements both ingredients. Solution Key Takeaways 1. Ingredient traits declare hardware capabilities — HasSpi, HasI2c, HasGpio are associated-type traits. 2. Mixin traits provide behaviour via blanket impls — impl FanDiagMixin for T {}. 3. Adding a new platform = listing its capabilities — the compiler provides all matching mixin methods. 4. Removing a bus = compile errors everywhere it's used — you can't forget to update downstream code. 5. Mock testing is free — swap LinuxSpi for MockSpi; all mixin logic works unchanged. ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "capability-mixins--compile-time-hardware-contracts-",
+      "text": "Capability Mixins — Compile-Time Hardware Contracts 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "the-problem-diagnostic-code-duplication",
+      "text": "The Problem: Diagnostic Code Duplication"
+    },
+    {
+      "depth": 2,
+      "slug": "ingredient-traits-hardware-capabilities",
+      "text": "Ingredient Traits (Hardware Capabilities)"
+    },
+    {
+      "depth": 2,
+      "slug": "mixin-traits-diagnostic-behaviors",
+      "text": "Mixin Traits (Diagnostic Behaviors)"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-spibus--fn-transferself-data-u8---vecu8-",
+      "text": "pub trait SpiBus { fn transfer(&self, data: &[u8]) -> Vec<u8>; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-i2cbus-",
+      "text": "pub trait I2cBus {"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-read_registerself-addr-u8-reg-u8---u8",
+      "text": "fn read_register(&self, addr: u8, reg: u8) -> u8;"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-write_registerself-addr-u8-reg-u8-value-u8",
+      "text": "fn write_register(&self, addr: u8, reg: u8, value: u8);"
+    },
+    {
+      "depth": 1,
+      "slug": "",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-gpiocontroller--fn-read_pinself-pin-u32---bool-",
+      "text": "pub trait GpioController { fn read_pin(&self, pin: u32) -> bool; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-ipmiclient--fn-send_rawself-netfn-u8-cmd-u8-data-u8---vecu8-",
+      "text": "pub trait IpmiClient { fn send_raw(&self, netfn: u8, cmd: u8, data: &[u8]) -> Vec<u8>; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-hasspi--type-spi-spibus-fn-spiself---selfspi-",
+      "text": "pub trait HasSpi { type Spi: SpiBus; fn spi(&self) -> &Self::Spi; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-hasi2c--type-i2c-i2cbus-fn-i2cself---selfi2c-",
+      "text": "pub trait HasI2c { type I2c: I2cBus; fn i2c(&self) -> &Self::I2c; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-hasgpio--type-gpio-gpiocontroller-fn-gpioself---selfgpio-",
+      "text": "pub trait HasGpio { type Gpio: GpioController; fn gpio(&self) -> &Self::Gpio; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-hasipmi--type-ipmi-ipmiclient-fn-ipmiself---selfipmi-",
+      "text": "pub trait HasIpmi { type Ipmi: IpmiClient; fn ipmi(&self) -> &Self::Ipmi; }"
+    },
+    {
+      "depth": 2,
+      "slug": "concrete-controller--mix-and-match",
+      "text": "Concrete Controller — Mix and Match"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-spibus--fn-transferself-data-u8---vecu8--1",
+      "text": "pub trait SpiBus { fn transfer(&self, data: &[u8]) -> Vec<u8>; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-i2cbus--1",
+      "text": "pub trait I2cBus {"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-read_registerself-addr-u8-reg-u8---u8-1",
+      "text": "fn read_register(&self, addr: u8, reg: u8) -> u8;"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-write_registerself-addr-u8-reg-u8-value-u8-1",
+      "text": "fn write_register(&self, addr: u8, reg: u8, value: u8);"
+    },
+    {
+      "depth": 1,
+      "slug": "-1",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-gpiocontroller-",
+      "text": "pub trait GpioController {"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-read_pinself-pin-u32---bool",
+      "text": "fn read_pin(&self, pin: u32) -> bool;"
+    },
+    {
+      "depth": 1,
+      "slug": "fn-set_pinself-pin-u32-value-bool",
+      "text": "fn set_pin(&self, pin: u32, value: bool);"
+    },
+    {
+      "depth": 1,
+      "slug": "-2",
+      "text": "}"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-ipmiclient--fn-send_rawself-netfn-u8-cmd-u8-data-u8---vecu8--1",
+      "text": "pub trait IpmiClient { fn send_raw(&self, netfn: u8, cmd: u8, data: &[u8]) -> Vec<u8>; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-hasspi--type-spi-spibus-fn-spiself---selfspi--1",
+      "text": "pub trait HasSpi { type Spi: SpiBus; fn spi(&self) -> &Self::Spi; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-hasi2c--type-i2c-i2cbus-fn-i2cself---selfi2c--1",
+      "text": "pub trait HasI2c { type I2c: I2cBus; fn i2c(&self) -> &Self::I2c; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-hasgpio--type-gpio-gpiocontroller-fn-gpioself---selfgpio--1",
+      "text": "pub trait HasGpio { type Gpio: GpioController; fn gpio(&self) -> &Self::Gpio; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-hasipmi--type-ipmi-ipmiclient-fn-ipmiself---selfipmi--1",
+      "text": "pub trait HasIpmi { type Ipmi: IpmiClient; fn ipmi(&self) -> &Self::Ipmi; }"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-fandiagmixin-hasspi--hasi2c-",
+      "text": "pub trait FanDiagMixin: HasSpi + HasI2c {}"
+    },
+    {
+      "depth": 1,
+      "slug": "implt-hasspi--hasi2c-fandiagmixin-for-t-",
+      "text": "impl<T: HasSpi + HasI2c> FanDiagMixin for T {}"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-tempmonitormixin-hasi2c--hasgpio-",
+      "text": "pub trait TempMonitorMixin: HasI2c + HasGpio {}"
+    },
+    {
+      "depth": 1,
+      "slug": "implt-hasi2c--hasgpio-tempmonitormixin-for-t-",
+      "text": "impl<T: HasI2c + HasGpio> TempMonitorMixin for T {}"
+    },
+    {
+      "depth": 1,
+      "slug": "pub-trait-powerseqmixin-hasi2c--hasipmi-",
+      "text": "pub trait PowerSeqMixin: HasI2c + HasIpmi {}"
+    },
+    {
+      "depth": 1,
+      "slug": "implt-hasi2c--hasipmi-powerseqmixin-for-t-",
+      "text": "impl<T: HasI2c + HasIpmi> PowerSeqMixin for T {}"
+    },
+    {
+      "depth": 2,
+      "slug": "correct-by-construction-aspect",
+      "text": "Correct-by-Construction Aspect"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-capability-mixins",
+      "text": "When to Use Capability Mixins"
+    },
+    {
+      "depth": 2,
+      "slug": "mixin-trait-architecture",
+      "text": "Mixin Trait Architecture"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-network-diagnostic-mixins",
+      "text": "Exercise: Network Diagnostic Mixins"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/type-driven-correctness-book/ch04-capability-tokens-zero-cost-proof-of-aut",
+    "/books/type-driven-correctness-book/ch09-phantom-types-for-resource-tracking",
+    "/books/type-driven-correctness-book/ch10-putting-it-all-together-a-complete-diagn"
+  ],
+  "mermaidCount": 1,
+  "order": 9,
+  "partTitle": "Part II — Core Patterns",
+  "pathSlug": "correctness",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-problem-diagnostic-code-duplication",
+      "text": "The Problem: Diagnostic Code Duplication"
+    },
+    {
+      "depth": 2,
+      "slug": "ingredient-traits-hardware-capabilities",
+      "text": "Ingredient Traits (Hardware Capabilities)"
+    },
+    {
+      "depth": 2,
+      "slug": "mixin-traits-diagnostic-behaviors",
+      "text": "Mixin Traits (Diagnostic Behaviors)"
+    },
+    {
+      "depth": 2,
+      "slug": "concrete-controller--mix-and-match",
+      "text": "Concrete Controller — Mix and Match"
+    },
+    {
+      "depth": 2,
+      "slug": "correct-by-construction-aspect",
+      "text": "Correct-by-Construction Aspect"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-capability-mixins",
+      "text": "When to Use Capability Mixins"
+    },
+    {
+      "depth": 2,
+      "slug": "mixin-trait-architecture",
+      "text": "Mixin Trait Architecture"
+    },
+    {
+      "depth": 2,
+      "slug": "exercise-network-diagnostic-mixins",
+      "text": "Exercise: Network Diagnostic Mixins"
+    },
+    {
+      "depth": 2,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "type-driven-correctness-book/src/ch08-capability-mixins-compile-time-hardware-.md",
+  "summaryLabel": "8. Capability Mixins — Compile-Time Hardware Contracts",
+  "title": "Capability Mixins — Compile-Time Hardware Contracts",
+  "titleRaw": "Capability Mixins — Compile-Time Hardware Contracts 🟡",
+  "totalCodeBlockCount": 8,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 464
+}

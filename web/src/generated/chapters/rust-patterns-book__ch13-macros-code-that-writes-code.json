@@ -1,0 +1,141 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch13-macros-code-that-writes-code",
+  "chapterSlug": "ch13-macros-code-that-writes-code",
+  "codeLanguages": [
+    "rust",
+    "toml",
+    "mermaid"
+  ],
+  "content": "# 12. Macros — Code That Writes Code 🟡\n\n> **What you'll learn:**\n> - Declarative macros (`macro_rules!`) with pattern matching and repetition\n> - When macros are the right tool vs generics/traits\n> - Procedural macros: derive, attribute, and function-like\n> - Writing a custom derive macro with `syn` and `quote`\n\n## Declarative Macros (macro_rules!)\n\nMacros match patterns on syntax and expand to code at compile time:\n\n```rust\n// A simple macro that creates a HashMap\nmacro_rules! hashmap {\n    // Match: key => value pairs separated by commas\n    ( $( $key:expr => $value:expr ),* $(,)? ) => {\n        {\n            let mut map = std::collections::HashMap::new();\n            $( map.insert($key, $value); )*\n            map\n        }\n    };\n}\n\nlet scores = hashmap! {\n    \"Alice\" => 95,\n    \"Bob\" => 87,\n    \"Carol\" => 92,\n};\n// Expands to:\n// let mut map = HashMap::new();\n// map.insert(\"Alice\", 95);\n// map.insert(\"Bob\", 87);\n// map.insert(\"Carol\", 92);\n// map\n```\n\n**Macro fragment types**:\n\n| Fragment | Matches | Example |\n|----------|---------|---------|\n| `$x:expr` | Any expression | `42`, `a + b`, `foo()` |\n| `$x:ty` | A type | `i32`, `Vec<String>` |\n| `$x:ident` | An identifier | `my_var`, `Config` |\n| `$x:pat` | A pattern | `Some(x)`, `_` |\n| `$x:stmt` | A statement | `let x = 5;` |\n| `$x:tt` | A single token tree | Anything (most flexible) |\n| `$x:literal` | A literal value | `42`, `\"hello\"`, `true` |\n\n**Repetition**: `$( ... ),*` means \"zero or more, comma-separated\"\n\n```rust\n// Generate test functions automatically\nmacro_rules! test_cases {\n    ( $( $name:ident: $input:expr => $expected:expr ),* $(,)? ) => {\n        $(\n            #[test]\n            fn $name() {\n                assert_eq!(process($input), $expected);\n            }\n        )*\n    };\n}\n\ntest_cases! {\n    test_empty: \"\" => \"\",\n    test_hello: \"hello\" => \"HELLO\",\n    test_trim: \"  spaces  \" => \"SPACES\",\n}\n// Generates three separate #[test] functions\n```\n\n### When (Not) to Use Macros\n\n**Use macros when**:\n- Reducing boilerplate that traits/generics can't handle (variadic arguments, DRY test generation)\n- Creating DSLs (`html!`, `sql!`, `vec!`)\n- Conditional code generation (`cfg!`, `compile_error!`)\n\n**Don't use macros when**:\n- A function or generic would work (macros are harder to debug, autocomplete doesn't help)\n- You need type checking inside the macro (macros operate on tokens, not types)\n- The pattern is used once or twice (not worth the abstraction cost)\n\n```rust\n// ❌ Unnecessary macro — a function works fine:\nmacro_rules! double {\n    ($x:expr) => { $x * 2 };\n}\n\n// ✅ Just use a function:\nfn double(x: i32) -> i32 { x * 2 }\n\n// ✅ Good macro use — variadic, can't be a function:\nmacro_rules! println {\n    ($($arg:tt)*) => { /* format string + args */ };\n}\n```\n\n### Procedural Macros Overview\n\nProcedural macros are Rust functions that transform token streams. They require a separate crate with `proc-macro = true`:\n\n```rust\n// Three types of proc macros:\n\n// 1. Derive macros — #[derive(MyTrait)]\n// Generate trait implementations from struct definitions\n#[derive(Debug, Clone, Serialize, Deserialize)]\nstruct Config {\n    name: String,\n    port: u16,\n}\n\n// 2. Attribute macros — #[my_attribute]\n// Transform the annotated item\n#[route(GET, \"/api/users\")]\nasync fn list_users() -> Json<Vec<User>> { /* ... */ }\n\n// 3. Function-like macros — my_macro!(...)\n// Custom syntax\nlet query = sql!(SELECT * FROM users WHERE id = ?);\n```\n\n### Derive Macros in Practice\n\nThe most common proc macro type. Here's how `#[derive(Debug)]` works conceptually:\n\n```rust\n// Input (your struct):\n#[derive(Debug)]\nstruct Point {\n    x: f64,\n    y: f64,\n}\n\n// The derive macro generates:\nimpl std::fmt::Debug for Point {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        f.debug_struct(\"Point\")\n            .field(\"x\", &self.x)\n            .field(\"y\", &self.y)\n            .finish()\n    }\n}\n```\n\n**Commonly used derive macros**:\n\n| Derive | Crate | What It Generates |\n|--------|-------|-------------------|\n| `Debug` | std | `fmt::Debug` impl (debug printing) |\n| `Clone`, `Copy` | std | Value duplication |\n| `PartialEq`, `Eq` | std | Equality comparison |\n| `Hash` | std | Hashing for HashMap keys |\n| `Serialize`, `Deserialize` | serde | JSON/YAML/etc. encoding |\n| `Error` | thiserror | `std::error::Error` + `Display` |\n| `Parser` | `clap` | CLI argument parsing |\n| `Builder` | derive_builder | Builder pattern |\n\n> **Practical advice**: Use derive macros liberally — they eliminate error-prone\n> boilerplate. Writing your own proc macros is an advanced topic; use existing\n> ones (`serde`, `thiserror`, `clap`) before building custom ones.\n\n### Macro Hygiene and `$crate`\n\n**Hygiene** means that identifiers created inside a macro don't collide with\nidentifiers in the caller's scope. Rust's `macro_rules!` is *partially* hygienic:\n\n```rust\nmacro_rules! make_var {\n    () => {\n        let x = 42; // This 'x' is in the MACRO's scope\n    };\n}\n\nfn main() {\n    let x = 10;\n    make_var!();   // Creates a different 'x' (hygienic)\n    println!(\"{x}\"); // Prints 10, not 42 — macro's x doesn't leak\n}\n```\n\n**`$crate`**: When writing macros in a library, use `$crate` to refer to\nyour own crate — it resolves correctly regardless of how users import your crate:\n\n```rust\n// In my_diagnostics crate:\n\npub fn log_result(msg: &str) {\n    println!(\"[diag] {msg}\");\n}\n\n#[macro_export]\nmacro_rules! diag_log {\n    ($($arg:tt)*) => {\n        // ✅ $crate always resolves to my_diagnostics, even if the user\n        // renamed the crate in their Cargo.toml\n        $crate::log_result(&format!($($arg)*))\n    };\n}\n\n// ❌ Without $crate:\n// my_diagnostics::log_result(...)  ← breaks if user writes:\n//   [dependencies]\n//   diag = { package = \"my_diagnostics\", version = \"1\" }\n```\n\n> **Rule**: Always use `$crate::` in `#[macro_export]` macros. Never use\n> your crate's name directly.\n\n### Recursive Macros and `tt` Munching\n\nRecursive macros process input one token at a time — a technique called\n**`tt` munching** (token-tree munching):\n\n```rust\n// Count the number of expressions passed to the macro\nmacro_rules! count {\n    // Base case: no tokens left\n    () => { 0usize };\n    // Recursive case: consume one expression, count the rest\n    ($head:expr $(, $tail:expr)* $(,)?) => {\n        1usize + count!($($tail),*)\n    };\n}\n\nfn main() {\n    let n = count!(\"a\", \"b\", \"c\", \"d\");\n    assert_eq!(n, 4);\n\n    // Works at compile time too:\n    const N: usize = count!(1, 2, 3);\n    assert_eq!(N, 3);\n}\n```\n\n```rust\n// Build a heterogeneous tuple from a list of expressions:\nmacro_rules! tuple_from {\n    // Base: single element\n    ($single:expr $(,)?) => { ($single,) };\n    // Recursive: first element + rest\n    ($head:expr, $($tail:expr),+ $(,)?) => {\n        ($head, tuple_from!($($tail),+))\n    };\n}\n\nlet t = tuple_from!(1, \"hello\", 3.14, true);\n// Expands to: (1, (\"hello\", (3.14, (true,))))\n```\n\n**Fragment specifier subtleties**:\n\n| Fragment | Gotcha |\n|----------|--------|\n| `$x:expr` | Greedily parses — `1 + 2` is ONE expression, not three tokens |\n| `$x:ty` | Greedily parses — `Vec<String>` is one type; can't be followed by `+` or `<` |\n| `$x:tt` | Matches exactly ONE token tree — most flexible, least checked |\n| `$x:ident` | Only plain identifiers — not paths like `std::io` |\n| `$x:pat` | In Rust 2021, matches `A \\| B` patterns; use `$x:pat_param` for single patterns |\n\n> **When to use `tt`**: When you need to forward tokens to another macro without\n> the parser constraining them. `$($args:tt)*` is the \"accept everything\" pattern\n> (used by `println!`, `format!`, `vec!`).\n\n### Writing a Derive Macro with `syn` and `quote`\n\nDerive macros live in a separate crate (`proc-macro = true`) and transform\na token stream using `syn` (parse Rust) and `quote` (generate Rust):\n\n```toml\n```\n\n# my_derive/Cargo.toml\n[lib]\nproc-macro = true\n\n[dependencies]\nsyn = { version = \"2\", features = [\"full\"] }\nquote = \"1\"\nproc-macro2 = \"1\"\n\n```rust\n// my_derive/src/lib.rs\nuse proc_macro::TokenStream;\nuse quote::quote;\nuse syn::{parse_macro_input, DeriveInput};\n\n/// Derive macro that generates a `describe()` method\n/// returning the struct name and field names.\n#[proc_macro_derive(Describe)]\npub fn derive_describe(input: TokenStream) -> TokenStream {\n    let input = parse_macro_input!(input as DeriveInput);\n    let name = &input.ident;\n    let name_str = name.to_string();\n\n    // Extract field names (only for structs with named fields)\n    let fields = match &input.data {\n        syn::Data::Struct(data) => {\n            data.fields.iter()\n                .filter_map(|f| f.ident.as_ref())\n                .map(|id| id.to_string())\n                .collect::<Vec<_>>()\n        }\n        _ => vec![],\n    };\n\n    let field_list = fields.join(\", \");\n\n    let expanded = quote! {\n        impl #name {\n            pub fn describe() -> String {\n                format!(\"{} {{ {} }}\", #name_str, #field_list)\n            }\n        }\n    };\n\n    TokenStream::from(expanded)\n}\n```\n\n```rust\n// In the application crate:\nuse my_derive::Describe;\n\n#[derive(Describe)]\nstruct SensorReading {\n    sensor_id: u16,\n    value: f64,\n    timestamp: u64,\n}\n\nfn main() {\n    println!(\"{}\", SensorReading::describe());\n    // \"SensorReading { sensor_id, value, timestamp }\"\n}\n```\n\n**The workflow**: `TokenStream` (raw tokens) → `syn::parse` (AST) →\ninspect/transform → `quote!` (generate tokens) → `TokenStream` (back to compiler).\n\n| Crate | Role | Key types |\n|-------|------|-----------|\n| `proc-macro` | Compiler interface | `TokenStream` |\n| `syn` | Parse Rust source into AST | `DeriveInput`, `ItemFn`, `Type` |\n| `quote` | Generate Rust tokens from templates | `quote!{}`, `#variable` interpolation |\n| `proc-macro2` | Bridge between syn/quote and proc-macro | `TokenStream`, `Span` |\n\n> **Practical tip**: Start by studying the source of a simple derive macro\n> like `thiserror` or `derive_more` before writing your own. The\n> `cargo expand` command (via `cargo-expand`) shows what any macro expands\n> to — invaluable for debugging.\n\n> **Key Takeaways — Macros**\n> - `macro_rules!` for simple code generation; proc macros (`syn` + `quote`) for complex derives\n> - Prefer generics/traits over macros when possible — macros are harder to debug and maintain\n> - `$crate` ensures hygiene; `tt` munching enables recursive pattern matching\n\n> **See also:** [Ch 2 — Traits](ch02-traits-in-depth.md) for when traits/generics beat macros. [Ch 13 — Testing](ch13-testing-and-benchmarking-patterns.md) for testing macro-generated code.\n\n```mermaid\nflowchart LR\n    A[\"Source code\"] --> B[\"macro_rules!<br>pattern matching\"]\n    A --> C[\"#[derive(MyMacro)]<br>proc macro\"]\n\n    B --> D[\"Token expansion\"]\n    C --> E[\"syn: parse AST\"]\n    E --> F[\"Transform\"]\n    F --> G[\"quote!: generate tokens\"]\n    G --> D\n\n    D --> H[\"Compiled code\"]\n\n    style A fill:#e8f4f8,stroke:#2980b9,color:#000\n    style B fill:#d4efdf,stroke:#27ae60,color:#000\n    style C fill:#fdebd0,stroke:#e67e22,color:#000\n    style D fill:#fef9e7,stroke:#f1c40f,color:#000\n    style E fill:#fdebd0,stroke:#e67e22,color:#000\n    style F fill:#fdebd0,stroke:#e67e22,color:#000\n    style G fill:#fdebd0,stroke:#e67e22,color:#000\n    style H fill:#d4efdf,stroke:#27ae60,color:#000\n```\n\n---\n\n### Exercise: Declarative Macro — `map!` ★ (~15 min)\n\nWrite a `map!` macro that creates a `HashMap` from key-value pairs:\n\n```rust,ignore\nlet m = map! {\n    \"host\" => \"localhost\",\n    \"port\" => \"8080\",\n};\nassert_eq!(m.get(\"host\"), Some(&\"localhost\"));\n```\n\nRequirements: support trailing comma and empty invocation `map!{}`.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nmacro_rules! map {\n    () => { std::collections::HashMap::new() };\n    ( $( $key:expr => $val:expr ),+ $(,)? ) => {{\n        let mut m = std::collections::HashMap::new();\n        $( m.insert($key, $val); )+\n        m\n    }};\n}\n\nfn main() {\n    let config = map! {\n        \"host\" => \"localhost\",\n        \"port\" => \"8080\",\n        \"timeout\" => \"30\",\n    };\n    assert_eq!(config.len(), 3);\n    assert_eq!(config[\"host\"], \"localhost\");\n\n    let empty: std::collections::HashMap<String, String> = map!();\n    assert!(empty.is_empty());\n\n    let scores = map! { 1 => 100, 2 => 200 };\n    assert_eq!(scores[&1], 100);\n}\n```\n\n</details>\n\n***\n\n",
+  "contentPlain": "12. Macros — Code That Writes Code 🟡 What you'll learn: - Declarative macros (macrorules!) with pattern matching and repetition - When macros are the right tool vs generics/traits - Procedural macros: derive, attribute, and function-like - Writing a custom derive macro with syn and quote Declarative Macros (macrorules!) Macros match patterns on syntax and expand to code at compile time: Macro fragment types: | Fragment | Matches | Example | |----------|---------|---------| | $x:expr | Any expression | 42, a + b, foo() | | $x:ty | A type | i32, Vec | | $x:ident | An identifier | myvar, Config | | $x:pat | A pattern | Some(x), | | $x:stmt | A statement | let x = 5; | | $x:tt | A single token tree | Anything (most flexible) | | $x:literal | A literal value | 42, \"hello\", true | Repetition: $( ... ), means \"zero or more, comma-separated\" When (Not) to Use Macros Use macros when: - Reducing boilerplate that traits/generics can't handle (variadic arguments, DRY test generation) - Creating DSLs (html!, sql!, vec!) - Conditional code generation (cfg!, compileerror!) Don't use macros when: - A function or generic would work (macros are harder to debug, autocomplete doesn't help) - You need type checking inside the macro (macros operate on tokens, not types) - The pattern is used once or twice (not worth the abstraction cost) Procedural Macros Overview Procedural macros are Rust functions that transform token streams. They require a separate crate with proc-macro = true: Derive Macros in Practice The most common proc macro type. Here's how #[derive(Debug)] works conceptually: Commonly used derive macros: | Derive | Crate | What It Generates | |--------|-------|-------------------| | Debug | std | fmt::Debug impl (debug printing) | | Clone, Copy | std | Value duplication | | PartialEq, Eq | std | Equality comparison | | Hash | std | Hashing for HashMap keys | | Serialize, Deserialize | serde | JSON/YAML/etc. encoding | | Error | thiserror | std::error::Error + Display | | Parser | clap | CLI argument parsing | | Builder | derivebuilder | Builder pattern | Practical advice: Use derive macros liberally — they eliminate error-prone boilerplate. Writing your own proc macros is an advanced topic; use existing ones (serde, thiserror, clap) before building custom ones. Macro Hygiene and $crate Hygiene means that identifiers created inside a macro don't collide with identifiers in the caller's scope. Rust's macrorules! is partially hygienic: $crate: When writing macros in a library, use $crate to refer to your own crate — it resolves correctly regardless of how users import your crate: Rule: Always use $crate:: in #[macroexport] macros. Never use your crate's name directly. Recursive Macros and tt Munching Recursive macros process input one token at a time — a technique called tt munching (token-tree munching): Fragment specifier subtleties: | Fragment | Gotcha | |----------|--------| | $x:expr | Greedily parses — 1 + 2 is ONE expression, not three tokens | | $x:ty | Greedily parses — Vec is one type; can't be followed by + or When to use tt: When you need to forward tokens to another macro without the parser constraining them. $($args:tt) is the \"accept everything\" pattern (used by println!, format!, vec!). Writing a Derive Macro with syn and quote Derive macros live in a separate crate (proc-macro = true) and transform a token stream using syn (parse Rust) and quote (generate Rust): myderive/Cargo.toml [lib] proc-macro = true [dependencies] syn = { version = \"2\", features = [\"full\"] } quote = \"1\" proc-macro2 = \"1\" The workflow: TokenStream (raw tokens) → syn::parse (AST) → inspect/transform → quote! (generate tokens) → TokenStream (back to compiler). | Crate | Role | Key types | |-------|------|-----------| | proc-macro | Compiler interface | TokenStream | | syn | Parse Rust source into AST | DeriveInput, ItemFn, Type | | quote | Generate Rust tokens from templates | quote!{}, #variable interpolation | | proc-macro2 | Bridge between syn/quote and proc-macro | TokenStream, Span | Practical tip: Start by studying the source of a simple derive macro like thiserror or derivemore before writing your own. The cargo expand command (via cargo-expand) shows what any macro expands to — invaluable for debugging. Key Takeaways — Macros - macrorules! for simple code generation; proc macros (syn + quote) for complex derives - Prefer generics/traits over macros when possible — macros are harder to debug and maintain - $crate ensures hygiene; tt munching enables recursive pattern matching See also: Ch 2 — Traits for when traits/generics beat macros. Ch 13 — Testing for testing macro-generated code. --- Exercise: Declarative Macro — map! ★ (15 min) Write a map! macro that creates a HashMap from key-value pairs: Requirements: support trailing comma and empty invocation map!{}. 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "Macros match patterns on syntax and expand to code at compile time:",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "12-macros--code-that-writes-code-",
+      "text": "12. Macros — Code That Writes Code 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "declarative-macros-macro_rules",
+      "text": "Declarative Macros (macro_rules!)"
+    },
+    {
+      "depth": 3,
+      "slug": "when-not-to-use-macros",
+      "text": "When (Not) to Use Macros"
+    },
+    {
+      "depth": 3,
+      "slug": "procedural-macros-overview",
+      "text": "Procedural Macros Overview"
+    },
+    {
+      "depth": 3,
+      "slug": "derive-macros-in-practice",
+      "text": "Derive Macros in Practice"
+    },
+    {
+      "depth": 3,
+      "slug": "macro-hygiene-and-crate",
+      "text": "Macro Hygiene and $crate"
+    },
+    {
+      "depth": 3,
+      "slug": "recursive-macros-and-tt-munching",
+      "text": "Recursive Macros and tt Munching"
+    },
+    {
+      "depth": 3,
+      "slug": "writing-a-derive-macro-with-syn-and-quote",
+      "text": "Writing a Derive Macro with syn and quote"
+    },
+    {
+      "depth": 1,
+      "slug": "my_derivecargotoml",
+      "text": "my_derive/Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-declarative-macro--map--15-min",
+      "text": "Exercise: Declarative Macro — map! ★ (~15 min)"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch02-traits-in-depth",
+    "/books/rust-patterns-book/ch13-testing-and-benchmarking-patterns"
+  ],
+  "mermaidCount": 1,
+  "order": 14,
+  "partTitle": "Part III: Systems & Production",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 4,
+  "rustBlockCount": 12,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "declarative-macros-macro_rules",
+      "text": "Declarative Macros (macro_rules!)"
+    },
+    {
+      "depth": 3,
+      "slug": "when-not-to-use-macros",
+      "text": "When (Not) to Use Macros"
+    },
+    {
+      "depth": 3,
+      "slug": "procedural-macros-overview",
+      "text": "Procedural Macros Overview"
+    },
+    {
+      "depth": 3,
+      "slug": "derive-macros-in-practice",
+      "text": "Derive Macros in Practice"
+    },
+    {
+      "depth": 3,
+      "slug": "macro-hygiene-and-crate",
+      "text": "Macro Hygiene and $crate"
+    },
+    {
+      "depth": 3,
+      "slug": "recursive-macros-and-tt-munching",
+      "text": "Recursive Macros and tt Munching"
+    },
+    {
+      "depth": 3,
+      "slug": "writing-a-derive-macro-with-syn-and-quote",
+      "text": "Writing a Derive Macro with syn and quote"
+    },
+    {
+      "depth": 3,
+      "slug": "exercise-declarative-macro--map--15-min",
+      "text": "Exercise: Declarative Macro — map! ★ (~15 min)"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "rust-patterns-book/src/ch13-macros-code-that-writes-code.md",
+  "summaryLabel": "13. Macros — Code That Writes Code",
+  "title": "Macros — Code That Writes Code",
+  "titleRaw": "12. Macros — Code That Writes Code 🟡",
+  "totalCodeBlockCount": 29,
+  "whatYouWillLearn": [
+    "Declarative macros (macro_rules!) with pattern matching and repetition",
+    "When macros are the right tool vs generics/traits",
+    "Procedural macros: derive, attribute, and function-like",
+    "Writing a custom derive macro with syn and quote"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 795
+}

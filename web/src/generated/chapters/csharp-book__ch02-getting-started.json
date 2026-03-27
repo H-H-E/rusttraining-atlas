@@ -1,0 +1,306 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch02-getting-started",
+  "chapterSlug": "ch02-getting-started",
+  "codeLanguages": [
+    "bash",
+    "csharp",
+    "rust",
+    "xml",
+    "toml",
+    "text"
+  ],
+  "content": "## Installation and Setup\n\n> **What you'll learn:** How to install Rust and set up your IDE, the Cargo build system vs MSBuild/NuGet,\n> your first Rust program compared to C#, and how to read command-line input.\n>\n> **Difficulty:** 🟢 Beginner\n\n### Installing Rust\n```bash\n# Install Rust (works on Windows, macOS, Linux)\ncurl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh\n\n# On Windows, you can also download from: https://rustup.rs/\n```\n\n### Rust Tools vs C# Tools\n| C# Tool | Rust Equivalent | Purpose |\n|---------|----------------|---------|\n| `dotnet new` | `cargo new` | Create new project |\n| `dotnet build` | `cargo build` | Compile project |\n| `dotnet run` | `cargo run` | Run project |\n| `dotnet test` | `cargo test` | Run tests |\n| NuGet | Crates.io | Package repository |\n| MSBuild | Cargo | Build system |\n| Visual Studio | VS Code + rust-analyzer | IDE |\n\n### IDE Setup\n1. **VS Code** (Recommended for beginners)\n   - Install \"rust-analyzer\" extension\n   - Install \"CodeLLDB\" for debugging\n\n2. **Visual Studio** (Windows)\n   - Install Rust support extension\n\n3. **JetBrains RustRover** (Full IDE)\n   - Similar to Rider for C#\n\n***\n\n## Your First Rust Program\n\n### C# Hello World\n```csharp\n// Program.cs\nusing System;\n\nnamespace HelloWorld\n{\n    class Program\n    {\n        static void Main(string[] args)\n        {\n            Console.WriteLine(\"Hello, World!\");\n        }\n    }\n}\n```\n\n### Rust Hello World\n```rust\n// main.rs\nfn main() {\n    println!(\"Hello, World!\");\n}\n```\n\n### Key Differences for C# Developers\n1. **No classes required** - Functions can exist at the top level\n2. **No namespaces** - Uses module system instead\n3. **`println!` is a macro** - Notice the `!` \n4. **No semicolon after println!** - Expression vs statement\n5. **No explicit return type** - `main` returns `()` (unit type)\n\n### Creating Your First Project\n```bash\n# Create new project (like 'dotnet new console')\ncargo new hello_rust\ncd hello_rust\n\n# Project structure created:\n# hello_rust/\n# ├── Cargo.toml      (like .csproj file)\n# └── src/\n#     └── main.rs     (like Program.cs)\n\n# Run the project (like 'dotnet run')\ncargo run\n```\n\n***\n\n## Cargo vs NuGet/MSBuild\n\n### Project Configuration\n\n**C# (.csproj)**\n```xml\n<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n    <OutputType>Exe</OutputType>\n    <TargetFramework>net8.0</TargetFramework>\n  </PropertyGroup>\n  \n  <PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0.3\" />\n  <PackageReference Include=\"Serilog\" Version=\"3.0.1\" />\n</Project>\n```\n\n**Rust (Cargo.toml)**\n```toml\n[package]\nname = \"hello_rust\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde_json = \"1.0\"    # Like Newtonsoft.Json\nlog = \"0.4\"           # Like Serilog\n```\n\n### Common Cargo Commands\n```bash\n# Create new project\ncargo new my_project\ncargo new my_project --lib  # Create library project\n\n# Build and run\ncargo build          # Like 'dotnet build'\ncargo run            # Like 'dotnet run'\ncargo test           # Like 'dotnet test'\n\n# Package management\ncargo add serde      # Add dependency (like 'dotnet add package')\ncargo update         # Update dependencies\n\n# Release build\ncargo build --release  # Optimized build\ncargo run --release    # Run optimized version\n\n# Documentation\ncargo doc --open     # Generate and open docs\n```\n\n### Workspace vs Solution\n\n**C# Solution (.sln)**\n```text\nMySolution/\n├── MySolution.sln\n├── WebApi/\n│   └── WebApi.csproj\n├── Business/\n│   └── Business.csproj\n└── Tests/\n    └── Tests.csproj\n```\n\n**Rust Workspace (Cargo.toml)**\n```toml\n[workspace]\nmembers = [\n    \"web_api\",\n    \"business\", \n    \"tests\"\n]\n```\n\n***\n\n## Reading Input and CLI Arguments\n\nEvery C# developer knows `Console.ReadLine()`. Here's how to handle user input, environment variables, and command-line arguments in Rust.\n\n### Console Input\n```csharp\n// C# — reading user input\nConsole.Write(\"Enter your name: \");\nstring? name = Console.ReadLine();  // Returns string? in .NET 6+\nConsole.WriteLine($\"Hello, {name}!\");\n\n// Parsing input\nConsole.Write(\"Enter a number: \");\nif (int.TryParse(Console.ReadLine(), out int number))\n{\n    Console.WriteLine($\"You entered: {number}\");\n}\nelse\n{\n    Console.WriteLine(\"That's not a valid number.\");\n}\n```\n\n```rust\nuse std::io::{self, Write};\n\nfn main() {\n    // Reading a line of input\n    print!(\"Enter your name: \");\n    io::stdout().flush().unwrap(); // flush because print! doesn't auto-flush\n\n    let mut name = String::new();\n    io::stdin().read_line(&mut name).expect(\"Failed to read line\");\n    let name = name.trim(); // remove trailing newline\n    println!(\"Hello, {name}!\");\n\n    // Parsing input\n    print!(\"Enter a number: \");\n    io::stdout().flush().unwrap();\n\n    let mut input = String::new();\n    io::stdin().read_line(&mut input).expect(\"Failed to read\");\n    match input.trim().parse::<i32>() {\n        Ok(number) => println!(\"You entered: {number}\"),\n        Err(_)     => println!(\"That's not a valid number.\"),\n    }\n}\n```\n\n### Command-Line Arguments\n```csharp\n// C# — reading CLI args\nstatic void Main(string[] args)\n{\n    if (args.Length < 1)\n    {\n        Console.WriteLine(\"Usage: program <filename>\");\n        return;\n    }\n    string filename = args[0];\n    Console.WriteLine($\"Processing {filename}\");\n}\n```\n\n```rust\nuse std::env;\n\nfn main() {\n    let args: Vec<String> = env::args().collect();\n    //  args[0] = program name (like C#'s Assembly name)\n    //  args[1..] = actual arguments\n\n    if args.len() < 2 {\n        eprintln!(\"Usage: {} <filename>\", args[0]); // eprintln! → stderr\n        std::process::exit(1);\n    }\n    let filename = &args[1];\n    println!(\"Processing {filename}\");\n}\n```\n\n### Environment Variables\n```csharp\n// C#\nstring dbUrl = Environment.GetEnvironmentVariable(\"DATABASE_URL\") ?? \"localhost\";\n```\n\n```rust\nuse std::env;\n\nlet db_url = env::var(\"DATABASE_URL\").unwrap_or_else(|_| \"localhost\".to_string());\n// env::var returns Result<String, VarError> — no nulls!\n```\n\n### Production CLI Apps with `clap`\n\nFor anything beyond trivial argument parsing, use the **`clap`** crate — it's the Rust equivalent of `System.CommandLine` or libraries like `CommandLineParser`.\n\n```toml\n# Cargo.toml\n[dependencies]\nclap = { version = \"4\", features = [\"derive\"] }\n```\n\n```rust\nuse clap::Parser;\n\n/// A simple file processor — this doc comment becomes the help text\n#[derive(Parser, Debug)]\n#[command(name = \"processor\", version, about)]\nstruct Args {\n    /// Input file to process\n    #[arg(short, long)]\n    input: String,\n\n    /// Output file (defaults to stdout)\n    #[arg(short, long)]\n    output: Option<String>,\n\n    /// Enable verbose logging\n    #[arg(short, long, default_value_t = false)]\n    verbose: bool,\n\n    /// Number of worker threads\n    #[arg(short = 'j', long, default_value_t = 4)]\n    threads: usize,\n}\n\nfn main() {\n    let args = Args::parse(); // auto-parses, validates, generates --help\n\n    if args.verbose {\n        println!(\"Input:   {}\", args.input);\n        println!(\"Output:  {:?}\", args.output);\n        println!(\"Threads: {}\", args.threads);\n    }\n\n    // Use args.input, args.output, etc.\n}\n```\n\n```bash\n# Auto-generated help:\n$ processor --help\nA simple file processor\n\nUsage: processor [OPTIONS] --input <INPUT>\n\nOptions:\n  -i, --input <INPUT>      Input file to process\n  -o, --output <OUTPUT>    Output file (defaults to stdout)\n  -v, --verbose            Enable verbose logging\n  -j, --threads <THREADS>  Number of worker threads [default: 4]\n  -h, --help               Print help\n  -V, --version            Print version\n```\n\n```csharp\n// C# equivalent with System.CommandLine (more boilerplate):\nvar inputOption = new Option<string>(\"--input\", \"Input file\") { IsRequired = true };\nvar verboseOption = new Option<bool>(\"--verbose\", \"Enable verbose logging\");\nvar rootCommand = new RootCommand(\"A simple file processor\");\nrootCommand.AddOption(inputOption);\nrootCommand.AddOption(verboseOption);\nrootCommand.SetHandler((input, verbose) => { /* ... */ }, inputOption, verboseOption);\nawait rootCommand.InvokeAsync(args);\n// clap's derive macro approach is more concise and type-safe\n```\n\n| C# | Rust | Notes |\n|----|------|-------|\n| `Console.ReadLine()` | `io::stdin().read_line(&mut buf)` | Must provide buffer, returns `Result` |\n| `int.TryParse(s, out n)` | `s.parse::<i32>()` | Returns `Result<i32, ParseIntError>` |\n| `args[0]` | `env::args().nth(1)` | Rust args[0] = program name |\n| `Environment.GetEnvironmentVariable` | `env::var(\"KEY\")` | Returns `Result`, not nullable |\n| `System.CommandLine` | `clap` | Derive-based, auto-generates help |\n\n***\n\n",
+  "contentPlain": "Installation and Setup What you'll learn: How to install Rust and set up your IDE, the Cargo build system vs MSBuild/NuGet, your first Rust program compared to C#, and how to read command-line input. Difficulty: 🟢 Beginner Installing Rust Rust Tools vs C# Tools | C# Tool | Rust Equivalent | Purpose | |---------|----------------|---------| | dotnet new | cargo new | Create new project | | dotnet build | cargo build | Compile project | | dotnet run | cargo run | Run project | | dotnet test | cargo test | Run tests | | NuGet | Crates.io | Package repository | | MSBuild | Cargo | Build system | | Visual Studio | VS Code + rust-analyzer | IDE | IDE Setup 1. VS Code (Recommended for beginners) - Install \"rust-analyzer\" extension - Install \"CodeLLDB\" for debugging 2. Visual Studio (Windows) - Install Rust support extension 3. JetBrains RustRover (Full IDE) - Similar to Rider for C# Your First Rust Program C# Hello World Rust Hello World Key Differences for C# Developers 1. No classes required - Functions can exist at the top level 2. No namespaces - Uses module system instead 3. println! is a macro - Notice the ! 4. No semicolon after println! - Expression vs statement 5. No explicit return type - main returns () (unit type) Creating Your First Project Cargo vs NuGet/MSBuild Project Configuration C# (.csproj) Rust (Cargo.toml) Common Cargo Commands Workspace vs Solution C# Solution (.sln) Rust Workspace (Cargo.toml) Reading Input and CLI Arguments Every C# developer knows Console.ReadLine(). Here's how to handle user input, environment variables, and command-line arguments in Rust. Console Input Command-Line Arguments Environment Variables Production CLI Apps with clap For anything beyond trivial argument parsing, use the clap crate — it's the Rust equivalent of System.CommandLine or libraries like CommandLineParser. | C# | Rust | Notes | |----|------|-------| | Console.ReadLine() | io::stdin().readline(&mut buf) | Must provide buffer, returns Result | | int.TryParse(s, out n) | s.parse:: () | Returns Result | | args[0] | env::args().nth(1) | Rust args[0] = program name | | Environment.GetEnvironmentVariable | env::var(\"KEY\") | Returns Result, not nullable | | System.CommandLine | clap | Derive-based, auto-generates help |",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "installation-and-setup",
+      "text": "Installation and Setup"
+    },
+    {
+      "depth": 3,
+      "slug": "installing-rust",
+      "text": "Installing Rust"
+    },
+    {
+      "depth": 1,
+      "slug": "install-rust-works-on-windows-macos-linux",
+      "text": "Install Rust (works on Windows, macOS, Linux)"
+    },
+    {
+      "depth": 1,
+      "slug": "on-windows-you-can-also-download-from-httpsrustuprs",
+      "text": "On Windows, you can also download from: https://rustup.rs/"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-tools-vs-c-tools",
+      "text": "Rust Tools vs C# Tools"
+    },
+    {
+      "depth": 3,
+      "slug": "ide-setup",
+      "text": "IDE Setup"
+    },
+    {
+      "depth": 2,
+      "slug": "your-first-rust-program",
+      "text": "Your First Rust Program"
+    },
+    {
+      "depth": 3,
+      "slug": "c-hello-world",
+      "text": "C# Hello World"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-hello-world",
+      "text": "Rust Hello World"
+    },
+    {
+      "depth": 3,
+      "slug": "key-differences-for-c-developers",
+      "text": "Key Differences for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-your-first-project",
+      "text": "Creating Your First Project"
+    },
+    {
+      "depth": 1,
+      "slug": "create-new-project-like-dotnet-new-console",
+      "text": "Create new project (like 'dotnet new console')"
+    },
+    {
+      "depth": 1,
+      "slug": "project-structure-created",
+      "text": "Project structure created:"
+    },
+    {
+      "depth": 1,
+      "slug": "hello_rust",
+      "text": "hello_rust/"
+    },
+    {
+      "depth": 1,
+      "slug": "-cargotoml------like-csproj-file",
+      "text": "├── Cargo.toml      (like .csproj file)"
+    },
+    {
+      "depth": 1,
+      "slug": "-src",
+      "text": "└── src/"
+    },
+    {
+      "depth": 1,
+      "slug": "-mainrs-----like-programcs",
+      "text": "└── main.rs     (like Program.cs)"
+    },
+    {
+      "depth": 1,
+      "slug": "run-the-project-like-dotnet-run",
+      "text": "Run the project (like 'dotnet run')"
+    },
+    {
+      "depth": 2,
+      "slug": "cargo-vs-nugetmsbuild",
+      "text": "Cargo vs NuGet/MSBuild"
+    },
+    {
+      "depth": 3,
+      "slug": "project-configuration",
+      "text": "Project Configuration"
+    },
+    {
+      "depth": 3,
+      "slug": "common-cargo-commands",
+      "text": "Common Cargo Commands"
+    },
+    {
+      "depth": 1,
+      "slug": "create-new-project",
+      "text": "Create new project"
+    },
+    {
+      "depth": 1,
+      "slug": "build-and-run",
+      "text": "Build and run"
+    },
+    {
+      "depth": 1,
+      "slug": "package-management",
+      "text": "Package management"
+    },
+    {
+      "depth": 1,
+      "slug": "release-build",
+      "text": "Release build"
+    },
+    {
+      "depth": 1,
+      "slug": "documentation",
+      "text": "Documentation"
+    },
+    {
+      "depth": 3,
+      "slug": "workspace-vs-solution",
+      "text": "Workspace vs Solution"
+    },
+    {
+      "depth": 2,
+      "slug": "reading-input-and-cli-arguments",
+      "text": "Reading Input and CLI Arguments"
+    },
+    {
+      "depth": 3,
+      "slug": "console-input",
+      "text": "Console Input"
+    },
+    {
+      "depth": 3,
+      "slug": "command-line-arguments",
+      "text": "Command-Line Arguments"
+    },
+    {
+      "depth": 3,
+      "slug": "environment-variables",
+      "text": "Environment Variables"
+    },
+    {
+      "depth": 3,
+      "slug": "production-cli-apps-with-clap",
+      "text": "Production CLI Apps with clap"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "auto-generated-help",
+      "text": "Auto-generated help:"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 3,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 5,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "installation-and-setup",
+      "text": "Installation and Setup"
+    },
+    {
+      "depth": 3,
+      "slug": "installing-rust",
+      "text": "Installing Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-tools-vs-c-tools",
+      "text": "Rust Tools vs C# Tools"
+    },
+    {
+      "depth": 3,
+      "slug": "ide-setup",
+      "text": "IDE Setup"
+    },
+    {
+      "depth": 2,
+      "slug": "your-first-rust-program",
+      "text": "Your First Rust Program"
+    },
+    {
+      "depth": 3,
+      "slug": "c-hello-world",
+      "text": "C# Hello World"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-hello-world",
+      "text": "Rust Hello World"
+    },
+    {
+      "depth": 3,
+      "slug": "key-differences-for-c-developers",
+      "text": "Key Differences for C# Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-your-first-project",
+      "text": "Creating Your First Project"
+    },
+    {
+      "depth": 2,
+      "slug": "cargo-vs-nugetmsbuild",
+      "text": "Cargo vs NuGet/MSBuild"
+    },
+    {
+      "depth": 3,
+      "slug": "project-configuration",
+      "text": "Project Configuration"
+    },
+    {
+      "depth": 3,
+      "slug": "common-cargo-commands",
+      "text": "Common Cargo Commands"
+    },
+    {
+      "depth": 3,
+      "slug": "workspace-vs-solution",
+      "text": "Workspace vs Solution"
+    },
+    {
+      "depth": 2,
+      "slug": "reading-input-and-cli-arguments",
+      "text": "Reading Input and CLI Arguments"
+    },
+    {
+      "depth": 3,
+      "slug": "console-input",
+      "text": "Console Input"
+    },
+    {
+      "depth": 3,
+      "slug": "command-line-arguments",
+      "text": "Command-Line Arguments"
+    },
+    {
+      "depth": 3,
+      "slug": "environment-variables",
+      "text": "Environment Variables"
+    },
+    {
+      "depth": 3,
+      "slug": "production-cli-apps-with-clap",
+      "text": "Production CLI Apps with clap"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "csharp-book/src/ch02-getting-started.md",
+  "summaryLabel": "2. Getting Started",
+  "title": "Installation and Setup",
+  "titleRaw": "Installation and Setup",
+  "totalCodeBlockCount": 38,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 364
+}

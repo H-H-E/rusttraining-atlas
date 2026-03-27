@@ -1,0 +1,268 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch04-control-flow",
+  "chapterSlug": "ch04-control-flow",
+  "codeLanguages": [
+    "python",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Conditional Statements\n\n> **What you'll learn:** `if`/`else` without parentheses (but with braces), `loop`/`while`/`for` vs Python's iteration model,\n> expression blocks (everything returns a value), and function signatures with mandatory return types.\n>\n> **Difficulty:** 🟢 Beginner\n\n### if/else\n\n```python\n# Python\nif temperature > 100:\n    print(\"Too hot!\")\nelif temperature < 0:\n    print(\"Too cold!\")\nelse:\n    print(\"Just right\")\n\n# Ternary\nstatus = \"hot\" if temperature > 100 else \"ok\"\n```\n\n```rust\n// Rust — braces required, no colons, `else if` not `elif`\nif temperature > 100 {\n    println!(\"Too hot!\");\n} else if temperature < 0 {\n    println!(\"Too cold!\");\n} else {\n    println!(\"Just right\");\n}\n\n// if is an EXPRESSION — returns a value (like Python ternary, but more powerful)\nlet status = if temperature > 100 { \"hot\" } else { \"ok\" };\n```\n\n### Important Differences\n```rust\n// 1. Condition must be a bool — no truthy/falsy\nlet x = 42;\n// if x { }          // ❌ Error: expected bool, found integer\nif x != 0 { }        // ✅ Explicit comparison required\n\n// In Python, these are all truthy/falsy:\n// if []:      → False    (empty list)\n// if \"\":      → False    (empty string)\n// if 0:       → False    (zero)\n// if None:    → False\n\n// In Rust, ONLY bool works in conditions:\nlet items: Vec<i32> = vec![];\n// if items { }           // ❌ Error\nif !items.is_empty() { }  // ✅ Explicit check\n\nlet name = \"\";\n// if name { }             // ❌ Error\nif !name.is_empty() { }    // ✅ Explicit check\n```\n\n***\n\n## Loops and Iteration\n\n### for Loops\n```python\n# Python\nfor i in range(5):\n    print(i)\n\nfor item in [\"a\", \"b\", \"c\"]:\n    print(item)\n\nfor i, item in enumerate([\"a\", \"b\", \"c\"]):\n    print(f\"{i}: {item}\")\n\nfor key, value in {\"x\": 1, \"y\": 2}.items():\n    print(f\"{key} = {value}\")\n```\n\n```rust\n// Rust\nfor i in 0..5 {                           // range(5) → 0..5\n    println!(\"{}\", i);\n}\n\nfor item in [\"a\", \"b\", \"c\"] {             // Direct iteration\n    println!(\"{}\", item);\n}\n\nfor (i, item) in [\"a\", \"b\", \"c\"].iter().enumerate() {  // enumerate()\n    println!(\"{}: {}\", i, item);\n}\n\n// HashMap iteration\nuse std::collections::HashMap;\nlet map = HashMap::from([(\"x\", 1), (\"y\", 2)]);\nfor (key, value) in &map {                // & borrows the map\n    println!(\"{} = {}\", key, value);\n}\n```\n\n### Range Syntax\n```rust\nPython:              Rust:               Notes:\nrange(5)             0..5                Half-open (excludes end)\nrange(1, 10)         1..10               Half-open\nrange(1, 11)         1..=10              Inclusive (includes end)\nrange(0, 10, 2)      (0..10).step_by(2)  Step (method, not syntax)\n```\n\n### while Loops\n```python\n# Python\ncount = 0\nwhile count < 5:\n    print(count)\n    count += 1\n\n# Infinite loop\nwhile True:\n    data = get_input()\n    if data == \"quit\":\n        break\n```\n\n```rust\n// Rust\nlet mut count = 0;\nwhile count < 5 {\n    println!(\"{}\", count);\n    count += 1;\n}\n\n// Infinite loop — use `loop`, not `while true`\nloop {\n    let data = get_input();\n    if data == \"quit\" {\n        break;\n    }\n}\n\n// loop can return a value! (unique to Rust)\nlet result = loop {\n    let input = get_input();\n    if let Ok(num) = input.parse::<i32>() {\n        break num;  // `break` with a value — like return for loops\n    }\n    println!(\"Not a number, try again\");\n};\n```\n\n### List Comprehensions vs Iterator Chains\n```python\n# Python — list comprehensions\nsquares = [x ** 2 for x in range(10)]\nevens = [x for x in range(20) if x % 2 == 0]\npairs = [(x, y) for x in range(3) for y in range(3)]\n```\n\n```rust\n// Rust — iterator chains (.map, .filter, .collect)\nlet squares: Vec<i32> = (0..10).map(|x| x * x).collect();\nlet evens: Vec<i32> = (0..20).filter(|x| x % 2 == 0).collect();\nlet pairs: Vec<(i32, i32)> = (0..3)\n    .flat_map(|x| (0..3).map(move |y| (x, y)))\n    .collect();\n\n// These are LAZY — nothing runs until .collect()\n// Python comprehensions are eager (run immediately)\n// Rust iterators can be more efficient for large datasets\n```\n\n***\n\n## Expression Blocks\n\nEverything in Rust is an expression (or can be). This is a big shift from Python,\nwhere `if`/`for` are statements.\n\n```python\n# Python — if is a statement (except ternary)\nif condition:\n    result = \"yes\"\nelse:\n    result = \"no\"\n\n# Or ternary (limited to one expression):\nresult = \"yes\" if condition else \"no\"\n```\n\n```rust\n// Rust — if is an expression (returns a value)\nlet result = if condition { \"yes\" } else { \"no\" };\n\n// Blocks are expressions — the last line (without semicolon) is the return value\nlet value = {\n    let x = 5;\n    let y = 10;\n    x + y    // No semicolon → this is the value of the block (15)\n};\n\n// match is an expression too\nlet description = match temperature {\n    t if t > 100 => \"boiling\",\n    t if t > 50 => \"hot\",\n    t if t > 20 => \"warm\",\n    _ => \"cold\",\n};\n```\n\nThe following diagram illustrates the core difference between Python's statement-based and Rust's expression-based control flow:\n\n```mermaid\nflowchart LR\n    subgraph Python [\"Python — Statements\"]\n        P1[\"if condition:\"] --> P2[\"result = 'yes'\"]\n        P1 --> P3[\"result = 'no'\"]\n        P2 --> P4[\"result used later\"]\n        P3 --> P4\n    end\n    subgraph Rust [\"Rust — Expressions\"]\n        R1[\"let result = if cond\"] --> R2[\"{ 'yes' }\"]\n        R1 --> R3[\"{ 'no' }\"]\n        R2 --> R4[\"value returned directly\"]\n        R3 --> R4\n    end\n    style Python fill:#ffeeba\n    style Rust fill:#d4edda\n```\n\n> **The semicolon rule**: In Rust, the last expression in a block **without a semicolon**\n> is the block's return value. Adding a semicolon makes it a statement (returns `()`).\n> This trips up Python developers initially — it's like an implicit `return`.\n\n***\n\n## Functions and Type Signatures\n\n### Python Functions\n```python\n# Python — types optional, dynamic dispatch\ndef greet(name: str, greeting: str = \"Hello\") -> str:\n    return f\"{greeting}, {name}!\"\n\n# Default args, *args, **kwargs\ndef flexible(*args, **kwargs):\n    pass\n\n# First-class functions\ndef apply(f, x):\n    return f(x)\n\nresult = apply(lambda x: x * 2, 5)  # 10\n```\n\n### Rust Functions\n```rust\n// Rust — types REQUIRED on function signatures, no defaults\nfn greet(name: &str, greeting: &str) -> String {\n    format!(\"{}, {}!\", greeting, name)\n}\n\n// No default arguments — use builder pattern or Option\nfn greet_with_default(name: &str, greeting: Option<&str>) -> String {\n    let greeting = greeting.unwrap_or(\"Hello\");\n    format!(\"{}, {}!\", greeting, name)\n}\n\n// No *args/**kwargs — use slices or structs\nfn sum_all(numbers: &[i32]) -> i32 {\n    numbers.iter().sum()\n}\n\n// First-class functions and closures\nfn apply(f: fn(i32) -> i32, x: i32) -> i32 {\n    f(x)\n}\n\nlet result = apply(|x| x * 2, 5);  // 10\n```\n\n### Return Values\n```python\n# Python — return is explicit, None is implicit\ndef divide(a, b):\n    if b == 0:\n        return None  # Or raise an exception\n    return a / b\n```\n\n```rust\n// Rust — last expression is the return value (no semicolon)\nfn divide(a: f64, b: f64) -> Option<f64> {\n    if b == 0.0 {\n        None              // Early return (could also write `return None;`)\n    } else {\n        Some(a / b)       // Last expression — implicit return\n    }\n}\n```\n\n### Multiple Return Values\n```python\n# Python — return a tuple\ndef min_max(numbers):\n    return min(numbers), max(numbers)\n\nlo, hi = min_max([3, 1, 4, 1, 5])\n```\n\n```rust\n// Rust — return a tuple (same concept!)\nfn min_max(numbers: &[i32]) -> (i32, i32) {\n    let min = *numbers.iter().min().unwrap();\n    let max = *numbers.iter().max().unwrap();\n    (min, max)\n}\n\nlet (lo, hi) = min_max(&[3, 1, 4, 1, 5]);\n```\n\n### Methods: self vs &self vs &mut self\n```rust\n// In Python, `self` is always a mutable reference to the object.\n// In Rust, you choose:\n\nimpl MyStruct {\n    fn new() -> Self { ... }                // No self — \"static method\" / \"classmethod\"\n    fn read_only(&self) { ... }             // &self — borrows immutably (can't modify)\n    fn modify(&mut self) { ... }            // &mut self — borrows mutably (can modify)\n    fn consume(self) { ... }                // self — takes ownership (object is moved)\n}\n\n// Python equivalent:\n// class MyStruct:\n//     @classmethod\n//     def new(cls): ...                    # No instance needed\n//     def read_only(self): ...             # All three are the same in Python:\n//     def modify(self): ...                # Python self is always mutable\n//     def consume(self): ...               # Python never \"consumes\" self\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: FizzBuzz with Expressions</strong> (click to expand)</summary>\n\n**Challenge**: Write FizzBuzz for 1..=30 using Rust's expression-based `match`. Each number should print \"Fizz\", \"Buzz\", \"FizzBuzz\", or the number. Use `match (n % 3, n % 5)` as the expression.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nfn main() {\n    for n in 1..=30 {\n        let result = match (n % 3, n % 5) {\n            (0, 0) => String::from(\"FizzBuzz\"),\n            (0, _) => String::from(\"Fizz\"),\n            (_, 0) => String::from(\"Buzz\"),\n            _ => n.to_string(),\n        };\n        println!(\"{result}\");\n    }\n}\n```\n\n**Key takeaway**: `match` is an expression that returns a value — no need for `if/elif/else` chains. The `_` wildcard replaces Python's `case _:` default.\n\n</details>\n</details>\n\n***\n\n",
+  "contentPlain": "Conditional Statements What you'll learn: if/else without parentheses (but with braces), loop/while/for vs Python's iteration model, expression blocks (everything returns a value), and function signatures with mandatory return types. Difficulty: 🟢 Beginner if/else Important Differences Loops and Iteration for Loops Range Syntax while Loops List Comprehensions vs Iterator Chains Expression Blocks Everything in Rust is an expression (or can be). This is a big shift from Python, where if/for are statements. The following diagram illustrates the core difference between Python's statement-based and Rust's expression-based control flow: The semicolon rule: In Rust, the last expression in a block without a semicolon is the block's return value. Adding a semicolon makes it a statement (returns ()). This trips up Python developers initially — it's like an implicit return. Functions and Type Signatures Python Functions Rust Functions Return Values Multiple Return Values Methods: self vs &self vs &mut self --- Exercises 🏋️ Exercise: FizzBuzz with Expressions (click to expand) Challenge: Write FizzBuzz for 1..=30 using Rust's expression-based match. Each number should print \"Fizz\", \"Buzz\", \"FizzBuzz\", or the number. Use match (n % 3, n % 5) as the expression. 🔑 Solution Key takeaway: match is an expression that returns a value — no need for if/elif/else chains. The wildcard replaces Python's case : default.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "conditional-statements",
+      "text": "Conditional Statements"
+    },
+    {
+      "depth": 3,
+      "slug": "ifelse",
+      "text": "if/else"
+    },
+    {
+      "depth": 1,
+      "slug": "python",
+      "text": "Python"
+    },
+    {
+      "depth": 1,
+      "slug": "ternary",
+      "text": "Ternary"
+    },
+    {
+      "depth": 3,
+      "slug": "important-differences",
+      "text": "Important Differences"
+    },
+    {
+      "depth": 2,
+      "slug": "loops-and-iteration",
+      "text": "Loops and Iteration"
+    },
+    {
+      "depth": 3,
+      "slug": "for-loops",
+      "text": "for Loops"
+    },
+    {
+      "depth": 1,
+      "slug": "python-1",
+      "text": "Python"
+    },
+    {
+      "depth": 3,
+      "slug": "range-syntax",
+      "text": "Range Syntax"
+    },
+    {
+      "depth": 3,
+      "slug": "while-loops",
+      "text": "while Loops"
+    },
+    {
+      "depth": 1,
+      "slug": "python-2",
+      "text": "Python"
+    },
+    {
+      "depth": 1,
+      "slug": "infinite-loop",
+      "text": "Infinite loop"
+    },
+    {
+      "depth": 3,
+      "slug": "list-comprehensions-vs-iterator-chains",
+      "text": "List Comprehensions vs Iterator Chains"
+    },
+    {
+      "depth": 1,
+      "slug": "python--list-comprehensions",
+      "text": "Python — list comprehensions"
+    },
+    {
+      "depth": 2,
+      "slug": "expression-blocks",
+      "text": "Expression Blocks"
+    },
+    {
+      "depth": 1,
+      "slug": "python--if-is-a-statement-except-ternary",
+      "text": "Python — if is a statement (except ternary)"
+    },
+    {
+      "depth": 1,
+      "slug": "or-ternary-limited-to-one-expression",
+      "text": "Or ternary (limited to one expression):"
+    },
+    {
+      "depth": 2,
+      "slug": "functions-and-type-signatures",
+      "text": "Functions and Type Signatures"
+    },
+    {
+      "depth": 3,
+      "slug": "python-functions",
+      "text": "Python Functions"
+    },
+    {
+      "depth": 1,
+      "slug": "python--types-optional-dynamic-dispatch",
+      "text": "Python — types optional, dynamic dispatch"
+    },
+    {
+      "depth": 1,
+      "slug": "default-args-args-kwargs",
+      "text": "Default args, args, *kwargs"
+    },
+    {
+      "depth": 1,
+      "slug": "first-class-functions",
+      "text": "First-class functions"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-functions",
+      "text": "Rust Functions"
+    },
+    {
+      "depth": 3,
+      "slug": "return-values",
+      "text": "Return Values"
+    },
+    {
+      "depth": 1,
+      "slug": "python--return-is-explicit-none-is-implicit",
+      "text": "Python — return is explicit, None is implicit"
+    },
+    {
+      "depth": 3,
+      "slug": "multiple-return-values",
+      "text": "Multiple Return Values"
+    },
+    {
+      "depth": 1,
+      "slug": "python--return-a-tuple",
+      "text": "Python — return a tuple"
+    },
+    {
+      "depth": 3,
+      "slug": "methods-self-vs-self-vs-mut-self",
+      "text": "Methods: self vs &self vs &mut self"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 5,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 12,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "conditional-statements",
+      "text": "Conditional Statements"
+    },
+    {
+      "depth": 3,
+      "slug": "ifelse",
+      "text": "if/else"
+    },
+    {
+      "depth": 3,
+      "slug": "important-differences",
+      "text": "Important Differences"
+    },
+    {
+      "depth": 2,
+      "slug": "loops-and-iteration",
+      "text": "Loops and Iteration"
+    },
+    {
+      "depth": 3,
+      "slug": "for-loops",
+      "text": "for Loops"
+    },
+    {
+      "depth": 3,
+      "slug": "range-syntax",
+      "text": "Range Syntax"
+    },
+    {
+      "depth": 3,
+      "slug": "while-loops",
+      "text": "while Loops"
+    },
+    {
+      "depth": 3,
+      "slug": "list-comprehensions-vs-iterator-chains",
+      "text": "List Comprehensions vs Iterator Chains"
+    },
+    {
+      "depth": 2,
+      "slug": "expression-blocks",
+      "text": "Expression Blocks"
+    },
+    {
+      "depth": 2,
+      "slug": "functions-and-type-signatures",
+      "text": "Functions and Type Signatures"
+    },
+    {
+      "depth": 3,
+      "slug": "python-functions",
+      "text": "Python Functions"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-functions",
+      "text": "Rust Functions"
+    },
+    {
+      "depth": 3,
+      "slug": "return-values",
+      "text": "Return Values"
+    },
+    {
+      "depth": 3,
+      "slug": "multiple-return-values",
+      "text": "Multiple Return Values"
+    },
+    {
+      "depth": 3,
+      "slug": "methods-self-vs-self-vs-mut-self",
+      "text": "Methods: self vs &self vs &mut self"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch04-control-flow.md",
+  "summaryLabel": "4. Control Flow",
+  "title": "Conditional Statements",
+  "titleRaw": "Conditional Statements",
+  "totalCodeBlockCount": 42,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 211
+}

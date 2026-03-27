@@ -1,0 +1,80 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch06-enums-and-pattern-matching",
+  "chapterSlug": "ch06-enums-and-pattern-matching",
+  "codeLanguages": [
+    "rust"
+  ],
+  "content": "# Rust enum types\n\n> **What you'll learn:** Rust enums as discriminated unions (tagged unions done right), `match` for exhaustive pattern matching, and how enums replace C++ class hierarchies and C tagged unions with compiler-enforced safety.\n\n- Enum types are discriminated unions, i.e., they are a sum type of several possible different types with a tag that identifies the specific variant\n    - For C developers: enums in Rust can carry data (tagged unions done right — the compiler tracks which variant is active)\n    - For C++ developers: Rust enums are like `std::variant` but with exhaustive pattern matching, no `std::get` exceptions, and no `std::visit` boilerplate\n    - The size of the `enum` is that of the largest possible type. The individual variants are not related to one another and can have completely different types\n    - `enum` types are one of the most powerful features of the language — they replace entire class hierarchies in C++ (more on this in the Case Studies)\n```rust\nfn main() {\n    enum Numbers {\n        Zero,\n        SmallNumber(u8),\n        BiggerNumber(u32),\n        EvenBiggerNumber(u64),\n    }\n    let a = Numbers::Zero;\n    let b = Numbers::SmallNumber(42);\n    let c : Numbers = a; // Ok -- the type of a is Numbers\n    let d : Numbers = b; // Ok -- the type of b is Numbers\n}\n```\n----\n# Rust match statement\n- The Rust ```match``` is the equivalent of the C \"switch\" on steroids\n    - ```match``` can be used for pattern matching on simple data types, ```struct```, ```enum```\n    - The ```match``` statement must be exhaustive, i.e., they must cover all possible cases for a given ```type```. The ```_``` can be used a wildcard for the \"all else\" case\n    - ```match``` can yield a value, but all arms (```=>```) of must return a value of the same type\n\n```rust\nfn main() {\n    let x = 42;\n    // In this case, the _ covers all numbers except the ones explicitly listed\n    let is_secret_of_life = match x {\n        42 => true, // return type is boolean value\n        _ => false, // return type boolean value\n        // This won't compile because return type isn't boolean\n        // _ => 0  \n    };\n    println!(\"{is_secret_of_life}\");\n}\n```\n\n# Rust match statement\n- ```match``` supports ranges, boolean filters, and ```if``` guard statements\n```rust\nfn main() {\n    let x = 42;\n    match x {\n        // Note that the =41 ensures the inclusive range\n        0..=41 => println!(\"Less than the secret of life\"),\n        42 => println!(\"Secret of life\"),\n        _ => println!(\"More than the secret of life\"),\n    }\n    let y = 100;\n    match y {\n        100 if x == 43 => println!(\"y is 100% not secret of life\"),\n        100 if x == 42 => println!(\"y is 100% secret of life\"),\n        _ => (),    // Do nothing\n    }\n}\n```\n\n# Rust match statement\n- ```match``` and ```enums``` are often combined together\n    - The match statement can \"bind\" the contained value to a variable. Use ```_``` if the value is a don't care\n    - The ```matches!``` macro can be used to match to specific variant\n```rust\nfn main() {\n    enum Numbers {\n        Zero,\n        SmallNumber(u8),\n        BiggerNumber(u32),\n        EvenBiggerNumber(u64),\n    }\n    let b = Numbers::SmallNumber(42);\n    match b {\n        Numbers::Zero => println!(\"Zero\"),\n        Numbers::SmallNumber(value) => println!(\"Small number {value}\"),\n        Numbers::BiggerNumber(_) | Numbers::EvenBiggerNumber(_) => println!(\"Some BiggerNumber or EvenBiggerNumber\"),\n    }\n    \n    // Boolean test for specific variants\n    if matches!(b, Numbers::Zero | Numbers::SmallNumber(_)) {\n        println!(\"Matched Zero or small number\");\n    }\n}\n```\n\n# Rust match statement\n- ```match``` can also perform matches using destructuring and slices\n```rust\nfn main() {\n    struct Foo {\n        x: (u32, bool),\n        y: u32\n    }\n    let f = Foo {x: (42, true), y: 100};\n    match f {\n        // Capture the value of x into a variable called tuple\n        Foo{y: 100, x : tuple} => println!(\"Matched x: {tuple:?}\"),\n        _ => ()\n    }\n    let a = [40, 41, 42];\n    match a {\n        // Last element of slice must be 42. @ is used to bind the match\n        [rest @ .., 42] => println!(\"{rest:?}\"),\n        // First element of the slice must be 42. @ is used to bind the match\n        [42, rest @ ..] => println!(\"{rest:?}\"),\n        _ => (),\n    }\n}\n```\n\n# Exercise: Implement add and subtract using match and enum\n\n🟢 **Starter**\n\n- Write a function that implements arithmetic operations on unsigned 64-bit numbers\n- **Step 1**: Define an enum for operations:\n```rust\nenum Operation {\n    Add(u64, u64),\n    Subtract(u64, u64),\n}\n```\n- **Step 2**: Define a result enum:\n```rust\nenum CalcResult {\n    Ok(u64),                    // Successful result\n    Invalid(String),            // Error message for invalid operations\n}\n```\n- **Step 3**: Implement `calculate(op: Operation) -> CalcResult`\n    - For Add: return Ok(sum)\n    - For Subtract: return Ok(difference) if first >= second, otherwise Invalid(\"Underflow\")\n- **Hint**: Use pattern matching in your function:\n```rust\nmatch op {\n    Operation::Add(a, b) => { /* your code */ },\n    Operation::Subtract(a, b) => { /* your code */ },\n}\n```\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nenum Operation {\n    Add(u64, u64),\n    Subtract(u64, u64),\n}\n\nenum CalcResult {\n    Ok(u64),\n    Invalid(String),\n}\n\nfn calculate(op: Operation) -> CalcResult {\n    match op {\n        Operation::Add(a, b) => CalcResult::Ok(a + b),\n        Operation::Subtract(a, b) => {\n            if a >= b {\n                CalcResult::Ok(a - b)\n            } else {\n                CalcResult::Invalid(\"Underflow\".to_string())\n            }\n        }\n    }\n}\n\nfn main() {\n    match calculate(Operation::Add(10, 20)) {\n        CalcResult::Ok(result) => println!(\"10 + 20 = {result}\"),\n        CalcResult::Invalid(msg) => println!(\"Error: {msg}\"),\n    }\n    match calculate(Operation::Subtract(5, 10)) {\n        CalcResult::Ok(result) => println!(\"5 - 10 = {result}\"),\n        CalcResult::Invalid(msg) => println!(\"Error: {msg}\"),\n    }\n}\n// Output:\n// 10 + 20 = 30\n// Error: Underflow\n```\n\n</details>\n\n# Rust associated methods\n- ```impl``` can define methods associated for types like ```struct```, ```enum```, etc\n    - The methods may optionally take ```self``` as a parameter. ```self``` is conceptually similar to passing a pointer to the struct as the first parameter in C, or ```this``` in C++\n    - The reference to ```self``` can be immutable (default: ```&self```), mutable (```&mut self```), or ```self``` (transferring ownership)\n    - The ```Self``` keyword can be used a shortcut to imply the type\n```rust\nstruct Point {x: u32, y: u32}\nimpl Point {\n    fn new(x: u32, y: u32) -> Self {\n        Point {x, y}\n    }\n    fn increment_x(&mut self) {\n        self.x += 1;\n    }\n}\nfn main() {\n    let mut p = Point::new(10, 20);\n    p.increment_x();\n}\n```\n\n# Exercise: Point add and transform\n\n🟡 **Intermediate** — requires understanding move vs borrow from method signatures\n- Implement the following associated methods for ```Point```\n    - ```add()``` will take another ```Point``` and will increment the x and y values in place (hint: use ```&mut self```)\n    - ```transform()``` will consume an existing ```Point``` (hint: use ```self```) and return a new ```Point``` by squaring the x and y\n\n<details><summary>Solution (click to expand)</summary>\n\n```rust\nstruct Point { x: u32, y: u32 }\n\nimpl Point {\n    fn new(x: u32, y: u32) -> Self {\n        Point { x, y }\n    }\n    fn add(&mut self, other: &Point) {\n        self.x += other.x;\n        self.y += other.y;\n    }\n    fn transform(self) -> Point {\n        Point { x: self.x * self.x, y: self.y * self.y }\n    }\n}\n\nfn main() {\n    let mut p1 = Point::new(2, 3);\n    let p2 = Point::new(10, 20);\n    p1.add(&p2);\n    println!(\"After add: x={}, y={}\", p1.x, p1.y);           // x=12, y=23\n    let p3 = p1.transform();\n    println!(\"After transform: x={}, y={}\", p3.x, p3.y);     // x=144, y=529\n    // p1 is no longer accessible — transform() consumed it\n}\n```\n\n</details>\n\n----\n\n",
+  "contentPlain": "Rust enum types What you'll learn: Rust enums as discriminated unions (tagged unions done right), match for exhaustive pattern matching, and how enums replace C++ class hierarchies and C tagged unions with compiler-enforced safety. - Enum types are discriminated unions, i.e., they are a sum type of several possible different types with a tag that identifies the specific variant - For C developers: enums in Rust can carry data (tagged unions done right — the compiler tracks which variant is active) - For C++ developers: Rust enums are like std::variant but with exhaustive pattern matching, no std::get exceptions, and no std::visit boilerplate - The size of the enum is that of the largest possible type. The individual variants are not related to one another and can have completely different types - enum types are one of the most powerful features of the language — they replace entire class hierarchies in C++ (more on this in the Case Studies) ---- Rust match statement - The Rust is the equivalent of the C \"switch\" on steroids - can be used for pattern matching on simple data types, , - The statement must be exhaustive, i.e., they must cover all possible cases for a given . The can be used a wildcard for the \"all else\" case - can yield a value, but all arms ( ) of must return a value of the same type Rust match statement - supports ranges, boolean filters, and guard statements Rust match statement - and are often combined together - The match statement can \"bind\" the contained value to a variable. Use if the value is a don't care - The macro can be used to match to specific variant Rust match statement - can also perform matches using destructuring and slices Exercise: Implement add and subtract using match and enum 🟢 Starter - Write a function that implements arithmetic operations on unsigned 64-bit numbers - Step 1: Define an enum for operations: - Step 2: Define a result enum: - Step 3: Implement calculate(op: Operation) -> CalcResult - For Add: return Ok(sum) - For Subtract: return Ok(difference) if first >= second, otherwise Invalid(\"Underflow\") - Hint: Use pattern matching in your function: Solution (click to expand) Rust associated methods - can define methods associated for types like , , etc - The methods may optionally take as a parameter. is conceptually similar to passing a pointer to the struct as the first parameter in C, or in C++ - The reference to can be immutable (default: ), mutable ( ), or (transferring ownership) - The keyword can be used a shortcut to imply the type Exercise: Point add and transform 🟡 Intermediate — requires understanding move vs borrow from method signatures - Implement the following associated methods for - will take another and will increment the x and y values in place (hint: use ) - will consume an existing (hint: use ) and return a new by squaring the x and y Solution (click to expand) ----",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "fn main() {",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-enum-types",
+      "text": "Rust enum types"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-match-statement",
+      "text": "Rust match statement"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-match-statement-1",
+      "text": "Rust match statement"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-match-statement-2",
+      "text": "Rust match statement"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-match-statement-3",
+      "text": "Rust match statement"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-implement-add-and-subtract-using-match-and-enum",
+      "text": "Exercise: Implement add and subtract using match and enum"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-associated-methods",
+      "text": "Rust associated methods"
+    },
+    {
+      "depth": 1,
+      "slug": "exercise-point-add-and-transform",
+      "text": "Exercise: Point add and transform"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 8,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 11,
+  "sectionHeadings": [],
+  "solutionCount": 2,
+  "sourcePath": "c-cpp-book/src/ch06-enums-and-pattern-matching.md",
+  "summaryLabel": "6. Enums and Pattern Matching",
+  "title": "Rust enum types",
+  "titleRaw": "Rust enum types",
+  "totalCodeBlockCount": 22,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 502
+}

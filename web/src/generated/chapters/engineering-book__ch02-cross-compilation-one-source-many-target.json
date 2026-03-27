@@ -1,0 +1,512 @@
+{
+  "bookSlug": "engineering-book",
+  "bookTitle": "Rust Engineering Practices — Beyond cargo build",
+  "chapterId": "engineering-book:ch02-cross-compilation-one-source-many-target",
+  "chapterSlug": "ch02-cross-compilation-one-source-many-target",
+  "codeLanguages": [
+    "text",
+    "bash",
+    "toml",
+    "yaml",
+    "mermaid"
+  ],
+  "content": "# Cross-Compilation — One Source, Many Targets 🟡\n\n> **What you'll learn:**\n> - How Rust target triples work and how to add them with `rustup`\n> - Building static musl binaries for container/cloud deployment\n> - Cross-compiling to ARM (aarch64) with native toolchains, `cross`, and `cargo-zigbuild`\n> - Setting up GitHub Actions matrix builds for multi-architecture CI\n>\n> **Cross-references:** [Build Scripts](ch01-build-scripts-buildrs-in-depth.md) — build.rs runs on HOST during cross-compilation · [Release Profiles](ch07-release-profiles-and-binary-size.md) — LTO and strip settings for cross-compiled release binaries · [Windows](ch10-windows-and-conditional-compilation.md) — Windows cross-compilation and `no_std` targets\n\nCross-compilation means building an executable on one machine (the **host**) that\nruns on a different machine (the **target**). The host might be your x86_64 laptop;\nthe target might be an ARM server, a musl-based container, or even a Windows machine.\nRust makes this remarkably feasible because `rustc` is already a cross-compiler —\nit just needs the right target libraries and a compatible linker.\n\n### The Target Triple Anatomy\n\nEvery Rust compilation target is identified by a **target triple** (which often has\nfour parts despite the name):\n\n```text\n<arch>-<vendor>-<os>-<env>\n\nExamples:\n  x86_64  - unknown - linux  - gnu      ← standard Linux (glibc)\n  x86_64  - unknown - linux  - musl     ← static Linux (musl libc)\n  aarch64 - unknown - linux  - gnu      ← ARM 64-bit Linux\n  x86_64  - pc      - windows- msvc     ← Windows with MSVC\n  aarch64 - apple   - darwin             ← macOS on Apple Silicon\n  x86_64  - unknown - none              ← bare metal (no OS)\n```\n\nList all available targets:\n\n```bash\n# Show all targets rustc can compile to (~250 targets)\nrustc --print target-list | wc -l\n\n# Show installed targets on your system\nrustup target list --installed\n\n# Show current default target\nrustc -vV | grep host\n```\n\n### Installing Toolchains with rustup\n\n```bash\n# Add target libraries (Rust std for that target)\nrustup target add x86_64-unknown-linux-musl\nrustup target add aarch64-unknown-linux-gnu\n\n# Now you can cross-compile:\ncargo build --target x86_64-unknown-linux-musl\ncargo build --target aarch64-unknown-linux-gnu  # needs a linker — see below\n```\n\n**What `rustup target add` gives you**: the pre-compiled `std`, `core`, and `alloc`\nlibraries for that target. It does *not* give you a C linker or C library. For targets\nthat need a C toolchain (most `gnu` targets), you need to install one separately.\n\n```bash\n# Ubuntu/Debian — install the cross-linker for aarch64\nsudo apt install gcc-aarch64-linux-gnu\n\n# Ubuntu/Debian — install musl toolchain for static builds\nsudo apt install musl-tools\n\n# Fedora\nsudo dnf install gcc-aarch64-linux-gnu\n```\n\n### `.cargo/config.toml` — Per-Target Configuration\n\nInstead of passing `--target` on every command, configure defaults in\n`.cargo/config.toml` at your project root or home directory:\n\n```toml\n# .cargo/config.toml\n\n# Default target for this project (optional — omit to keep native default)\n# [build]\n# target = \"x86_64-unknown-linux-musl\"\n\n# Linker for aarch64 cross-compilation\n[target.aarch64-unknown-linux-gnu]\nlinker = \"aarch64-linux-gnu-gcc\"\nrustflags = [\"-C\", \"target-feature=+crc\"]\n\n# Linker for musl static builds (usually just the system gcc works)\n[target.x86_64-unknown-linux-musl]\nlinker = \"musl-gcc\"\nrustflags = [\"-C\", \"target-feature=+crc,+aes\"]\n\n# ARM 32-bit (Raspberry Pi, embedded)\n[target.armv7-unknown-linux-gnueabihf]\nlinker = \"arm-linux-gnueabihf-gcc\"\n\n# Environment variables for all targets\n[env]\n# Example: set a custom sysroot\n# SYSROOT = \"/opt/cross/sysroot\"\n```\n\n**Config file search order** (first match wins):\n1. `<project>/.cargo/config.toml`\n2. `<project>/../.cargo/config.toml` (parent directories, walking up)\n3. `$CARGO_HOME/config.toml` (usually `~/.cargo/config.toml`)\n\n### Static Binaries with musl\n\nFor deploying to minimal containers (Alpine, scratch Docker images) or systems\nwhere you can't control the glibc version, build with musl:\n\n```bash\n# Install musl target\nrustup target add x86_64-unknown-linux-musl\nsudo apt install musl-tools  # provides musl-gcc\n\n# Build a fully static binary\ncargo build --release --target x86_64-unknown-linux-musl\n\n# Verify it's static\nfile target/x86_64-unknown-linux-musl/release/diag_tool\n# → ELF 64-bit LSB executable, x86-64, statically linked\n\nldd target/x86_64-unknown-linux-musl/release/diag_tool\n# → not a dynamic executable\n```\n\n**Static vs dynamic trade-offs:**\n\n| Aspect | glibc (dynamic) | musl (static) |\n|--------|-----------------|---------------|\n| Binary size | Smaller (shared libs) | Larger (~5-15 MB increase) |\n| Portability | Needs matching glibc version | Runs anywhere on Linux |\n| DNS resolution | Full `nsswitch` support | Basic resolver (no mDNS) |\n| Deployment | Needs sysroot or container | Single binary, no deps |\n| Performance | Slightly faster malloc | Slightly slower malloc |\n| `dlopen()` support | Yes | No |\n\n> **For the project**: A static musl build is ideal for deployment to diverse\n> server hardware where you can't guarantee the host OS version. The single-binary\n> deployment model eliminates \"works on my machine\" issues.\n\n### Cross-Compiling to ARM (aarch64)\n\nARM servers (AWS Graviton, Ampere Altra, Grace) are increasingly common\nin data centers. Cross-compiling for aarch64 from an x86_64 host:\n\n```bash\n# Step 1: Install target + cross-linker\nrustup target add aarch64-unknown-linux-gnu\nsudo apt install gcc-aarch64-linux-gnu\n\n# Step 2: Configure linker in .cargo/config.toml (see above)\n\n# Step 3: Build\ncargo build --release --target aarch64-unknown-linux-gnu\n\n# Step 4: Verify the binary\nfile target/aarch64-unknown-linux-gnu/release/diag_tool\n# → ELF 64-bit LSB executable, ARM aarch64\n```\n\n**Running tests for the target architecture** requires either:\n- An actual ARM machine\n- QEMU user-mode emulation\n\n```bash\n# Install QEMU user-mode (runs ARM binaries on x86_64)\nsudo apt install qemu-user qemu-user-static binfmt-support\n\n# Now cargo test can run cross-compiled tests through QEMU\ncargo test --target aarch64-unknown-linux-gnu\n# (Slow — each test binary is emulated. Use for CI validation, not daily dev.)\n```\n\nConfigure QEMU as the test runner in `.cargo/config.toml`:\n\n```toml\n[target.aarch64-unknown-linux-gnu]\nlinker = \"aarch64-linux-gnu-gcc\"\nrunner = \"qemu-aarch64-static -L /usr/aarch64-linux-gnu\"\n```\n\n### The `cross` Tool — Docker-Based Cross-Compilation\n\nThe [`cross`](https://github.com/cross-rs/cross) tool provides a zero-setup\ncross-compilation experience using pre-configured Docker images:\n\n```bash\n# Install cross (from crates.io — stable releases)\ncargo install cross\n# Or from git for latest features (less stable):\n# cargo install cross --git https://github.com/cross-rs/cross\n\n# Cross-compile — no toolchain setup needed!\ncross build --release --target aarch64-unknown-linux-gnu\ncross build --release --target x86_64-unknown-linux-musl\ncross build --release --target armv7-unknown-linux-gnueabihf\n\n# Cross-test — QEMU included in the Docker image\ncross test --target aarch64-unknown-linux-gnu\n```\n\n**How it works**: `cross` replaces `cargo` and runs the build inside a Docker\ncontainer that has the correct cross-compilation toolchain pre-installed. Your\nsource is mounted into the container, and the output goes to your normal `target/`\ndirectory.\n\n**Customizing the Docker image** with `Cross.toml`:\n\n```toml\n# Cross.toml\n[target.aarch64-unknown-linux-gnu]\n# Use a custom Docker image with extra system libraries\nimage = \"my-registry/cross-aarch64:latest\"\n\n# Pre-install system packages\npre-build = [\n    \"dpkg --add-architecture arm64\",\n    \"apt-get update && apt-get install -y libpci-dev:arm64\"\n]\n\n[target.aarch64-unknown-linux-gnu.env]\n# Pass environment variables into the container\npassthrough = [\"CI\", \"GITHUB_TOKEN\"]\n```\n\n`cross` requires Docker (or Podman) but eliminates the need to manually install\ncross-compilers, sysroots, and QEMU. It's the recommended approach for CI.\n\n### Using Zig as a Cross-Compilation Linker\n\n[Zig](https://ziglang.org/) bundles a C compiler and cross-compilation sysroot\nfor ~40 targets in a single ~40 MB download. This makes it a remarkably convenient\ncross-linker for Rust:\n\n```bash\n# Install Zig (single binary, no package manager needed)\n# Download from https://ziglang.org/download/\n# Or via package manager:\nsudo snap install zig --classic --beta  # Ubuntu\nbrew install zig                          # macOS\n\n# Install cargo-zigbuild\ncargo install cargo-zigbuild\n```\n\n**Why Zig?** The key advantage is **glibc version targeting**. Zig lets you specify\nthe exact glibc version to link against, ensuring your binary runs on older Linux\ndistributions:\n\n```bash\n# Build for glibc 2.17 (CentOS 7 / RHEL 7 compatibility)\ncargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17\n\n# Build for aarch64 with glibc 2.28 (Ubuntu 18.04+)\ncargo zigbuild --release --target aarch64-unknown-linux-gnu.2.28\n\n# Build for musl (fully static)\ncargo zigbuild --release --target x86_64-unknown-linux-musl\n```\n\nThe `.2.17` suffix is a Zig extension — it tells Zig's linker to use glibc 2.17\nsymbol versions, so the resulting binary runs on CentOS 7 and later. No Docker,\nno sysroot management, no cross-compiler installation.\n\n**Comparison: cross vs cargo-zigbuild vs manual:**\n\n| Feature | Manual | cross | cargo-zigbuild |\n|---------|--------|-------|----------------|\n| Setup effort | High (install toolchain per target) | Low (needs Docker) | Low (single binary) |\n| Docker required | No | Yes | No |\n| glibc version targeting | No (uses host glibc) | No (uses container glibc) | Yes (exact version) |\n| Test execution | Needs QEMU | Included | Needs QEMU |\n| macOS → Linux | Difficult | Easy | Easy |\n| Linux → macOS | Very difficult | Not supported | Limited |\n| Binary size overhead | None | None | None |\n\n### CI Pipeline: GitHub Actions Matrix\n\nA production-grade CI workflow that builds for multiple targets:\n\n```yaml\n# .github/workflows/cross-build.yml\nname: Cross-Platform Build\n\non: [push, pull_request]\n\nenv:\n  CARGO_TERM_COLOR: always\n\njobs:\n  build:\n    strategy:\n      matrix:\n        include:\n          - target: x86_64-unknown-linux-gnu\n            os: ubuntu-latest\n            name: linux-x86_64\n          - target: x86_64-unknown-linux-musl\n            os: ubuntu-latest\n            name: linux-x86_64-static\n          - target: aarch64-unknown-linux-gnu\n            os: ubuntu-latest\n            name: linux-aarch64\n            use_cross: true\n          - target: x86_64-pc-windows-msvc\n            os: windows-latest\n            name: windows-x86_64\n\n    runs-on: ${{ matrix.os }}\n    name: Build (${{ matrix.name }})\n\n    steps:\n      - uses: actions/checkout@v4\n\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          targets: ${{ matrix.target }}\n\n      - name: Install musl tools\n        if: matrix.target == 'x86_64-unknown-linux-musl'\n        run: sudo apt-get install -y musl-tools\n\n      - name: Install cross\n        if: matrix.use_cross\n        run: cargo install cross\n\n      - name: Build (native)\n        if: \"!matrix.use_cross\"\n        run: cargo build --release --target ${{ matrix.target }}\n\n      - name: Build (cross)\n        if: matrix.use_cross\n        run: cross build --release --target ${{ matrix.target }}\n\n      - name: Run tests\n        if: \"!matrix.use_cross\"\n        run: cargo test --target ${{ matrix.target }}\n\n      - name: Upload artifact\n        uses: actions/upload-artifact@v4\n        with:\n          name: diag_tool-${{ matrix.name }}\n          path: target/${{ matrix.target }}/release/diag_tool*\n```\n\n### Application: Multi-Architecture Server Builds\n\nThe binary currently has no cross-compilation setup. For a hardware\ndiagnostics tool deployed across diverse server fleets, the recommended addition:\n\n```text\nmy_workspace/\n├── .cargo/\n│   └── config.toml          ← linker configs per target\n├── Cross.toml                ← cross tool configuration\n└── .github/workflows/\n    └── cross-build.yml       ← CI matrix for 3 targets\n```\n\n**Recommended `.cargo/config.toml`:**\n\n```toml\n# .cargo/config.toml for the project\n\n# Release profile optimizations (already in Cargo.toml, shown for reference)\n# [profile.release]\n# lto = true\n# codegen-units = 1\n# panic = \"abort\"\n# strip = true\n\n# aarch64 for ARM servers (Graviton, Ampere, Grace)\n[target.aarch64-unknown-linux-gnu]\nlinker = \"aarch64-linux-gnu-gcc\"\n\n# musl for portable static binaries\n[target.x86_64-unknown-linux-musl]\nlinker = \"musl-gcc\"\n```\n\n**Recommended build targets:**\n\n| Target | Use Case | Deploy To |\n|--------|----------|-----------|\n| `x86_64-unknown-linux-gnu` | Default native build | Standard x86 servers |\n| `x86_64-unknown-linux-musl` | Static binary, any distro | Containers, minimal hosts |\n| `aarch64-unknown-linux-gnu` | ARM servers | Graviton, Ampere, Grace |\n\n> **Key insight**: The `[profile.release]` in the workspace's root `Cargo.toml`\n> already has `lto = true`, `codegen-units = 1`, `panic = \"abort\"`, and\n> `strip = true` — an ideal release profile for cross-compiled deployment binaries\n> (see [Release Profiles](ch07-release-profiles-and-binary-size.md) for the full impact table).\n> Combined with musl, this produces a single ~10 MB static binary with no runtime\n> dependencies.\n\n### Troubleshooting Cross-Compilation\n\n| Symptom | Cause | Fix |\n|---------|-------|-----|\n| `linker 'aarch64-linux-gnu-gcc' not found` | Missing cross-linker toolchain | `sudo apt install gcc-aarch64-linux-gnu` |\n| `cannot find -lssl` (musl target) | System OpenSSL is glibc-linked | Use `vendored` feature: `openssl = { version = \"0.10\", features = [\"vendored\"] }` |\n| `build.rs` runs wrong binary | build.rs runs on HOST, not target | Check `CARGO_CFG_TARGET_OS` in build.rs, not `cfg!(target_os)` |\n| Tests pass locally, fail in `cross` | Docker image missing test fixtures | Mount test data via `Cross.toml`: `[build.env] volumes = [\"./TestArea:/TestArea\"]` |\n| `undefined reference to __cxa_thread_atexit_impl` | Old glibc on target | Use `cargo-zigbuild` with explicit glibc version: `--target x86_64-unknown-linux-gnu.2.17` |\n| Binary segfaults on ARM | Compiled for wrong ARM variant | Verify target triple matches hardware: `aarch64-unknown-linux-gnu` for 64-bit ARM |\n| `GLIBC_2.XX not found` at runtime | Build machine has newer glibc | Use musl for static builds, or `cargo-zigbuild` for glibc version pinning |\n\n### Cross-Compilation Decision Tree\n\n```mermaid\nflowchart TD\n    START[\"Need to cross-compile?\"] --> STATIC{\"Static binary?\"}\n    \n    STATIC -->|Yes| MUSL[\"musl target\\n--target x86_64-unknown-linux-musl\"]\n    STATIC -->|No| GLIBC{\"Need old glibc?\"}\n    \n    GLIBC -->|Yes| ZIG[\"cargo-zigbuild\\n--target x86_64-unknown-linux-gnu.2.17\"]\n    GLIBC -->|No| ARCH{\"Target arch?\"}\n    \n    ARCH -->|\"Same arch\"| NATIVE[\"Native toolchain\\nrustup target add + linker\"]\n    ARCH -->|\"ARM/other\"| DOCKER{\"Docker available?\"}\n    \n    DOCKER -->|Yes| CROSS[\"cross build\\nDocker-based, zero setup\"]\n    DOCKER -->|No| MANUAL[\"Manual sysroot\\napt install gcc-aarch64-linux-gnu\"]\n    \n    style MUSL fill:#91e5a3,color:#000\n    style ZIG fill:#91e5a3,color:#000\n    style CROSS fill:#91e5a3,color:#000\n    style NATIVE fill:#e3f2fd,color:#000\n    style MANUAL fill:#ffd43b,color:#000\n```\n\n### 🏋️ Exercises\n\n#### 🟢 Exercise 1: Static musl Binary\n\nBuild any Rust binary for `x86_64-unknown-linux-musl`. Verify it's statically linked using `file` and `ldd`.\n\n<details>\n<summary>Solution</summary>\n\n```bash\nrustup target add x86_64-unknown-linux-musl\ncargo new hello-static && cd hello-static\ncargo build --release --target x86_64-unknown-linux-musl\n\n# Verify\nfile target/x86_64-unknown-linux-musl/release/hello-static\n# Output: ... statically linked ...\n\nldd target/x86_64-unknown-linux-musl/release/hello-static\n# Output: not a dynamic executable\n```\n</details>\n\n#### 🟡 Exercise 2: GitHub Actions Cross-Build Matrix\n\nWrite a GitHub Actions workflow that builds a Rust project for three targets: `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, and `aarch64-unknown-linux-gnu`. Use a matrix strategy.\n\n<details>\n<summary>Solution</summary>\n\n```yaml\nname: Cross-build\non: [push]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        target:\n          - x86_64-unknown-linux-gnu\n          - x86_64-unknown-linux-musl\n          - aarch64-unknown-linux-gnu\n    steps:\n      - uses: actions/checkout@v4\n      - uses: dtolnay/rust-toolchain@stable\n        with:\n          targets: ${{ matrix.target }}\n      - name: Install cross\n        run: cargo install cross --locked\n      - name: Build\n        run: cross build --release --target ${{ matrix.target }}\n      - uses: actions/upload-artifact@v4\n        with:\n          name: binary-${{ matrix.target }}\n          path: target/${{ matrix.target }}/release/my-binary\n```\n</details>\n\n### Key Takeaways\n\n- Rust's `rustc` is already a cross-compiler — you just need the right target and linker\n- **musl** produces fully static binaries with zero runtime dependencies — ideal for containers\n- **`cargo-zigbuild`** solves the \"which glibc version\" problem for enterprise Linux targets\n- **`cross`** is the easiest path for ARM and other exotic targets — Docker handles the sysroot\n- Always test with `file` and `ldd` to verify the binary matches your deployment target\n\n---\n\n",
+  "contentPlain": "Cross-Compilation — One Source, Many Targets 🟡 What you'll learn: - How Rust target triples work and how to add them with rustup - Building static musl binaries for container/cloud deployment - Cross-compiling to ARM (aarch64) with native toolchains, cross, and cargo-zigbuild - Setting up GitHub Actions matrix builds for multi-architecture CI Cross-references: Build Scripts — build.rs runs on HOST during cross-compilation · Release Profiles — LTO and strip settings for cross-compiled release binaries · Windows — Windows cross-compilation and nostd targets Cross-compilation means building an executable on one machine (the host) that runs on a different machine (the target). The host might be your x8664 laptop; the target might be an ARM server, a musl-based container, or even a Windows machine. Rust makes this remarkably feasible because rustc is already a cross-compiler — it just needs the right target libraries and a compatible linker. The Target Triple Anatomy Every Rust compilation target is identified by a target triple (which often has four parts despite the name): List all available targets: Installing Toolchains with rustup What rustup target add gives you: the pre-compiled std, core, and alloc libraries for that target. It does not give you a C linker or C library. For targets that need a C toolchain (most gnu targets), you need to install one separately. .cargo/config.toml — Per-Target Configuration Instead of passing --target on every command, configure defaults in .cargo/config.toml at your project root or home directory: Config file search order (first match wins): 1. /.cargo/config.toml 2. /../.cargo/config.toml (parent directories, walking up) 3. $CARGOHOME/config.toml (usually /.cargo/config.toml) Static Binaries with musl For deploying to minimal containers (Alpine, scratch Docker images) or systems where you can't control the glibc version, build with musl: Static vs dynamic trade-offs: | Aspect | glibc (dynamic) | musl (static) | |--------|-----------------|---------------| | Binary size | Smaller (shared libs) | Larger (5-15 MB increase) | | Portability | Needs matching glibc version | Runs anywhere on Linux | | DNS resolution | Full nsswitch support | Basic resolver (no mDNS) | | Deployment | Needs sysroot or container | Single binary, no deps | | Performance | Slightly faster malloc | Slightly slower malloc | | dlopen() support | Yes | No | For the project: A static musl build is ideal for deployment to diverse server hardware where you can't guarantee the host OS version. The single-binary deployment model eliminates \"works on my machine\" issues. Cross-Compiling to ARM (aarch64) ARM servers (AWS Graviton, Ampere Altra, Grace) are increasingly common in data centers. Cross-compiling for aarch64 from an x8664 host: Running tests for the target architecture requires either: - An actual ARM machine - QEMU user-mode emulation Configure QEMU as the test runner in .cargo/config.toml: The cross Tool — Docker-Based Cross-Compilation The cross tool provides a zero-setup cross-compilation experience using pre-configured Docker images: How it works: cross replaces cargo and runs the build inside a Docker container that has the correct cross-compilation toolchain pre-installed. Your source is mounted into the container, and the output goes to your normal target/ directory. Customizing the Docker image with Cross.toml: cross requires Docker (or Podman) but eliminates the need to manually install cross-compilers, sysroots, and QEMU. It's the recommended approach for CI. Using Zig as a Cross-Compilation Linker Zig bundles a C compiler and cross-compilation sysroot for 40 targets in a single 40 MB download. This makes it a remarkably convenient cross-linker for Rust: Why Zig? The key advantage is glibc version targeting. Zig lets you specify the exact glibc version to link against, ensuring your binary runs on older Linux distributions: The .2.17 suffix is a Zig extension — it tells Zig's linker to use glibc 2.17 symbol versions, so the resulting binary runs on CentOS 7 and later. No Docker, no sysroot management, no cross-compiler installation. Comparison: cross vs cargo-zigbuild vs manual: | Feature | Manual | cross | cargo-zigbuild | |---------|--------|-------|----------------| | Setup effort | High (install toolchain per target) | Low (needs Docker) | Low (single binary) | | Docker required | No | Yes | No | | glibc version targeting | No (uses host glibc) | No (uses container glibc) | Yes (exact version) | | Test execution | Needs QEMU | Included | Needs QEMU | | macOS → Linux | Difficult | Easy | Easy | | Linux → macOS | Very difficult | Not supported | Limited | | Binary size overhead | None | None | None | CI Pipeline: GitHub Actions Matrix A production-grade CI workflow that builds for multiple targets: Application: Multi-Architecture Server Builds The binary currently has no cross-compilation setup. For a hardware diagnostics tool deployed across diverse server fleets, the recommended addition: Recommended .cargo/config.toml: Recommended build targets: | Target | Use Case | Deploy To | |--------|----------|-----------| | x8664-unknown-linux-gnu | Default native build | Standard x86 servers | | x8664-unknown-linux-musl | Static binary, any distro | Containers, minimal hosts | | aarch64-unknown-linux-gnu | ARM servers | Graviton, Ampere, Grace | Key insight: The [profile.release] in the workspace's root Cargo.toml already has lto = true, codegen-units = 1, panic = \"abort\", and strip = true — an ideal release profile for cross-compiled deployment binaries (see Release Profiles for the full impact table). Combined with musl, this produces a single 10 MB static binary with no runtime dependencies. Troubleshooting Cross-Compilation | Symptom | Cause | Fix | |---------|-------|-----| | linker 'aarch64-linux-gnu-gcc' not found | Missing cross-linker toolchain | sudo apt install gcc-aarch64-linux-gnu | | cannot find -lssl (musl target) | System OpenSSL is glibc-linked | Use vendored feature: openssl = { version = \"0.10\", features = [\"vendored\"] } | | build.rs runs wrong binary | build.rs runs on HOST, not target | Check CARGOCFGTARGETOS in build.rs, not cfg!(targetos) | | Tests pass locally, fail in cross | Docker image missing test fixtures | Mount test data via Cross.toml: [build.env] volumes = [\"./TestArea:/TestArea\"] | | undefined reference to cxathreadatexitimpl | Old glibc on target | Use cargo-zigbuild with explicit glibc version: --target x8664-unknown-linux-gnu.2.17 | | Binary segfaults on ARM | Compiled for wrong ARM variant | Verify target triple matches hardware: aarch64-unknown-linux-gnu for 64-bit ARM | | GLIBC2.XX not found at runtime | Build machine has newer glibc | Use musl for static builds, or cargo-zigbuild for glibc version pinning | Cross-Compilation Decision Tree 🏋️ Exercises 🟢 Exercise 1: Static musl Binary Build any Rust binary for x8664-unknown-linux-musl. Verify it's statically linked using file and ldd. Solution 🟡 Exercise 2: GitHub Actions Cross-Build Matrix Write a GitHub Actions workflow that builds a Rust project for three targets: x8664-unknown-linux-gnu, x8664-unknown-linux-musl, and aarch64-unknown-linux-gnu. Use a matrix strategy. Solution Key Takeaways - Rust's rustc is already a cross-compiler — you just need the right target and linker - musl produces fully static binaries with zero runtime dependencies — ideal for containers - cargo-zigbuild solves the \"which glibc version\" problem for enterprise Linux targets - cross is the easiest path for ARM and other exotic targets — Docker handles the sysroot - Always test with file and ldd to verify the binary matches your deployment target ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://github.com/cross-rs/cross",
+    "https://ziglang.org/"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "cross-compilation--one-source-many-targets-",
+      "text": "Cross-Compilation — One Source, Many Targets 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "the-target-triple-anatomy",
+      "text": "The Target Triple Anatomy"
+    },
+    {
+      "depth": 1,
+      "slug": "show-all-targets-rustc-can-compile-to-250-targets",
+      "text": "Show all targets rustc can compile to (~250 targets)"
+    },
+    {
+      "depth": 1,
+      "slug": "show-installed-targets-on-your-system",
+      "text": "Show installed targets on your system"
+    },
+    {
+      "depth": 1,
+      "slug": "show-current-default-target",
+      "text": "Show current default target"
+    },
+    {
+      "depth": 3,
+      "slug": "installing-toolchains-with-rustup",
+      "text": "Installing Toolchains with rustup"
+    },
+    {
+      "depth": 1,
+      "slug": "add-target-libraries-rust-std-for-that-target",
+      "text": "Add target libraries (Rust std for that target)"
+    },
+    {
+      "depth": 1,
+      "slug": "now-you-can-cross-compile",
+      "text": "Now you can cross-compile:"
+    },
+    {
+      "depth": 1,
+      "slug": "ubuntudebian--install-the-cross-linker-for-aarch64",
+      "text": "Ubuntu/Debian — install the cross-linker for aarch64"
+    },
+    {
+      "depth": 1,
+      "slug": "ubuntudebian--install-musl-toolchain-for-static-builds",
+      "text": "Ubuntu/Debian — install musl toolchain for static builds"
+    },
+    {
+      "depth": 1,
+      "slug": "fedora",
+      "text": "Fedora"
+    },
+    {
+      "depth": 3,
+      "slug": "cargoconfigtoml--per-target-configuration",
+      "text": ".cargo/config.toml — Per-Target Configuration"
+    },
+    {
+      "depth": 1,
+      "slug": "cargoconfigtoml",
+      "text": ".cargo/config.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "default-target-for-this-project-optional--omit-to-keep-native-default",
+      "text": "Default target for this project (optional — omit to keep native default)"
+    },
+    {
+      "depth": 1,
+      "slug": "build",
+      "text": "[build]"
+    },
+    {
+      "depth": 1,
+      "slug": "target--x86_64-unknown-linux-musl",
+      "text": "target = \"x86_64-unknown-linux-musl\""
+    },
+    {
+      "depth": 1,
+      "slug": "linker-for-aarch64-cross-compilation",
+      "text": "Linker for aarch64 cross-compilation"
+    },
+    {
+      "depth": 1,
+      "slug": "linker-for-musl-static-builds-usually-just-the-system-gcc-works",
+      "text": "Linker for musl static builds (usually just the system gcc works)"
+    },
+    {
+      "depth": 1,
+      "slug": "arm-32-bit-raspberry-pi-embedded",
+      "text": "ARM 32-bit (Raspberry Pi, embedded)"
+    },
+    {
+      "depth": 1,
+      "slug": "environment-variables-for-all-targets",
+      "text": "Environment variables for all targets"
+    },
+    {
+      "depth": 1,
+      "slug": "example-set-a-custom-sysroot",
+      "text": "Example: set a custom sysroot"
+    },
+    {
+      "depth": 1,
+      "slug": "sysroot--optcrosssysroot",
+      "text": "SYSROOT = \"/opt/cross/sysroot\""
+    },
+    {
+      "depth": 3,
+      "slug": "static-binaries-with-musl",
+      "text": "Static Binaries with musl"
+    },
+    {
+      "depth": 1,
+      "slug": "install-musl-target",
+      "text": "Install musl target"
+    },
+    {
+      "depth": 1,
+      "slug": "build-a-fully-static-binary",
+      "text": "Build a fully static binary"
+    },
+    {
+      "depth": 1,
+      "slug": "verify-its-static",
+      "text": "Verify it's static"
+    },
+    {
+      "depth": 1,
+      "slug": "-elf-64-bit-lsb-executable-x86-64-statically-linked",
+      "text": "→ ELF 64-bit LSB executable, x86-64, statically linked"
+    },
+    {
+      "depth": 1,
+      "slug": "-not-a-dynamic-executable",
+      "text": "→ not a dynamic executable"
+    },
+    {
+      "depth": 3,
+      "slug": "cross-compiling-to-arm-aarch64",
+      "text": "Cross-Compiling to ARM (aarch64)"
+    },
+    {
+      "depth": 1,
+      "slug": "step-1-install-target--cross-linker",
+      "text": "Step 1: Install target + cross-linker"
+    },
+    {
+      "depth": 1,
+      "slug": "step-2-configure-linker-in-cargoconfigtoml-see-above",
+      "text": "Step 2: Configure linker in .cargo/config.toml (see above)"
+    },
+    {
+      "depth": 1,
+      "slug": "step-3-build",
+      "text": "Step 3: Build"
+    },
+    {
+      "depth": 1,
+      "slug": "step-4-verify-the-binary",
+      "text": "Step 4: Verify the binary"
+    },
+    {
+      "depth": 1,
+      "slug": "-elf-64-bit-lsb-executable-arm-aarch64",
+      "text": "→ ELF 64-bit LSB executable, ARM aarch64"
+    },
+    {
+      "depth": 1,
+      "slug": "install-qemu-user-mode-runs-arm-binaries-on-x86_64",
+      "text": "Install QEMU user-mode (runs ARM binaries on x86_64)"
+    },
+    {
+      "depth": 1,
+      "slug": "now-cargo-test-can-run-cross-compiled-tests-through-qemu",
+      "text": "Now cargo test can run cross-compiled tests through QEMU"
+    },
+    {
+      "depth": 1,
+      "slug": "slow--each-test-binary-is-emulated-use-for-ci-validation-not-daily-dev",
+      "text": "(Slow — each test binary is emulated. Use for CI validation, not daily dev.)"
+    },
+    {
+      "depth": 3,
+      "slug": "the-cross-tool--docker-based-cross-compilation",
+      "text": "The cross Tool — Docker-Based Cross-Compilation"
+    },
+    {
+      "depth": 1,
+      "slug": "install-cross-from-cratesio--stable-releases",
+      "text": "Install cross (from crates.io — stable releases)"
+    },
+    {
+      "depth": 1,
+      "slug": "or-from-git-for-latest-features-less-stable",
+      "text": "Or from git for latest features (less stable):"
+    },
+    {
+      "depth": 1,
+      "slug": "cargo-install-cross---git-httpsgithubcomcross-rscross",
+      "text": "cargo install cross --git https://github.com/cross-rs/cross"
+    },
+    {
+      "depth": 1,
+      "slug": "cross-compile--no-toolchain-setup-needed",
+      "text": "Cross-compile — no toolchain setup needed!"
+    },
+    {
+      "depth": 1,
+      "slug": "cross-test--qemu-included-in-the-docker-image",
+      "text": "Cross-test — QEMU included in the Docker image"
+    },
+    {
+      "depth": 1,
+      "slug": "crosstoml",
+      "text": "Cross.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "use-a-custom-docker-image-with-extra-system-libraries",
+      "text": "Use a custom Docker image with extra system libraries"
+    },
+    {
+      "depth": 1,
+      "slug": "pre-install-system-packages",
+      "text": "Pre-install system packages"
+    },
+    {
+      "depth": 1,
+      "slug": "pass-environment-variables-into-the-container",
+      "text": "Pass environment variables into the container"
+    },
+    {
+      "depth": 3,
+      "slug": "using-zig-as-a-cross-compilation-linker",
+      "text": "Using Zig as a Cross-Compilation Linker"
+    },
+    {
+      "depth": 1,
+      "slug": "install-zig-single-binary-no-package-manager-needed",
+      "text": "Install Zig (single binary, no package manager needed)"
+    },
+    {
+      "depth": 1,
+      "slug": "download-from-httpsziglangorgdownload",
+      "text": "Download from https://ziglang.org/download/"
+    },
+    {
+      "depth": 1,
+      "slug": "or-via-package-manager",
+      "text": "Or via package manager:"
+    },
+    {
+      "depth": 1,
+      "slug": "install-cargo-zigbuild",
+      "text": "Install cargo-zigbuild"
+    },
+    {
+      "depth": 1,
+      "slug": "build-for-glibc-217-centos-7--rhel-7-compatibility",
+      "text": "Build for glibc 2.17 (CentOS 7 / RHEL 7 compatibility)"
+    },
+    {
+      "depth": 1,
+      "slug": "build-for-aarch64-with-glibc-228-ubuntu-1804",
+      "text": "Build for aarch64 with glibc 2.28 (Ubuntu 18.04+)"
+    },
+    {
+      "depth": 1,
+      "slug": "build-for-musl-fully-static",
+      "text": "Build for musl (fully static)"
+    },
+    {
+      "depth": 3,
+      "slug": "ci-pipeline-github-actions-matrix",
+      "text": "CI Pipeline: GitHub Actions Matrix"
+    },
+    {
+      "depth": 1,
+      "slug": "githubworkflowscross-buildyml",
+      "text": ".github/workflows/cross-build.yml"
+    },
+    {
+      "depth": 3,
+      "slug": "application-multi-architecture-server-builds",
+      "text": "Application: Multi-Architecture Server Builds"
+    },
+    {
+      "depth": 1,
+      "slug": "cargoconfigtoml-for-the-project",
+      "text": ".cargo/config.toml for the project"
+    },
+    {
+      "depth": 1,
+      "slug": "release-profile-optimizations-already-in-cargotoml-shown-for-reference",
+      "text": "Release profile optimizations (already in Cargo.toml, shown for reference)"
+    },
+    {
+      "depth": 1,
+      "slug": "profilerelease",
+      "text": "[profile.release]"
+    },
+    {
+      "depth": 1,
+      "slug": "lto--true",
+      "text": "lto = true"
+    },
+    {
+      "depth": 1,
+      "slug": "codegen-units--1",
+      "text": "codegen-units = 1"
+    },
+    {
+      "depth": 1,
+      "slug": "panic--abort",
+      "text": "panic = \"abort\""
+    },
+    {
+      "depth": 1,
+      "slug": "strip--true",
+      "text": "strip = true"
+    },
+    {
+      "depth": 1,
+      "slug": "aarch64-for-arm-servers-graviton-ampere-grace",
+      "text": "aarch64 for ARM servers (Graviton, Ampere, Grace)"
+    },
+    {
+      "depth": 1,
+      "slug": "musl-for-portable-static-binaries",
+      "text": "musl for portable static binaries"
+    },
+    {
+      "depth": 3,
+      "slug": "troubleshooting-cross-compilation",
+      "text": "Troubleshooting Cross-Compilation"
+    },
+    {
+      "depth": 3,
+      "slug": "cross-compilation-decision-tree",
+      "text": "Cross-Compilation Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-static-musl-binary",
+      "text": "🟢 Exercise 1: Static musl Binary"
+    },
+    {
+      "depth": 1,
+      "slug": "verify",
+      "text": "Verify"
+    },
+    {
+      "depth": 1,
+      "slug": "output--statically-linked-",
+      "text": "Output: ... statically linked ..."
+    },
+    {
+      "depth": 1,
+      "slug": "output-not-a-dynamic-executable",
+      "text": "Output: not a dynamic executable"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-github-actions-cross-build-matrix",
+      "text": "🟡 Exercise 2: GitHub Actions Cross-Build Matrix"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/engineering-book/ch01-build-scripts-buildrs-in-depth",
+    "/books/engineering-book/ch07-release-profiles-and-binary-size",
+    "/books/engineering-book/ch10-windows-and-conditional-compilation"
+  ],
+  "mermaidCount": 1,
+  "order": 3,
+  "partTitle": "Part I — Build & Ship",
+  "pathSlug": "engineering",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 5,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "the-target-triple-anatomy",
+      "text": "The Target Triple Anatomy"
+    },
+    {
+      "depth": 3,
+      "slug": "installing-toolchains-with-rustup",
+      "text": "Installing Toolchains with rustup"
+    },
+    {
+      "depth": 3,
+      "slug": "cargoconfigtoml--per-target-configuration",
+      "text": ".cargo/config.toml — Per-Target Configuration"
+    },
+    {
+      "depth": 3,
+      "slug": "static-binaries-with-musl",
+      "text": "Static Binaries with musl"
+    },
+    {
+      "depth": 3,
+      "slug": "cross-compiling-to-arm-aarch64",
+      "text": "Cross-Compiling to ARM (aarch64)"
+    },
+    {
+      "depth": 3,
+      "slug": "the-cross-tool--docker-based-cross-compilation",
+      "text": "The cross Tool — Docker-Based Cross-Compilation"
+    },
+    {
+      "depth": 3,
+      "slug": "using-zig-as-a-cross-compilation-linker",
+      "text": "Using Zig as a Cross-Compilation Linker"
+    },
+    {
+      "depth": 3,
+      "slug": "ci-pipeline-github-actions-matrix",
+      "text": "CI Pipeline: GitHub Actions Matrix"
+    },
+    {
+      "depth": 3,
+      "slug": "application-multi-architecture-server-builds",
+      "text": "Application: Multi-Architecture Server Builds"
+    },
+    {
+      "depth": 3,
+      "slug": "troubleshooting-cross-compilation",
+      "text": "Troubleshooting Cross-Compilation"
+    },
+    {
+      "depth": 3,
+      "slug": "cross-compilation-decision-tree",
+      "text": "Cross-Compilation Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-static-musl-binary",
+      "text": "🟢 Exercise 1: Static musl Binary"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-github-actions-cross-build-matrix",
+      "text": "🟡 Exercise 2: GitHub Actions Cross-Build Matrix"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "engineering-book/src/ch02-cross-compilation-one-source-many-target.md",
+  "summaryLabel": "2. Cross-Compilation — One Source, Many Targets",
+  "title": "Cross-Compilation — One Source, Many Targets",
+  "titleRaw": "Cross-Compilation — One Source, Many Targets 🟡",
+  "totalCodeBlockCount": 38,
+  "whatYouWillLearn": [
+    "How Rust target triples work and how to add them with rustup",
+    "Building static musl binaries for container/cloud deployment",
+    "Cross-compiling to ARM (aarch64) with native toolchains, cross, and cargo-zigbuild",
+    "Setting up GitHub Actions matrix builds for multi-architecture CI"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 1176
+}

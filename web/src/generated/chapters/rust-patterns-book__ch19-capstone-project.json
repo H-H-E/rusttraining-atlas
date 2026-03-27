@@ -1,0 +1,146 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch19-capstone-project",
+  "chapterSlug": "ch19-capstone-project",
+  "codeLanguages": [
+    "mermaid",
+    "rust"
+  ],
+  "content": "# Capstone Project: Type-Safe Task Scheduler\n\nThis project integrates patterns from across the book into a single, production-style system. You'll build a **type-safe, concurrent task scheduler** that uses generics, traits, typestate, channels, error handling, and testing.\n\n**Estimated time**: 4–6 hours | **Difficulty**: ★★★\n\n> **What you'll practice:**\n> - Generics and trait bounds (Ch 1–2)\n> - Typestate pattern for task lifecycle (Ch 3)\n> - PhantomData for zero-cost state markers (Ch 4)\n> - Channels for worker communication (Ch 5)\n> - Concurrency with scoped threads (Ch 6)\n> - Error handling with `thiserror` (Ch 9)\n> - Testing with property-based tests (Ch 13)\n> - API design with `TryFrom` and validated types (Ch 14)\n\n## The Problem\n\nBuild a task scheduler where:\n\n1. **Tasks** have a typed lifecycle: `Pending → Running → Completed` (or `Failed`)\n2. **Workers** pull tasks from a channel, execute them, and report results\n3. The **scheduler** manages task submission, worker coordination, and result collection\n4. Invalid state transitions are **compile-time errors**\n\n```mermaid\nstateDiagram-v2\n    [*] --> Pending: scheduler.submit(task)\n    Pending --> Running: worker picks up task\n    Running --> Completed: task succeeds\n    Running --> Failed: task returns Err\n    Completed --> [*]: scheduler.results()\n    Failed --> [*]: scheduler.results()\n\n    Pending --> Pending: ❌ can't execute directly\n    Completed --> Running: ❌ can't re-run\n```\n\n## Step 1: Define the Task Types\n\nStart with the typestate markers and a generic `Task`:\n\n```rust\nuse std::marker::PhantomData;\n\n// --- State markers (zero-sized) ---\nstruct Pending;\nstruct Running;\nstruct Completed;\nstruct Failed;\n\n// --- Task ID (newtype for type safety) ---\n#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]\nstruct TaskId(u64);\n\n// --- The Task struct, parameterized by lifecycle state ---\nstruct Task<State, R> {\n    id: TaskId,\n    name: String,\n    _state: PhantomData<State>,\n    _result: PhantomData<R>,\n}\n```\n\n**Your job**: Implement state transitions so that:\n- `Task<Pending, R>` can transition to `Task<Running, R>` (via `start()`)\n- `Task<Running, R>` can transition to `Task<Completed, R>` or `Task<Failed, R>`\n- No other transitions compile\n\n<details>\n<summary>💡 Hint</summary>\n\nEach transition method should consume `self` and return the new state:\n\n```rust\nimpl<R> Task<Pending, R> {\n    fn start(self) -> Task<Running, R> {\n        Task {\n            id: self.id,\n            name: self.name,\n            _state: PhantomData,\n            _result: PhantomData,\n        }\n    }\n}\n```\n\n</details>\n\n## Step 2: Define the Work Function\n\nTasks need a function to execute. Use a boxed closure:\n\n```rust\nstruct WorkItem<R: Send + 'static> {\n    id: TaskId,\n    name: String,\n    work: Box<dyn FnOnce() -> Result<R, String> + Send>,\n}\n```\n\n**Your job**: Implement `WorkItem::new()` that accepts a task name and closure.\nAdd a `TaskId` generator (simple atomic counter or mutex-protected counter).\n\n## Step 3: Error Handling\n\nDefine the scheduler's error types using `thiserror`:\n\n```rust,ignore\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\npub enum SchedulerError {\n    #[error(\"scheduler is shut down\")]\n    ShutDown,\n\n    #[error(\"task {0:?} failed: {1}\")]\n    TaskFailed(TaskId, String),\n\n    #[error(\"channel send error\")]\n    ChannelError(#[from] std::sync::mpsc::SendError<()>),\n\n    #[error(\"worker panicked\")]\n    WorkerPanic,\n}\n```\n\n## Step 4: The Scheduler\n\nBuild the scheduler using channels (Ch 5) and scoped threads (Ch 6):\n\n```rust\nuse std::sync::mpsc;\n\nstruct Scheduler<R: Send + 'static> {\n    sender: Option<mpsc::Sender<WorkItem<R>>>,\n    results: mpsc::Receiver<TaskResult<R>>,\n    num_workers: usize,\n}\n\nstruct TaskResult<R> {\n    id: TaskId,\n    name: String,\n    outcome: Result<R, String>,\n}\n```\n\n**Your job**: Implement:\n- `Scheduler::new(num_workers: usize) -> Self` — creates channels and spawns workers\n- `Scheduler::submit(&self, item: WorkItem<R>) -> Result<TaskId, SchedulerError>`\n- `Scheduler::shutdown(self) -> Vec<TaskResult<R>>` — drops the sender, joins workers, collects results\n\n<details>\n<summary>💡 Hint — Worker loop</summary>\n\n```rust\nfn worker_loop<R: Send + 'static>(\n    rx: std::sync::Arc<std::sync::Mutex<mpsc::Receiver<WorkItem<R>>>>,\n    result_tx: mpsc::Sender<TaskResult<R>>,\n    worker_id: usize,\n) {\n    loop {\n        let item = {\n            let rx = rx.lock().unwrap();\n            rx.recv()\n        };\n        match item {\n            Ok(work_item) => {\n                let outcome = (work_item.work)();\n                let _ = result_tx.send(TaskResult {\n                    id: work_item.id,\n                    name: work_item.name,\n                    outcome,\n                });\n            }\n            Err(_) => break, // Channel closed\n        }\n    }\n}\n```\n\n</details>\n\n## Step 5: Integration Test\n\nWrite tests that verify:\n\n1. **Happy path**: Submit 10 tasks, shut down, verify all 10 results are `Ok`\n2. **Error handling**: Submit tasks that fail, verify `TaskResult.outcome` is `Err`\n3. **Empty scheduler**: Create and immediately shut down — no panics\n4. **Property test** (bonus): Use `proptest` to verify that for any N tasks (1..100), the scheduler always returns exactly N results\n\n```rust\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn happy_path() {\n        let scheduler = Scheduler::<String>::new(4);\n\n        for i in 0..10 {\n            let item = WorkItem::new(\n                format!(\"task-{i}\"),\n                move || Ok(format!(\"result-{i}\")),\n            );\n            scheduler.submit(item).unwrap();\n        }\n\n        let results = scheduler.shutdown();\n        assert_eq!(results.len(), 10);\n        for r in &results {\n            assert!(r.outcome.is_ok());\n        }\n    }\n\n    #[test]\n    fn handles_failures() {\n        let scheduler = Scheduler::<String>::new(2);\n\n        scheduler.submit(WorkItem::new(\"good\", || Ok(\"ok\".into()))).unwrap();\n        scheduler.submit(WorkItem::new(\"bad\", || Err(\"boom\".into()))).unwrap();\n\n        let results = scheduler.shutdown();\n        assert_eq!(results.len(), 2);\n\n        let failures: Vec<_> = results.iter()\n            .filter(|r| r.outcome.is_err())\n            .collect();\n        assert_eq!(failures.len(), 1);\n    }\n}\n```\n\n## Step 6: Put It All Together\n\nHere's the `main()` that demonstrates the full system:\n\n```rust,ignore\nfn main() {\n    let scheduler = Scheduler::<String>::new(4);\n\n    // Submit tasks with varying workloads\n    for i in 0..20 {\n        let item = WorkItem::new(\n            format!(\"compute-{i}\"),\n            move || {\n                // Simulate work\n                std::thread::sleep(std::time::Duration::from_millis(10));\n                if i % 7 == 0 {\n                    Err(format!(\"task {i} hit a simulated error\"))\n                } else {\n                    Ok(format!(\"task {i} completed with value {}\", i * i))\n                }\n            },\n        );\n        // NOTE: .unwrap() is used for brevity — handle SendError in production.\n        scheduler.submit(item).unwrap();\n    }\n\n    println!(\"All tasks submitted. Shutting down...\");\n    let results = scheduler.shutdown();\n\n    let (ok, err): (Vec<_>, Vec<_>) = results.iter()\n        .partition(|r| r.outcome.is_ok());\n\n    println!(\"\\n✅ Succeeded: {}\", ok.len());\n    for r in &ok {\n        println!(\"  {} → {}\", r.name, r.outcome.as_ref().unwrap());\n    }\n\n    println!(\"\\n❌ Failed: {}\", err.len());\n    for r in &err {\n        println!(\"  {} → {}\", r.name, r.outcome.as_ref().unwrap_err());\n    }\n}\n```\n\n## Evaluation Criteria\n\n| Criterion | Target |\n|-----------|--------|\n| Type safety | Invalid state transitions don't compile |\n| Concurrency | Workers run in parallel, no data races |\n| Error handling | All failures captured in `TaskResult`, no panics |\n| Testing | At least 3 tests; bonus for proptest |\n| Code organization | Clean module structure, public API uses validated types |\n| Documentation | Key types have doc comments explaining invariants |\n\n## Extension Ideas\n\nOnce the basic scheduler works, try these enhancements:\n\n1. **Priority queue**: Add a `Priority` newtype (1–10) and process higher-priority tasks first\n2. **Retry policy**: Failed tasks retry up to N times before being marked permanently failed\n3. **Cancellation**: Add a `cancel(TaskId)` method that removes pending tasks\n4. **Async version**: Port to `tokio::spawn` with `tokio::sync::mpsc` channels (Ch 15)\n5. **Metrics**: Track per-worker task counts, average execution time, and failure rates\n\n***\n",
+  "contentPlain": "Capstone Project: Type-Safe Task Scheduler This project integrates patterns from across the book into a single, production-style system. You'll build a type-safe, concurrent task scheduler that uses generics, traits, typestate, channels, error handling, and testing. Estimated time: 4–6 hours | Difficulty: ★★★ What you'll practice: - Generics and trait bounds (Ch 1–2) - Typestate pattern for task lifecycle (Ch 3) - PhantomData for zero-cost state markers (Ch 4) - Channels for worker communication (Ch 5) - Concurrency with scoped threads (Ch 6) - Error handling with thiserror (Ch 9) - Testing with property-based tests (Ch 13) - API design with TryFrom and validated types (Ch 14) The Problem Build a task scheduler where: 1. Tasks have a typed lifecycle: Pending → Running → Completed (or Failed) 2. Workers pull tasks from a channel, execute them, and report results 3. The scheduler manages task submission, worker coordination, and result collection 4. Invalid state transitions are compile-time errors Step 1: Define the Task Types Start with the typestate markers and a generic Task: Your job: Implement state transitions so that: - Task can transition to Task (via start()) - Task can transition to Task or Task - No other transitions compile 💡 Hint Each transition method should consume self and return the new state: Step 2: Define the Work Function Tasks need a function to execute. Use a boxed closure: Your job: Implement WorkItem::new() that accepts a task name and closure. Add a TaskId generator (simple atomic counter or mutex-protected counter). Step 3: Error Handling Define the scheduler's error types using thiserror: Step 4: The Scheduler Build the scheduler using channels (Ch 5) and scoped threads (Ch 6): Your job: Implement: - Scheduler::new(numworkers: usize) -> Self — creates channels and spawns workers - Scheduler::submit(&self, item: WorkItem ) -> Result - Scheduler::shutdown(self) -> Vec > — drops the sender, joins workers, collects results 💡 Hint — Worker loop Step 5: Integration Test Write tests that verify: 1. Happy path: Submit 10 tasks, shut down, verify all 10 results are Ok 2. Error handling: Submit tasks that fail, verify TaskResult.outcome is Err 3. Empty scheduler: Create and immediately shut down — no panics 4. Property test (bonus): Use proptest to verify that for any N tasks (1..100), the scheduler always returns exactly N results Step 6: Put It All Together Here's the main() that demonstrates the full system: Evaluation Criteria | Criterion | Target | |-----------|--------| | Type safety | Invalid state transitions don't compile | | Concurrency | Workers run in parallel, no data races | | Error handling | All failures captured in TaskResult, no panics | | Testing | At least 3 tests; bonus for proptest | | Code organization | Clean module structure, public API uses validated types | | Documentation | Key types have doc comments explaining invariants | Extension Ideas Once the basic scheduler works, try these enhancements: 1. Priority queue: Add a Priority newtype (1–10) and process higher-priority tasks first 2. Retry policy: Failed tasks retry up to N times before being marked permanently failed 3. Cancellation: Add a cancel(TaskId) method that removes pending tasks 4. Async version: Port to tokio::spawn with tokio::sync::mpsc channels (Ch 15) 5. Metrics: Track per-worker task counts, average execution time, and failure rates",
+  "contentType": "capstone",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "This project integrates patterns from across the book into a single, production-style system. You'll build a type-safe, concurrent task scheduler that uses generics, traits, typestate, channels, error handling, and testi",
+  "exerciseCount": 2,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "capstone-project-type-safe-task-scheduler",
+      "text": "Capstone Project: Type-Safe Task Scheduler"
+    },
+    {
+      "depth": 2,
+      "slug": "the-problem",
+      "text": "The Problem"
+    },
+    {
+      "depth": 2,
+      "slug": "step-1-define-the-task-types",
+      "text": "Step 1: Define the Task Types"
+    },
+    {
+      "depth": 2,
+      "slug": "step-2-define-the-work-function",
+      "text": "Step 2: Define the Work Function"
+    },
+    {
+      "depth": 2,
+      "slug": "step-3-error-handling",
+      "text": "Step 3: Error Handling"
+    },
+    {
+      "depth": 2,
+      "slug": "step-4-the-scheduler",
+      "text": "Step 4: The Scheduler"
+    },
+    {
+      "depth": 2,
+      "slug": "step-5-integration-test",
+      "text": "Step 5: Integration Test"
+    },
+    {
+      "depth": 2,
+      "slug": "step-6-put-it-all-together",
+      "text": "Step 6: Put It All Together"
+    },
+    {
+      "depth": 2,
+      "slug": "evaluation-criteria",
+      "text": "Evaluation Criteria"
+    },
+    {
+      "depth": 2,
+      "slug": "extension-ideas",
+      "text": "Extension Ideas"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 20,
+  "partTitle": "Appendices",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 6,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "the-problem",
+      "text": "The Problem"
+    },
+    {
+      "depth": 2,
+      "slug": "step-1-define-the-task-types",
+      "text": "Step 1: Define the Task Types"
+    },
+    {
+      "depth": 2,
+      "slug": "step-2-define-the-work-function",
+      "text": "Step 2: Define the Work Function"
+    },
+    {
+      "depth": 2,
+      "slug": "step-3-error-handling",
+      "text": "Step 3: Error Handling"
+    },
+    {
+      "depth": 2,
+      "slug": "step-4-the-scheduler",
+      "text": "Step 4: The Scheduler"
+    },
+    {
+      "depth": 2,
+      "slug": "step-5-integration-test",
+      "text": "Step 5: Integration Test"
+    },
+    {
+      "depth": 2,
+      "slug": "step-6-put-it-all-together",
+      "text": "Step 6: Put It All Together"
+    },
+    {
+      "depth": 2,
+      "slug": "evaluation-criteria",
+      "text": "Evaluation Criteria"
+    },
+    {
+      "depth": 2,
+      "slug": "extension-ideas",
+      "text": "Extension Ideas"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "rust-patterns-book/src/ch19-capstone-project.md",
+  "summaryLabel": "Capstone Project: Type-Safe Task Scheduler",
+  "title": "Capstone Project: Type-Safe Task Scheduler",
+  "titleRaw": "Capstone Project: Type-Safe Task Scheduler",
+  "totalCodeBlockCount": 16,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [
+    "Generics and trait bounds (Ch 1–2)",
+    "Typestate pattern for task lifecycle (Ch 3)",
+    "PhantomData for zero-cost state markers (Ch 4)",
+    "Channels for worker communication (Ch 5)",
+    "Concurrency with scoped threads (Ch 6)",
+    "Error handling with thiserror (Ch 9)",
+    "Testing with property-based tests (Ch 13)",
+    "API design with TryFrom and validated types (Ch 14)"
+  ],
+  "wordCount": 541
+}

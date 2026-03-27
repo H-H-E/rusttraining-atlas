@@ -1,0 +1,165 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch17-capstone-project",
+  "chapterSlug": "ch17-capstone-project",
+  "codeLanguages": [
+    "mermaid",
+    "bash",
+    "toml",
+    "csharp",
+    "rust"
+  ],
+  "content": "## Capstone Project: Build a CLI Weather Tool\n\n> **What you'll learn:** How to combine everything — structs, traits, error handling, async, modules,\n> serde, and CLI argument parsing — into a working Rust application. This mirrors the kind of tool\n> a C# developer would build with `HttpClient`, `System.Text.Json`, and `System.CommandLine`.\n>\n> **Difficulty:** 🟡 Intermediate\n\nThis capstone pulls together concepts from every part of the book. You'll build `weather-cli`, a command-line tool that fetches weather data from an API and displays it. The project is structured as a mini-crate with proper module layout, error types, and tests.\n\n### Project Overview\n\n```mermaid\ngraph TD\n    CLI[\"main.rs\\nclap CLI parser\"] --> Client[\"client.rs\\nreqwest + tokio\"]\n    Client -->|\"HTTP GET\"| API[\"Weather API\"]\n    Client -->|\"JSON → struct\"| Model[\"weather.rs\\nserde Deserialize\"]\n    Model --> Display[\"display.rs\\nfmt::Display\"]\n    CLI --> Err[\"error.rs\\nthiserror\"]\n    Client --> Err\n\n    style CLI fill:#bbdefb,color:#000\n    style Err fill:#ffcdd2,color:#000\n    style Model fill:#c8e6c9,color:#000\n```\n\n**What you'll build:**\n```\n$ weather-cli --city \"Seattle\"\n🌧  Seattle: 12°C, Overcast clouds\n    Humidity: 82%  Wind: 5.4 m/s\n```\n\n**Concepts exercised:**\n| Book Chapter | Concept Used Here |\n|---|---|\n| Ch05 (Structs) | `WeatherReport`, `Config` data types |\n| Ch08 (Modules) | `src/lib.rs`, `src/client.rs`, `src/display.rs` |\n| Ch09 (Errors) | Custom `WeatherError` with `thiserror` |\n| Ch10 (Traits) | `Display` impl for formatted output |\n| Ch11 (From/Into) | JSON deserialization via `serde` |\n| Ch12 (Iterators) | Processing API response arrays |\n| Ch13 (Async) | `reqwest` + `tokio` for HTTP calls |\n| Ch14-1 (Testing) | Unit tests + integration test |\n\n---\n\n### Step 1: Project Setup\n\n```bash\ncargo new weather-cli\ncd weather-cli\n```\n\nAdd dependencies to `Cargo.toml`:\n```toml\n[package]\nname = \"weather-cli\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nclap = { version = \"4\", features = [\"derive\"] }   # CLI args (like System.CommandLine)\nreqwest = { version = \"0.12\", features = [\"json\"] } # HTTP client (like HttpClient)\nserde = { version = \"1\", features = [\"derive\"] }    # Serialization (like System.Text.Json)\nserde_json = \"1\"\nthiserror = \"2\"                                      # Error types\ntokio = { version = \"1\", features = [\"full\"] }       # Async runtime\n```\n\n```csharp\n// C# equivalent dependencies:\n// dotnet add package System.CommandLine\n// dotnet add package System.Net.Http.Json\n// (System.Text.Json and HttpClient are built-in)\n```\n\n### Step 2: Define Your Data Types\n\nCreate `src/weather.rs`:\n```rust\nuse serde::Deserialize;\n\n/// Raw API response (matches JSON shape)\n#[derive(Deserialize, Debug)]\npub struct ApiResponse {\n    pub main: MainData,\n    pub weather: Vec<WeatherCondition>,\n    pub wind: WindData,\n    pub name: String,\n}\n\n#[derive(Deserialize, Debug)]\npub struct MainData {\n    pub temp: f64,\n    pub humidity: u32,\n}\n\n#[derive(Deserialize, Debug)]\npub struct WeatherCondition {\n    pub description: String,\n    pub icon: String,\n}\n\n#[derive(Deserialize, Debug)]\npub struct WindData {\n    pub speed: f64,\n}\n\n/// Our domain type (clean, decoupled from API)\n#[derive(Debug, Clone)]\npub struct WeatherReport {\n    pub city: String,\n    pub temp_celsius: f64,\n    pub description: String,\n    pub humidity: u32,\n    pub wind_speed: f64,\n}\n\nimpl From<ApiResponse> for WeatherReport {\n    fn from(api: ApiResponse) -> Self {\n        let description = api.weather\n            .first()\n            .map(|w| w.description.clone())\n            .unwrap_or_else(|| \"Unknown\".to_string());\n\n        WeatherReport {\n            city: api.name,\n            temp_celsius: api.main.temp,\n            description,\n            humidity: api.main.humidity,\n            wind_speed: api.wind.speed,\n        }\n    }\n}\n```\n\n```csharp\n// C# equivalent:\n// public record ApiResponse(MainData Main, List<WeatherCondition> Weather, ...);\n// public record WeatherReport(string City, double TempCelsius, ...);\n// Manual mapping or AutoMapper\n```\n\n**Key difference:** `#[derive(Deserialize)]` + `From` impl replaces C#'s `JsonSerializer.Deserialize<T>()` + AutoMapper. Both happen at compile time in Rust — no reflection.\n\n### Step 3: Error Type\n\nCreate `src/error.rs`:\n```rust\nuse thiserror::Error;\n\n#[derive(Error, Debug)]\npub enum WeatherError {\n    #[error(\"HTTP request failed: {0}\")]\n    Http(#[from] reqwest::Error),\n\n    #[error(\"City not found: {0}\")]\n    CityNotFound(String),\n\n    #[error(\"API key not set — export WEATHER_API_KEY\")]\n    MissingApiKey,\n}\n\npub type Result<T> = std::result::Result<T, WeatherError>;\n```\n\n### Step 4: HTTP Client\n\nCreate `src/client.rs`:\n```rust\nuse crate::error::{WeatherError, Result};\nuse crate::weather::{ApiResponse, WeatherReport};\n\npub struct WeatherClient {\n    api_key: String,\n    http: reqwest::Client,\n}\n\nimpl WeatherClient {\n    pub fn new(api_key: String) -> Self {\n        WeatherClient {\n            api_key,\n            http: reqwest::Client::new(),\n        }\n    }\n\n    pub async fn get_weather(&self, city: &str) -> Result<WeatherReport> {\n        let url = format!(\n            \"https://api.openweathermap.org/data/2.5/weather?q={}&appid={}&units=metric\",\n            city, self.api_key\n        );\n\n        let response = self.http.get(&url).send().await?;\n\n        if response.status() == reqwest::StatusCode::NOT_FOUND {\n            return Err(WeatherError::CityNotFound(city.to_string()));\n        }\n\n        let api_data: ApiResponse = response.json().await?;\n        Ok(WeatherReport::from(api_data))\n    }\n}\n```\n\n```csharp\n// C# equivalent:\n// var response = await _httpClient.GetAsync(url);\n// if (response.StatusCode == HttpStatusCode.NotFound)\n//     throw new CityNotFoundException(city);\n// var data = await response.Content.ReadFromJsonAsync<ApiResponse>();\n```\n\n**Key differences:**\n- `?` operator replaces `try/catch` — errors propagate automatically via `Result`\n- `WeatherReport::from(api_data)` uses the `From` trait instead of AutoMapper\n- No `IHttpClientFactory` — `reqwest::Client` handles connection pooling internally\n\n### Step 5: Display Formatting\n\nCreate `src/display.rs`:\n```rust\nuse std::fmt;\nuse crate::weather::WeatherReport;\n\nimpl fmt::Display for WeatherReport {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        let icon = weather_icon(&self.description);\n        writeln!(f, \"{}  {}: {:.0}°C, {}\",\n            icon, self.city, self.temp_celsius, self.description)?;\n        write!(f, \"    Humidity: {}%  Wind: {:.1} m/s\",\n            self.humidity, self.wind_speed)\n    }\n}\n\nfn weather_icon(description: &str) -> &str {\n    let desc = description.to_lowercase();\n    if desc.contains(\"clear\") { \"☀️\" }\n    else if desc.contains(\"cloud\") { \"☁️\" }\n    else if desc.contains(\"rain\") || desc.contains(\"drizzle\") { \"🌧\" }\n    else if desc.contains(\"snow\") { \"❄️\" }\n    else if desc.contains(\"thunder\") { \"⛈\" }\n    else { \"🌡\" }\n}\n```\n\n### Step 6: Wire It All Together\n\n`src/lib.rs`:\n```rust\npub mod client;\npub mod display;\npub mod error;\npub mod weather;\n```\n\n`src/main.rs`:\n```rust\nuse clap::Parser;\nuse weather_cli::{client::WeatherClient, error::WeatherError};\n\n#[derive(Parser)]\n#[command(name = \"weather-cli\", about = \"Fetch weather from the command line\")]\nstruct Cli {\n    /// City name to look up\n    #[arg(short, long)]\n    city: String,\n}\n\n#[tokio::main]\nasync fn main() {\n    let cli = Cli::parse();\n\n    let api_key = match std::env::var(\"WEATHER_API_KEY\") {\n        Ok(key) => key,\n        Err(_) => {\n            eprintln!(\"Error: {}\", WeatherError::MissingApiKey);\n            std::process::exit(1);\n        }\n    };\n\n    let client = WeatherClient::new(api_key);\n\n    match client.get_weather(&cli.city).await {\n        Ok(report) => println!(\"{report}\"),\n        Err(WeatherError::CityNotFound(city)) => {\n            eprintln!(\"City not found: {city}\");\n            std::process::exit(1);\n        }\n        Err(e) => {\n            eprintln!(\"Error: {e}\");\n            std::process::exit(1);\n        }\n    }\n}\n```\n\n### Step 7: Tests\n\n```rust\n// In src/weather.rs or tests/weather_test.rs\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    fn sample_api_response() -> ApiResponse {\n        serde_json::from_str(r#\"{\n            \"main\": {\"temp\": 12.3, \"humidity\": 82},\n            \"weather\": [{\"description\": \"overcast clouds\", \"icon\": \"04d\"}],\n            \"wind\": {\"speed\": 5.4},\n            \"name\": \"Seattle\"\n        }\"#).unwrap()\n    }\n\n    #[test]\n    fn api_response_to_weather_report() {\n        let report = WeatherReport::from(sample_api_response());\n        assert_eq!(report.city, \"Seattle\");\n        assert!((report.temp_celsius - 12.3).abs() < 0.01);\n        assert_eq!(report.description, \"overcast clouds\");\n    }\n\n    #[test]\n    fn display_format_includes_icon() {\n        let report = WeatherReport {\n            city: \"Test\".into(),\n            temp_celsius: 20.0,\n            description: \"clear sky\".into(),\n            humidity: 50,\n            wind_speed: 3.0,\n        };\n        let output = format!(\"{report}\");\n        assert!(output.contains(\"☀️\"));\n        assert!(output.contains(\"20°C\"));\n    }\n\n    #[test]\n    fn empty_weather_array_defaults_to_unknown() {\n        let json = r#\"{\n            \"main\": {\"temp\": 0.0, \"humidity\": 0},\n            \"weather\": [],\n            \"wind\": {\"speed\": 0.0},\n            \"name\": \"Nowhere\"\n        }\"#;\n        let api: ApiResponse = serde_json::from_str(json).unwrap();\n        let report = WeatherReport::from(api);\n        assert_eq!(report.description, \"Unknown\");\n    }\n}\n```\n\n---\n\n### Final File Layout\n\n```\nweather-cli/\n├── Cargo.toml\n├── src/\n│   ├── main.rs        # CLI entry point (clap)\n│   ├── lib.rs         # Module declarations\n│   ├── client.rs      # HTTP client (reqwest + tokio)\n│   ├── weather.rs     # Data types + From impl + tests\n│   ├── display.rs     # Display formatting\n│   └── error.rs       # WeatherError + Result alias\n└── tests/\n    └── integration.rs # Integration tests\n```\n\nCompare to the C# equivalent:\n```\nWeatherCli/\n├── WeatherCli.csproj\n├── Program.cs\n├── Services/\n│   └── WeatherClient.cs\n├── Models/\n│   ├── ApiResponse.cs\n│   └── WeatherReport.cs\n└── Tests/\n    └── WeatherTests.cs\n```\n\n**The Rust version is remarkably similar in structure.** The main differences are:\n- `mod` declarations instead of namespaces\n- `Result<T, E>` instead of exceptions\n- `From` trait instead of AutoMapper\n- Explicit `#[tokio::main]` instead of built-in async runtime\n\n### Bonus: Integration Test Stub\n\nCreate `tests/integration.rs` to test the public API without hitting a real server:\n\n```rust\n// tests/integration.rs\nuse weather_cli::weather::WeatherReport;\n\n#[test]\nfn weather_report_display_roundtrip() {\n    let report = WeatherReport {\n        city: \"Seattle\".into(),\n        temp_celsius: 12.3,\n        description: \"overcast clouds\".into(),\n        humidity: 82,\n        wind_speed: 5.4,\n    };\n\n    let output = format!(\"{report}\");\n    assert!(output.contains(\"Seattle\"));\n    assert!(output.contains(\"12°C\"));\n    assert!(output.contains(\"82%\"));\n}\n```\n\nRun with `cargo test` — Rust discovers tests in both `src/` (`#[cfg(test)]` modules) and `tests/` (integration tests) automatically. No test framework configuration needed — compare that to setting up xUnit/NUnit in C#.\n\n---\n\n### Extension Challenges\n\nOnce it works, try these to deepen your skills:\n\n1. **Add caching** — Store the last API response in a file. On startup, check if it's less than 10 minutes old and skip the HTTP call. This exercises `std::fs`, `serde_json::to_writer`, and `SystemTime`.\n\n2. **Add multiple cities** — Accept `--city \"Seattle,Portland,Vancouver\"` and fetch all concurrently with `tokio::join!`. This exercises concurrent async.\n\n3. **Add a `--format json` flag** — Output the report as JSON instead of human-readable text using `serde_json::to_string_pretty`. This exercises conditional formatting and `Serialize`.\n\n4. **Write an integration test** — Create `tests/integration.rs` that tests the full flow with a mock HTTP server using `wiremock`. This exercises the `tests/` directory pattern from ch14-1.\n\n***\n",
+  "contentPlain": "Capstone Project: Build a CLI Weather Tool What you'll learn: How to combine everything — structs, traits, error handling, async, modules, serde, and CLI argument parsing — into a working Rust application. This mirrors the kind of tool a C# developer would build with HttpClient, System.Text.Json, and System.CommandLine. Difficulty: 🟡 Intermediate This capstone pulls together concepts from every part of the book. You'll build weather-cli, a command-line tool that fetches weather data from an API and displays it. The project is structured as a mini-crate with proper module layout, error types, and tests. Project Overview What you'll build: Concepts exercised: | Book Chapter | Concept Used Here | |---|---| | Ch05 (Structs) | WeatherReport, Config data types | | Ch08 (Modules) | src/lib.rs, src/client.rs, src/display.rs | | Ch09 (Errors) | Custom WeatherError with thiserror | | Ch10 (Traits) | Display impl for formatted output | | Ch11 (From/Into) | JSON deserialization via serde | | Ch12 (Iterators) | Processing API response arrays | | Ch13 (Async) | reqwest + tokio for HTTP calls | | Ch14-1 (Testing) | Unit tests + integration test | --- Step 1: Project Setup Add dependencies to Cargo.toml: Step 2: Define Your Data Types Create src/weather.rs: Key difference: #[derive(Deserialize)] + From impl replaces C#'s JsonSerializer.Deserialize () + AutoMapper. Both happen at compile time in Rust — no reflection. Step 3: Error Type Create src/error.rs: Step 4: HTTP Client Create src/client.rs: Key differences: - ? operator replaces try/catch — errors propagate automatically via Result - WeatherReport::from(apidata) uses the From trait instead of AutoMapper - No IHttpClientFactory — reqwest::Client handles connection pooling internally Step 5: Display Formatting Create src/display.rs: Step 6: Wire It All Together src/lib.rs: src/main.rs: Step 7: Tests --- Final File Layout Compare to the C# equivalent: The Rust version is remarkably similar in structure. The main differences are: - mod declarations instead of namespaces - Result instead of exceptions - From trait instead of AutoMapper - Explicit #[tokio::main] instead of built-in async runtime Bonus: Integration Test Stub Create tests/integration.rs to test the public API without hitting a real server: Run with cargo test — Rust discovers tests in both src/ (#[cfg(test)] modules) and tests/ (integration tests) automatically. No test framework configuration needed — compare that to setting up xUnit/NUnit in C#. --- Extension Challenges Once it works, try these to deepen your skills: 1. Add caching — Store the last API response in a file. On startup, check if it's less than 10 minutes old and skip the HTTP call. This exercises std::fs, serdejson::towriter, and SystemTime. 2. Add multiple cities — Accept --city \"Seattle,Portland,Vancouver\" and fetch all concurrently with tokio::join!. This exercises concurrent async. 3. Add a --format json flag — Output the report as JSON instead of human-readable text using serdejson::tostringpretty. This exercises conditional formatting and Serialize. 4. Write an integration test — Create tests/integration.rs that tests the full flow with a mock HTTP server using wiremock. This exercises the tests/ directory pattern from ch14-1.",
+  "contentType": "capstone",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "capstone-project-build-a-cli-weather-tool",
+      "text": "Capstone Project: Build a CLI Weather Tool"
+    },
+    {
+      "depth": 3,
+      "slug": "project-overview",
+      "text": "Project Overview"
+    },
+    {
+      "depth": 3,
+      "slug": "step-1-project-setup",
+      "text": "Step 1: Project Setup"
+    },
+    {
+      "depth": 3,
+      "slug": "step-2-define-your-data-types",
+      "text": "Step 2: Define Your Data Types"
+    },
+    {
+      "depth": 3,
+      "slug": "step-3-error-type",
+      "text": "Step 3: Error Type"
+    },
+    {
+      "depth": 3,
+      "slug": "step-4-http-client",
+      "text": "Step 4: HTTP Client"
+    },
+    {
+      "depth": 3,
+      "slug": "step-5-display-formatting",
+      "text": "Step 5: Display Formatting"
+    },
+    {
+      "depth": 3,
+      "slug": "step-6-wire-it-all-together",
+      "text": "Step 6: Wire It All Together"
+    },
+    {
+      "depth": 3,
+      "slug": "step-7-tests",
+      "text": "Step 7: Tests"
+    },
+    {
+      "depth": 3,
+      "slug": "final-file-layout",
+      "text": "Final File Layout"
+    },
+    {
+      "depth": 3,
+      "slug": "bonus-integration-test-stub",
+      "text": "Bonus: Integration Test Stub"
+    },
+    {
+      "depth": 3,
+      "slug": "extension-challenges",
+      "text": "Extension Challenges"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 38,
+  "partTitle": "Capstone",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 8,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "capstone-project-build-a-cli-weather-tool",
+      "text": "Capstone Project: Build a CLI Weather Tool"
+    },
+    {
+      "depth": 3,
+      "slug": "project-overview",
+      "text": "Project Overview"
+    },
+    {
+      "depth": 3,
+      "slug": "step-1-project-setup",
+      "text": "Step 1: Project Setup"
+    },
+    {
+      "depth": 3,
+      "slug": "step-2-define-your-data-types",
+      "text": "Step 2: Define Your Data Types"
+    },
+    {
+      "depth": 3,
+      "slug": "step-3-error-type",
+      "text": "Step 3: Error Type"
+    },
+    {
+      "depth": 3,
+      "slug": "step-4-http-client",
+      "text": "Step 4: HTTP Client"
+    },
+    {
+      "depth": 3,
+      "slug": "step-5-display-formatting",
+      "text": "Step 5: Display Formatting"
+    },
+    {
+      "depth": 3,
+      "slug": "step-6-wire-it-all-together",
+      "text": "Step 6: Wire It All Together"
+    },
+    {
+      "depth": 3,
+      "slug": "step-7-tests",
+      "text": "Step 7: Tests"
+    },
+    {
+      "depth": 3,
+      "slug": "final-file-layout",
+      "text": "Final File Layout"
+    },
+    {
+      "depth": 3,
+      "slug": "bonus-integration-test-stub",
+      "text": "Bonus: Integration Test Stub"
+    },
+    {
+      "depth": 3,
+      "slug": "extension-challenges",
+      "text": "Extension Challenges"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "csharp-book/src/ch17-capstone-project.md",
+  "summaryLabel": "17. Capstone Project: Build a CLI Weather Tool",
+  "title": "Capstone Project: Build a CLI Weather Tool",
+  "titleRaw": "Capstone Project: Build a CLI Weather Tool",
+  "totalCodeBlockCount": 34,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 492
+}

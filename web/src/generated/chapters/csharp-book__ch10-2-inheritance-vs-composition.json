@@ -1,0 +1,73 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch10-2-inheritance-vs-composition",
+  "chapterSlug": "ch10-2-inheritance-vs-composition",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Inheritance vs Composition\n\n> **What you'll learn:** Why Rust has no class inheritance, how traits + structs replace deep\n> class hierarchies, and practical patterns for achieving polymorphism through composition.\n>\n> **Difficulty:** 🟡 Intermediate\n\n```csharp\n// C# - Class-based inheritance\npublic abstract class Animal\n{\n    public string Name { get; protected set; }\n    public abstract void MakeSound();\n    \n    public virtual void Sleep()\n    {\n        Console.WriteLine($\"{Name} is sleeping\");\n    }\n}\n\npublic class Dog : Animal\n{\n    public Dog(string name) { Name = name; }\n    \n    public override void MakeSound()\n    {\n        Console.WriteLine(\"Woof!\");\n    }\n    \n    public void Fetch()\n    {\n        Console.WriteLine($\"{Name} is fetching\");\n    }\n}\n\n// Interface-based contracts\npublic interface IFlyable\n{\n    void Fly();\n}\n\npublic class Bird : Animal, IFlyable\n{\n    public Bird(string name) { Name = name; }\n    \n    public override void MakeSound()\n    {\n        Console.WriteLine(\"Tweet!\");\n    }\n    \n    public void Fly()\n    {\n        Console.WriteLine($\"{Name} is flying\");\n    }\n}\n```\n\n### Rust Composition Model\n```rust\n// Rust - Composition over inheritance with traits\npub trait Animal {\n    fn name(&self) -> &str;\n    fn make_sound(&self);\n    \n    // Default implementation (like C# virtual methods)\n    fn sleep(&self) {\n        println!(\"{} is sleeping\", self.name());\n    }\n}\n\npub trait Flyable {\n    fn fly(&self);\n}\n\n// Separate data from behavior\n#[derive(Debug)]\npub struct Dog {\n    name: String,\n}\n\n#[derive(Debug)]\npub struct Bird {\n    name: String,\n    wingspan: f64,\n}\n\n// Implement behaviors for types\nimpl Animal for Dog {\n    fn name(&self) -> &str {\n        &self.name\n    }\n    \n    fn make_sound(&self) {\n        println!(\"Woof!\");\n    }\n}\n\nimpl Dog {\n    pub fn new(name: String) -> Self {\n        Dog { name }\n    }\n    \n    pub fn fetch(&self) {\n        println!(\"{} is fetching\", self.name);\n    }\n}\n\nimpl Animal for Bird {\n    fn name(&self) -> &str {\n        &self.name\n    }\n    \n    fn make_sound(&self) {\n        println!(\"Tweet!\");\n    }\n}\n\nimpl Flyable for Bird {\n    fn fly(&self) {\n        println!(\"{} is flying with {:.1}m wingspan\", self.name, self.wingspan);\n    }\n}\n\n// Multiple trait bounds (like multiple interfaces)\nfn make_flying_animal_sound<T>(animal: &T) \nwhere \n    T: Animal + Flyable,\n{\n    animal.make_sound();\n    animal.fly();\n}\n```\n\n```mermaid\ngraph TD\n    subgraph \"C# Inheritance Hierarchy\"\n        CS_ANIMAL[\"Animal (abstract class)\"]\n        CS_DOG[\"Dog : Animal\"]\n        CS_BIRD[\"Bird : Animal, IFlyable\"]\n        CS_VTABLE[\"Virtual method dispatch<br/>Runtime cost\"]\n        CS_COUPLING[\"[ERROR] Tight coupling<br/>[ERROR] Diamond problem<br/>[ERROR] Deep hierarchies\"]\n        \n        CS_ANIMAL --> CS_DOG\n        CS_ANIMAL --> CS_BIRD\n        CS_DOG --> CS_VTABLE\n        CS_BIRD --> CS_VTABLE\n        CS_ANIMAL --> CS_COUPLING\n    end\n    \n    subgraph \"Rust Composition Model\"\n        RUST_ANIMAL[\"trait Animal\"]\n        RUST_FLYABLE[\"trait Flyable\"]\n        RUST_DOG[\"struct Dog\"]\n        RUST_BIRD[\"struct Bird\"]\n        RUST_IMPL1[\"impl Animal for Dog\"]\n        RUST_IMPL2[\"impl Animal for Bird\"]\n        RUST_IMPL3[\"impl Flyable for Bird\"]\n        RUST_STATIC[\"Static dispatch<br/>Zero cost\"]\n        RUST_FLEXIBLE[\"[OK] Flexible composition<br/>[OK] No hierarchy limits<br/>[OK] Mix and match traits\"]\n        \n        RUST_DOG --> RUST_IMPL1\n        RUST_BIRD --> RUST_IMPL2\n        RUST_BIRD --> RUST_IMPL3\n        RUST_IMPL1 --> RUST_ANIMAL\n        RUST_IMPL2 --> RUST_ANIMAL\n        RUST_IMPL3 --> RUST_FLYABLE\n        RUST_IMPL1 --> RUST_STATIC\n        RUST_IMPL2 --> RUST_STATIC\n        RUST_IMPL3 --> RUST_STATIC\n        RUST_ANIMAL --> RUST_FLEXIBLE\n        RUST_FLYABLE --> RUST_FLEXIBLE\n    end\n    \n    style CS_COUPLING fill:#ffcdd2,color:#000\n    style RUST_FLEXIBLE fill:#c8e6c9,color:#000\n    style CS_VTABLE fill:#fff3e0,color:#000\n    style RUST_STATIC fill:#c8e6c9,color:#000\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Replace Inheritance with Traits</strong> (click to expand)</summary>\n\nThis C# code uses inheritance. Rewrite it in Rust using trait composition:\n\n```csharp\npublic abstract class Shape { public abstract double Area(); }\npublic abstract class Shape3D : Shape { public abstract double Volume(); }\npublic class Cylinder : Shape3D\n{\n    public double Radius { get; }\n    public double Height { get; }\n    public Cylinder(double r, double h) { Radius = r; Height = h; }\n    public override double Area() => 2.0 * Math.PI * Radius * (Radius + Height);\n    public override double Volume() => Math.PI * Radius * Radius * Height;\n}\n```\n\nRequirements:\n1. `HasArea` trait with `fn area(&self) -> f64`\n2. `HasVolume` trait with `fn volume(&self) -> f64`\n3. `Cylinder` struct implementing both\n4. A function `fn print_shape_info(shape: &(impl HasArea + HasVolume))` — note the trait bound composition (no inheritance needed)\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::f64::consts::PI;\n\ntrait HasArea {\n    fn area(&self) -> f64;\n}\n\ntrait HasVolume {\n    fn volume(&self) -> f64;\n}\n\nstruct Cylinder {\n    radius: f64,\n    height: f64,\n}\n\nimpl HasArea for Cylinder {\n    fn area(&self) -> f64 {\n        2.0 * PI * self.radius * (self.radius + self.height)\n    }\n}\n\nimpl HasVolume for Cylinder {\n    fn volume(&self) -> f64 {\n        PI * self.radius * self.radius * self.height\n    }\n}\n\nfn print_shape_info(shape: &(impl HasArea + HasVolume)) {\n    println!(\"Area:   {:.2}\", shape.area());\n    println!(\"Volume: {:.2}\", shape.volume());\n}\n\nfn main() {\n    let c = Cylinder { radius: 3.0, height: 5.0 };\n    print_shape_info(&c);\n}\n```\n\n**Key insight**: C# needs a 3-level hierarchy (Shape → Shape3D → Cylinder). Rust uses flat trait composition — `impl HasArea + HasVolume` combines capabilities without inheritance depth.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Inheritance vs Composition What you'll learn: Why Rust has no class inheritance, how traits + structs replace deep class hierarchies, and practical patterns for achieving polymorphism through composition. Difficulty: 🟡 Intermediate Rust Composition Model --- Exercises 🏋️ Exercise: Replace Inheritance with Traits (click to expand) This C# code uses inheritance. Rewrite it in Rust using trait composition: Requirements: 1. HasArea trait with fn area(&self) -> f64 2. HasVolume trait with fn volume(&self) -> f64 3. Cylinder struct implementing both 4. A function fn printshapeinfo(shape: &(impl HasArea + HasVolume)) — note the trait bound composition (no inheritance needed) 🔑 Solution Key insight: C# needs a 3-level hierarchy (Shape → Shape3D → Cylinder). Rust uses flat trait composition — impl HasArea + HasVolume combines capabilities without inheritance depth.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "inheritance-vs-composition",
+      "text": "Inheritance vs Composition"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-composition-model",
+      "text": "Rust Composition Model"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 23,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 2,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "inheritance-vs-composition",
+      "text": "Inheritance vs Composition"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-composition-model",
+      "text": "Rust Composition Model"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch10-2-inheritance-vs-composition.md",
+  "summaryLabel": "Inheritance vs Composition",
+  "title": "Inheritance vs Composition",
+  "titleRaw": "Inheritance vs Composition",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 126
+}

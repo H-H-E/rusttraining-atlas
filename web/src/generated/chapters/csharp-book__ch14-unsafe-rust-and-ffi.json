@@ -1,0 +1,153 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch14-unsafe-rust-and-ffi",
+  "chapterSlug": "ch14-unsafe-rust-and-ffi",
+  "codeLanguages": [
+    "rust",
+    "csharp",
+    "mermaid",
+    "toml"
+  ],
+  "content": "## Unsafe Rust\n\n> **What you'll learn:** What `unsafe` permits (raw pointers, FFI, unchecked casts), safe wrapper patterns,\n> C# P/Invoke vs Rust FFI for calling native code, and the safety checklist for `unsafe` blocks.\n>\n> **Difficulty:** 🔴 Advanced\n\nUnsafe Rust allows you to perform operations that the borrow checker cannot verify. Use it sparingly and with clear documentation.\n\n> **Advanced coverage**: For safe abstraction patterns over unsafe code (arena allocators, lock-free structures, custom vtables), see [Rust Patterns](../../rust-patterns-book/src/summary.md).\n\n### When You Need Unsafe\n```rust\n// 1. Dereferencing raw pointers\nlet mut value = 42;\nlet ptr = &mut value as *mut i32;\n// SAFETY: ptr points to a valid, live local variable.\nunsafe {\n    *ptr = 100; // Must be in unsafe block\n}\n\n// 2. Calling unsafe functions\nunsafe fn dangerous() {\n    // Internal implementation that requires caller to maintain invariants\n}\n\n// SAFETY: no invariants to uphold for this example function.\nunsafe {\n    dangerous(); // Caller takes responsibility\n}\n\n// 3. Accessing mutable static variables\nstatic mut COUNTER: u32 = 0;\n// SAFETY: single-threaded context; no concurrent access to COUNTER.\nunsafe {\n    COUNTER += 1; // Not thread-safe — caller must ensure synchronization\n}\n\n// 4. Implementing unsafe traits\nunsafe trait UnsafeTrait {\n    fn do_something(&self);\n}\n```\n\n### C# Comparison: unsafe Keyword\n```csharp\n// C# unsafe - similar concept, different scope\nunsafe void UnsafeExample()\n{\n    int value = 42;\n    int* ptr = &value;\n    *ptr = 100;\n    \n    // C# unsafe is about pointer arithmetic\n    // Rust unsafe is about ownership/borrow rule relaxation\n}\n\n// C# fixed - pinning managed objects\nunsafe void PinnedExample()\n{\n    byte[] buffer = new byte[100];\n    fixed (byte* ptr = buffer)\n    {\n        // ptr is valid only within this block\n    }\n}\n```\n\n### Safe Wrappers\n```rust\n/// The key pattern: wrap unsafe code in a safe API\npub struct SafeBuffer {\n    data: Vec<u8>,\n}\n\nimpl SafeBuffer {\n    pub fn new(size: usize) -> Self {\n        SafeBuffer { data: vec![0; size] }\n    }\n    \n    /// Safe API — bounds-checked access\n    pub fn get(&self, index: usize) -> Option<u8> {\n        self.data.get(index).copied()\n    }\n    \n    /// Fast unchecked access — unsafe but wrapped safely with bounds check\n    pub fn get_unchecked_safe(&self, index: usize) -> Option<u8> {\n        if index < self.data.len() {\n            // SAFETY: we just checked that index is in bounds\n            Some(unsafe { *self.data.get_unchecked(index) })\n        } else {\n            None\n        }\n    }\n}\n```\n\n***\n\n## Interop with C# via FFI\n\nRust can expose C-compatible functions that C# can call via P/Invoke.\n\n```mermaid\ngraph LR\n    subgraph \"C# Process\"\n        CS[\"C# Code\"] -->|\"P/Invoke\"| MI[\"Marshal Layer\\nUTF-16 → UTF-8\\nstruct layout\"]\n    end\n    MI -->|\"C ABI call\"| FFI[\"FFI Boundary\"]\n    subgraph \"Rust cdylib (.so / .dll)\"\n        FFI --> RF[\"extern \\\"C\\\" fn\\n#[no_mangle]\"]\n        RF --> Safe[\"Safe Rust\\ninternals\"]\n    end\n\n    style FFI fill:#fff9c4,color:#000\n    style MI fill:#bbdefb,color:#000\n    style Safe fill:#c8e6c9,color:#000\n```\n\n### Rust Library (compiled as cdylib)\n```rust\n// src/lib.rs\n#[no_mangle]\npub extern \"C\" fn add_numbers(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[no_mangle]\npub extern \"C\" fn process_string(input: *const std::os::raw::c_char) -> i32 {\n    // SAFETY: input is non-null (checked inside) and assumed null-terminated by caller.\n    let c_str = unsafe {\n        if input.is_null() {\n            return -1;\n        }\n        std::ffi::CStr::from_ptr(input)\n    };\n    \n    match c_str.to_str() {\n        Ok(s) => s.len() as i32,\n        Err(_) => -1,\n    }\n}\n```\n\n```toml\n# Cargo.toml\n[lib]\ncrate-type = [\"cdylib\"]\n```\n\n### C# Consumer (P/Invoke)\n```csharp\nusing System.Runtime.InteropServices;\n\npublic static class RustInterop\n{\n    [DllImport(\"my_rust_lib\", CallingConvention = CallingConvention.Cdecl)]\n    public static extern int add_numbers(int a, int b);\n    \n    [DllImport(\"my_rust_lib\", CallingConvention = CallingConvention.Cdecl)]\n    public static extern int process_string(\n        [MarshalAs(UnmanagedType.LPUTF8Str)] string input);\n}\n\n// Usage\nint sum = RustInterop.add_numbers(5, 3);  // 8\nint len = RustInterop.process_string(\"Hello from C#!\");  // 15\n```\n\n### FFI Safety Checklist\n\nWhen exposing Rust functions to C#, these rules prevent the most common bugs:\n\n1. **Always use `extern \"C\"`** — without it, Rust uses its own (unstable) calling convention. C# P/Invoke expects the C ABI.\n\n2. **`#[no_mangle]`** — prevents the Rust compiler from mangling the function name. Without it, C# can't find the symbol.\n\n3. **Never let a panic cross the FFI boundary** — a Rust panic unwinding into C# is **undefined behavior**. Catch panics at FFI entry points:\n    ```rust\n    #[no_mangle]\n    pub extern \"C\" fn safe_ffi_function() -> i32 {\n        match std::panic::catch_unwind(|| {\n            // actual logic here\n            42\n        }) {\n            Ok(result) => result,\n            Err(_) => -1,  // Return error code instead of panicking into C#\n        }\n    }\n    ```\n\n4. **Opaque vs transparent structs** — if C# only holds a pointer (opaque handle), `#[repr(C)]` is not needed. If C# reads struct fields via `StructLayout`, you **must** use `#[repr(C)]`:\n    ```rust\n    // Opaque — C# only holds IntPtr. No #[repr(C)] needed.\n    pub struct Connection { /* Rust-only fields */ }\n\n    // Transparent — C# marshals fields directly. MUST use #[repr(C)].\n    #[repr(C)]\n    pub struct Point { pub x: f64, pub y: f64 }\n    ```\n\n5. **Null pointer checks** — always validate pointers before dereferencing. C# can pass `IntPtr.Zero`.\n\n6. **String encoding** — C# uses UTF-16 internally. `MarshalAs(UnmanagedType.LPUTF8Str)` converts to UTF-8 for Rust's `CStr`. Document this contract explicitly.\n\n### End-to-End Example: Opaque Handle with Lifecycle Management\n\nThis pattern is common in production: Rust owns an object, C# holds an opaque handle, and explicit create/destroy functions manage the lifecycle.\n\n**Rust side** (`src/lib.rs`):\n```rust\nuse std::ffi::{c_char, CStr};\n\npub struct ImageProcessor {\n    width: u32,\n    height: u32,\n    pixels: Vec<u8>,\n}\n\n/// Create a new processor. Returns null on invalid dimensions.\n#[no_mangle]\npub extern \"C\" fn processor_new(width: u32, height: u32) -> *mut ImageProcessor {\n    if width == 0 || height == 0 {\n        return std::ptr::null_mut();\n    }\n    let proc = ImageProcessor {\n        width,\n        height,\n        pixels: vec![0u8; (width * height * 4) as usize],\n    };\n    Box::into_raw(Box::new(proc)) // Allocate on heap, return raw pointer\n}\n\n/// Apply a grayscale filter. Returns 0 on success, -1 on null pointer.\n#[no_mangle]\npub extern \"C\" fn processor_grayscale(ptr: *mut ImageProcessor) -> i32 {\n    // SAFETY: ptr was created by Box::into_raw (non-null), still valid.\n    let proc = match unsafe { ptr.as_mut() } {\n        Some(p) => p,\n        None => return -1,\n    };\n    for chunk in proc.pixels.chunks_exact_mut(4) {\n        let gray = (0.299 * chunk[0] as f64\n                  + 0.587 * chunk[1] as f64\n                  + 0.114 * chunk[2] as f64) as u8;\n        chunk[0] = gray;\n        chunk[1] = gray;\n        chunk[2] = gray;\n    }\n    0\n}\n\n/// Destroy the processor. Safe to call with null.\n#[no_mangle]\npub extern \"C\" fn processor_free(ptr: *mut ImageProcessor) {\n    if !ptr.is_null() {\n        // SAFETY: ptr was created by processor_new via Box::into_raw\n        unsafe { drop(Box::from_raw(ptr)); }\n    }\n}\n```\n\n**C# side**:\n```csharp\nusing System.Runtime.InteropServices;\n\npublic sealed class ImageProcessor : IDisposable\n{\n    [DllImport(\"image_rust\", CallingConvention = CallingConvention.Cdecl)]\n    private static extern IntPtr processor_new(uint width, uint height);\n\n    [DllImport(\"image_rust\", CallingConvention = CallingConvention.Cdecl)]\n    private static extern int processor_grayscale(IntPtr ptr);\n\n    [DllImport(\"image_rust\", CallingConvention = CallingConvention.Cdecl)]\n    private static extern void processor_free(IntPtr ptr);\n\n    private IntPtr _handle;\n\n    public ImageProcessor(uint width, uint height)\n    {\n        _handle = processor_new(width, height);\n        if (_handle == IntPtr.Zero)\n            throw new ArgumentException(\"Invalid dimensions\");\n    }\n\n    public void Grayscale()\n    {\n        if (processor_grayscale(_handle) != 0)\n            throw new InvalidOperationException(\"Processor is null\");\n    }\n\n    public void Dispose()\n    {\n        if (_handle != IntPtr.Zero)\n        {\n            processor_free(_handle);\n            _handle = IntPtr.Zero;\n        }\n    }\n}\n\n// Usage — IDisposable ensures Rust memory is freed\nusing var proc = new ImageProcessor(1920, 1080);\nproc.Grayscale();\n// proc.Dispose() called automatically → processor_free() → Rust drops the Vec\n```\n\n> **Key insight**: This is the Rust equivalent of C#'s `SafeHandle` pattern. Rust's `Box::into_raw` / `Box::from_raw` transfers ownership across the FFI boundary, and the C# `IDisposable` wrapper ensures cleanup.\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Safe Wrapper for Raw Pointer</strong> (click to expand)</summary>\n\nYou receive a raw pointer from a C library. Write a safe Rust wrapper:\n\n```rust\n// Simulated C API\nextern \"C\" {\n    fn lib_create_buffer(size: usize) -> *mut u8;\n    fn lib_free_buffer(ptr: *mut u8);\n}\n```\n\nRequirements:\n1. Create a `SafeBuffer` struct that wraps the raw pointer\n2. Implement `Drop` to call `lib_free_buffer`\n3. Provide a safe `&[u8]` view via `as_slice()`\n4. Ensure `SafeBuffer::new()` returns `None` if the pointer is null\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust,ignore\nstruct SafeBuffer {\n    ptr: *mut u8,\n    len: usize,\n}\n\nimpl SafeBuffer {\n    fn new(size: usize) -> Option<Self> {\n        // SAFETY: lib_create_buffer returns a valid pointer or null (checked below).\n        let ptr = unsafe { lib_create_buffer(size) };\n        if ptr.is_null() {\n            None\n        } else {\n            Some(SafeBuffer { ptr, len: size })\n        }\n    }\n\n    fn as_slice(&self) -> &[u8] {\n        // SAFETY: ptr is non-null (checked in new()), len is the\n        // allocated size, and we hold exclusive ownership.\n        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }\n    }\n}\n\nimpl Drop for SafeBuffer {\n    fn drop(&mut self) {\n        // SAFETY: ptr was allocated by lib_create_buffer\n        unsafe { lib_free_buffer(self.ptr); }\n    }\n}\n\n// Usage: all unsafe is contained in SafeBuffer\nfn process(buf: &SafeBuffer) {\n    let data = buf.as_slice(); // completely safe API\n    println!(\"First byte: {}\", data[0]);\n}\n```\n\n**Key pattern**: Encapsulate `unsafe` in a small module with `// SAFETY:` comments. Expose a 100% safe public API. This is how Rust's standard library works — `Vec`, `String`, `HashMap` all contain unsafe internally but present safe interfaces.\n\n</details>\n</details>\n\n***\n\n\n\n",
+  "contentPlain": "Unsafe Rust What you'll learn: What unsafe permits (raw pointers, FFI, unchecked casts), safe wrapper patterns, C# P/Invoke vs Rust FFI for calling native code, and the safety checklist for unsafe blocks. Difficulty: 🔴 Advanced Unsafe Rust allows you to perform operations that the borrow checker cannot verify. Use it sparingly and with clear documentation. Advanced coverage: For safe abstraction patterns over unsafe code (arena allocators, lock-free structures, custom vtables), see Rust Patterns. When You Need Unsafe C# Comparison: unsafe Keyword Safe Wrappers Interop with C# via FFI Rust can expose C-compatible functions that C# can call via P/Invoke. Rust Library (compiled as cdylib) C# Consumer (P/Invoke) FFI Safety Checklist When exposing Rust functions to C#, these rules prevent the most common bugs: 1. Always use extern \"C\" — without it, Rust uses its own (unstable) calling convention. C# P/Invoke expects the C ABI. 2. #[nomangle] — prevents the Rust compiler from mangling the function name. Without it, C# can't find the symbol. 3. Never let a panic cross the FFI boundary — a Rust panic unwinding into C# is undefined behavior. Catch panics at FFI entry points: 4. Opaque vs transparent structs — if C# only holds a pointer (opaque handle), #[repr(C)] is not needed. If C# reads struct fields via StructLayout, you must use #[repr(C)]: 5. Null pointer checks — always validate pointers before dereferencing. C# can pass IntPtr.Zero. 6. String encoding — C# uses UTF-16 internally. MarshalAs(UnmanagedType.LPUTF8Str) converts to UTF-8 for Rust's CStr. Document this contract explicitly. End-to-End Example: Opaque Handle with Lifecycle Management This pattern is common in production: Rust owns an object, C# holds an opaque handle, and explicit create/destroy functions manage the lifecycle. Rust side (src/lib.rs): C# side: Key insight: This is the Rust equivalent of C#'s SafeHandle pattern. Rust's Box::intoraw / Box::fromraw transfers ownership across the FFI boundary, and the C# IDisposable wrapper ensures cleanup. --- Exercises 🏋️ Exercise: Safe Wrapper for Raw Pointer (click to expand) You receive a raw pointer from a C library. Write a safe Rust wrapper: Requirements: 1. Create a SafeBuffer struct that wraps the raw pointer 2. Implement Drop to call libfreebuffer 3. Provide a safe &[u8] view via asslice() 4. Ensure SafeBuffer::new() returns None if the pointer is null 🔑 Solution Key pattern: Encapsulate unsafe in a small module with // SAFETY: comments. Expose a 100% safe public API. This is how Rust's standard library works — Vec, String, HashMap all contain unsafe internally but present safe interfaces.",
+  "contentType": "chapter",
+  "crossBookRoutes": [
+    "/books/rust-patterns-book"
+  ],
+  "depth": 1,
+  "difficulty": "advanced",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "unsafe-rust",
+      "text": "Unsafe Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "when-you-need-unsafe",
+      "text": "When You Need Unsafe"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison-unsafe-keyword",
+      "text": "C# Comparison: unsafe Keyword"
+    },
+    {
+      "depth": 3,
+      "slug": "safe-wrappers",
+      "text": "Safe Wrappers"
+    },
+    {
+      "depth": 2,
+      "slug": "interop-with-c-via-ffi",
+      "text": "Interop with C# via FFI"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-library-compiled-as-cdylib",
+      "text": "Rust Library (compiled as cdylib)"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "c-consumer-pinvoke",
+      "text": "C# Consumer (P/Invoke)"
+    },
+    {
+      "depth": 3,
+      "slug": "ffi-safety-checklist",
+      "text": "FFI Safety Checklist"
+    },
+    {
+      "depth": 3,
+      "slug": "end-to-end-example-opaque-handle-with-lifecycle-management",
+      "text": "End-to-End Example: Opaque Handle with Lifecycle Management"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book"
+  ],
+  "mermaidCount": 1,
+  "order": 29,
+  "partTitle": "Part II — Concurrency & Systems",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 5,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "unsafe-rust",
+      "text": "Unsafe Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "when-you-need-unsafe",
+      "text": "When You Need Unsafe"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison-unsafe-keyword",
+      "text": "C# Comparison: unsafe Keyword"
+    },
+    {
+      "depth": 3,
+      "slug": "safe-wrappers",
+      "text": "Safe Wrappers"
+    },
+    {
+      "depth": 2,
+      "slug": "interop-with-c-via-ffi",
+      "text": "Interop with C# via FFI"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-library-compiled-as-cdylib",
+      "text": "Rust Library (compiled as cdylib)"
+    },
+    {
+      "depth": 3,
+      "slug": "c-consumer-pinvoke",
+      "text": "C# Consumer (P/Invoke)"
+    },
+    {
+      "depth": 3,
+      "slug": "ffi-safety-checklist",
+      "text": "FFI Safety Checklist"
+    },
+    {
+      "depth": 3,
+      "slug": "end-to-end-example-opaque-handle-with-lifecycle-management",
+      "text": "End-to-End Example: Opaque Handle with Lifecycle Management"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch14-unsafe-rust-and-ffi.md",
+  "summaryLabel": "14. Unsafe Rust and FFI",
+  "title": "Unsafe Rust",
+  "titleRaw": "Unsafe Rust",
+  "totalCodeBlockCount": 21,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 412
+}

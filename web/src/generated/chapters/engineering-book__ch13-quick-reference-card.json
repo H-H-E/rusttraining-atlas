@@ -1,0 +1,170 @@
+{
+  "bookSlug": "engineering-book",
+  "bookTitle": "Rust Engineering Practices — Beyond cargo build",
+  "chapterId": "engineering-book:ch13-quick-reference-card",
+  "chapterSlug": "ch13-quick-reference-card",
+  "codeLanguages": [
+    "bash"
+  ],
+  "content": "# Quick Reference Card\n\n### Cheat Sheet: Commands at a Glance\n\n```bash\n# ─── Build Scripts ───\ncargo build                          # Compiles build.rs first, then crate\ncargo build -vv                      # Verbose — shows build.rs output\n\n# ─── Cross-Compilation ───\nrustup target add x86_64-unknown-linux-musl\ncargo build --release --target x86_64-unknown-linux-musl\ncargo zigbuild --release --target x86_64-unknown-linux-gnu.2.17\ncross build --release --target aarch64-unknown-linux-gnu\n\n# ─── Benchmarking ───\ncargo bench                          # Run all benchmarks\ncargo bench -- parse                 # Run benchmarks matching \"parse\"\ncargo flamegraph -- --args           # Generate flamegraph from binary\nperf record -g ./target/release/bin  # Record perf data\nperf report                          # View perf data interactively\n\n# ─── Coverage ───\ncargo llvm-cov --html                # HTML report\ncargo llvm-cov --lcov --output-path lcov.info\ncargo llvm-cov --workspace --fail-under-lines 80\ncargo tarpaulin --out Html           # Alternative tool\n\n# ─── Safety Verification ───\ncargo +nightly miri test             # Run tests under Miri\nMIRIFLAGS=\"-Zmiri-disable-isolation\" cargo +nightly miri test\nvalgrind --leak-check=full ./target/debug/binary\nRUSTFLAGS=\"-Zsanitizer=address\" cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu\n\n# ─── Audit & Supply Chain ───\ncargo audit                          # Known vulnerability scan\ncargo audit --deny warnings          # Fail CI on any advisory\ncargo deny check                     # License + advisory + ban + source checks\ncargo deny list                      # List all licenses in dep tree\ncargo vet                            # Supply chain trust verification\ncargo outdated --workspace           # Find outdated dependencies\ncargo semver-checks                  # Detect breaking API changes\ncargo geiger                         # Count unsafe in dependency tree\n\n# ─── Binary Optimization ───\ncargo bloat --release --crates       # Size contribution per crate\ncargo bloat --release -n 20          # 20 largest functions\ncargo +nightly udeps --workspace     # Find unused dependencies\ncargo machete                        # Fast unused dep detection\ncargo expand --lib module::name      # See macro expansions\ncargo msrv find                      # Discover minimum Rust version\ncargo clippy --fix --workspace --allow-dirty  # Auto-fix lint warnings\n\n# ─── Compile-Time Optimization ───\nexport RUSTC_WRAPPER=sccache         # Shared compilation cache\nsccache --show-stats                 # Cache hit statistics\ncargo nextest run                    # Faster test runner\ncargo nextest run --retries 2        # Retry flaky tests\n\n# ─── Platform Engineering ───\ncargo check --target thumbv7em-none-eabihf   # Verify no_std builds\ncargo build --target x86_64-pc-windows-gnu   # Cross-compile to Windows\ncargo xwin build --target x86_64-pc-windows-msvc  # MSVC ABI cross-compile\ncfg!(target_os = \"linux\")                    # Compile-time cfg (evaluates to bool)\n\n# ─── Release ───\ncargo release patch --dry-run        # Preview release\ncargo release patch --execute        # Bump, commit, tag, publish\ncargo dist plan                      # Preview distribution artifacts\n```\n\n### Decision Table: Which Tool When\n\n| Goal | Tool | When to Use |\n|------|------|-------------|\n| Embed git hash / build info | `build.rs` | Binary needs traceability |\n| Compile C code with Rust | `cc` crate in `build.rs` | FFI to small C libraries |\n| Generate code from schemas | `prost-build` / `tonic-build` | Protobuf, gRPC, FlatBuffers |\n| Link system library | `pkg-config` in `build.rs` | OpenSSL, libpci, systemd |\n| Static Linux binary | `--target x86_64-unknown-linux-musl` | Container/cloud deployment |\n| Target old glibc | `cargo-zigbuild` | RHEL 7, CentOS 7 compatibility |\n| ARM server binary | `cross` or `cargo-zigbuild` | Graviton/Ampere deployment |\n| Statistical benchmarks | Criterion.rs | Performance regression detection |\n| Quick perf check | Divan | Development-time profiling |\n| Find hot spots | `cargo flamegraph` / `perf` | After benchmark identifies slow code |\n| Line/branch coverage | `cargo-llvm-cov` | CI coverage gates, gap analysis |\n| Quick coverage check | `cargo-tarpaulin` | Local development |\n| Rust UB detection | Miri | Pure-Rust `unsafe` code |\n| C FFI memory safety | Valgrind memcheck | Mixed Rust/C codebases |\n| Data race detection | TSan or Miri | Concurrent `unsafe` code |\n| Buffer overflow detection | ASan | `unsafe` pointer arithmetic |\n| Leak detection | Valgrind or LSan | Long-running services |\n| Local CI equivalent | `cargo-make` | Developer workflow automation |\n| Pre-commit checks | `cargo-husky` or git hooks | Catch issues before push |\n| Automated releases | `cargo-release` + `cargo-dist` | Version management + distribution |\n| Dependency auditing | `cargo-audit` / `cargo-deny` | Supply chain security |\n| License compliance | `cargo-deny` (licenses) | Commercial / enterprise projects |\n| Supply chain trust | `cargo-vet` | High-security environments |\n| Find outdated deps | `cargo-outdated` | Scheduled maintenance |\n| Detect breaking changes | `cargo-semver-checks` | Library crate publishing |\n| Dependency tree analysis | `cargo tree --duplicates` | Dedup and trim dep graph |\n| Binary size analysis | `cargo-bloat` | Size-constrained deployments |\n| Find unused deps | `cargo-udeps` / `cargo-machete` | Trim compile time and size |\n| LTO tuning | `lto = true` or `\"thin\"` | Release binary optimization |\n| Size-optimized binary | `opt-level = \"z\"` + `strip = true` | Embedded / WASM / containers |\n| Unsafe usage audit | `cargo-geiger` | Security policy enforcement |\n| Macro debugging | `cargo-expand` | Derive / macro_rules debugging |\n| Faster linking | `mold` linker | Developer inner loop |\n| Compilation cache | `sccache` | CI and local build speed |\n| Faster tests | `cargo-nextest` | CI and local test speed |\n| MSRV compliance | `cargo-msrv` | Library publishing |\n| `no_std` library | `#![no_std]` + `default-features = false` | Embedded, UEFI, WASM |\n| Windows cross-compile | `cargo-xwin` / MinGW | Linux → Windows builds |\n| Platform abstraction | `#[cfg]` + trait pattern | Multi-OS codebases |\n| Windows API calls | `windows-sys` / `windows` crate | Native Windows functionality |\n| End-to-end timing | `hyperfine` | Whole-binary benchmarks, before/after comparison |\n| Property-based testing | `proptest` | Edge case discovery, parser robustness |\n| Snapshot testing | `insta` | Large structured output verification |\n| Coverage-guided fuzzing | `cargo-fuzz` | Crash discovery in parsers |\n| Concurrency model checking | `loom` | Lock-free data structures, atomic ordering |\n| Feature combination testing | `cargo-hack` | Crates with multiple `#[cfg]` features |\n| Fast UB checks (near-native) | `cargo-careful` | CI safety gate, lighter than Miri |\n| Auto-rebuild on save | `cargo-watch` | Developer inner loop, tight feedback |\n| Workspace documentation | `cargo doc` + rustdoc | API discovery, onboarding, doc-link CI |\n| Reproducible builds | `--locked` + `SOURCE_DATE_EPOCH` | Release integrity verification |\n| CI cache tuning | `Swatinem/rust-cache@v2` | Build time reduction (cold → cached) |\n| Workspace lint policy | `[workspace.lints]` in Cargo.toml | Consistent Clippy/compiler lints across all crates |\n| Auto-fix lint warnings | `cargo clippy --fix` | Automated cleanup of trivial issues |\n\n### Further Reading\n\n| Topic | Resource |\n|-------|----------|\n| Cargo build scripts | [Cargo Book — Build Scripts](https://doc.rust-lang.org/cargo/reference/build-scripts.html) |\n| Cross-compilation | [Rust Cross-Compilation](https://rust-lang.github.io/rustup/cross-compilation.html) |\n| `cross` tool | [cross-rs/cross](https://github.com/cross-rs/cross) |\n| `cargo-zigbuild` | [cargo-zigbuild docs](https://github.com/rust-cross/cargo-zigbuild) |\n| Criterion.rs | [Criterion User Guide](https://bheisler.github.io/criterion.rs/book/) |\n| Divan | [Divan docs](https://github.com/nvzqz/divan) |\n| `cargo-llvm-cov` | [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) |\n| `cargo-tarpaulin` | [tarpaulin docs](https://github.com/xd009642/tarpaulin) |\n| Miri | [Miri GitHub](https://github.com/rust-lang/miri) |\n| Sanitizers in Rust | [rustc Sanitizer docs](https://doc.rust-lang.org/nightly/unstable-book/compiler-flags/sanitizer.html) |\n| `cargo-make` | [cargo-make book](https://sagiegurari.github.io/cargo-make/) |\n| `cargo-release` | [cargo-release docs](https://github.com/crate-ci/cargo-release) |\n| `cargo-dist` | [cargo-dist docs](https://axodotdev.github.io/cargo-dist/book/) |\n| Profile-guided optimization | [Rust PGO guide](https://doc.rust-lang.org/rustc/profile-guided-optimization.html) |\n| Flamegraphs | [cargo-flamegraph](https://github.com/flamegraph-rs/flamegraph) |\n| `cargo-deny` | [cargo-deny docs](https://embarkstudios.github.io/cargo-deny/) |\n| `cargo-vet` | [cargo-vet docs](https://mozilla.github.io/cargo-vet/) |\n| `cargo-audit` | [cargo-audit](https://github.com/rustsec/rustsec/tree/main/cargo-audit) |\n| `cargo-bloat` | [cargo-bloat](https://github.com/RazrFalcon/cargo-bloat) |\n| `cargo-udeps` | [cargo-udeps](https://github.com/est31/cargo-udeps) |\n| `cargo-geiger` | [cargo-geiger](https://github.com/geiger-rs/cargo-geiger) |\n| `cargo-semver-checks` | [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks) |\n| `cargo-nextest` | [nextest docs](https://nexte.st/) |\n| `sccache` | [sccache](https://github.com/mozilla/sccache) |\n| `mold` linker | [mold](https://github.com/rui314/mold) |\n| `cargo-msrv` | [cargo-msrv](https://github.com/foresterre/cargo-msrv) |\n| LTO | [rustc Codegen Options](https://doc.rust-lang.org/rustc/codegen-options/index.html) |\n| Cargo Profiles | [Cargo Book — Profiles](https://doc.rust-lang.org/cargo/reference/profiles.html) |\n| `no_std` | [Rust Embedded Book](https://docs.rust-embedded.org/book/) |\n| `windows-sys` crate | [windows-rs](https://github.com/microsoft/windows-rs) |\n| `cargo-xwin` | [cargo-xwin docs](https://github.com/rust-cross/cargo-xwin) |\n| `cargo-hack` | [cargo-hack](https://github.com/taiki-e/cargo-hack) |\n| `cargo-careful` | [cargo-careful](https://github.com/RalfJung/cargo-careful) |\n| `cargo-watch` | [cargo-watch](https://github.com/watchexec/cargo-watch) |\n| Rust CI cache | [Swatinem/rust-cache](https://github.com/Swatinem/rust-cache) |\n| Rustdoc book | [Rustdoc Book](https://doc.rust-lang.org/rustdoc/) |\n| Conditional compilation | [Rust Reference — cfg](https://doc.rust-lang.org/reference/conditional-compilation.html) |\n| Embedded Rust | [Awesome Embedded Rust](https://github.com/rust-embedded/awesome-embedded-rust) |\n| `hyperfine` | [hyperfine](https://github.com/sharkdp/hyperfine) |\n| `proptest` | [proptest](https://github.com/proptest-rs/proptest) |\n| `insta` | [insta snapshot testing](https://insta.rs/) |\n| `cargo-fuzz` | [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) |\n| `loom` | [loom concurrency testing](https://github.com/tokio-rs/loom) |\n\n---\n\n*Generated as a companion reference — a companion to Rust Patterns and\nType-Driven Correctness.*\n\n*Version 1.3 — Added cargo-hack, cargo-careful, cargo-watch, cargo doc,\nreproducible builds, CI caching strategies, capstone exercise, and chapter\ndependency diagram for completeness.*\n",
+  "contentPlain": "Quick Reference Card Cheat Sheet: Commands at a Glance Decision Table: Which Tool When | Goal | Tool | When to Use | |------|------|-------------| | Embed git hash / build info | build.rs | Binary needs traceability | | Compile C code with Rust | cc crate in build.rs | FFI to small C libraries | | Generate code from schemas | prost-build / tonic-build | Protobuf, gRPC, FlatBuffers | | Link system library | pkg-config in build.rs | OpenSSL, libpci, systemd | | Static Linux binary | --target x8664-unknown-linux-musl | Container/cloud deployment | | Target old glibc | cargo-zigbuild | RHEL 7, CentOS 7 compatibility | | ARM server binary | cross or cargo-zigbuild | Graviton/Ampere deployment | | Statistical benchmarks | Criterion.rs | Performance regression detection | | Quick perf check | Divan | Development-time profiling | | Find hot spots | cargo flamegraph / perf | After benchmark identifies slow code | | Line/branch coverage | cargo-llvm-cov | CI coverage gates, gap analysis | | Quick coverage check | cargo-tarpaulin | Local development | | Rust UB detection | Miri | Pure-Rust unsafe code | | C FFI memory safety | Valgrind memcheck | Mixed Rust/C codebases | | Data race detection | TSan or Miri | Concurrent unsafe code | | Buffer overflow detection | ASan | unsafe pointer arithmetic | | Leak detection | Valgrind or LSan | Long-running services | | Local CI equivalent | cargo-make | Developer workflow automation | | Pre-commit checks | cargo-husky or git hooks | Catch issues before push | | Automated releases | cargo-release + cargo-dist | Version management + distribution | | Dependency auditing | cargo-audit / cargo-deny | Supply chain security | | License compliance | cargo-deny (licenses) | Commercial / enterprise projects | | Supply chain trust | cargo-vet | High-security environments | | Find outdated deps | cargo-outdated | Scheduled maintenance | | Detect breaking changes | cargo-semver-checks | Library crate publishing | | Dependency tree analysis | cargo tree --duplicates | Dedup and trim dep graph | | Binary size analysis | cargo-bloat | Size-constrained deployments | | Find unused deps | cargo-udeps / cargo-machete | Trim compile time and size | | LTO tuning | lto = true or \"thin\" | Release binary optimization | | Size-optimized binary | opt-level = \"z\" + strip = true | Embedded / WASM / containers | | Unsafe usage audit | cargo-geiger | Security policy enforcement | | Macro debugging | cargo-expand | Derive / macrorules debugging | | Faster linking | mold linker | Developer inner loop | | Compilation cache | sccache | CI and local build speed | | Faster tests | cargo-nextest | CI and local test speed | | MSRV compliance | cargo-msrv | Library publishing | | nostd library | #![nostd] + default-features = false | Embedded, UEFI, WASM | | Windows cross-compile | cargo-xwin / MinGW | Linux → Windows builds | | Platform abstraction | #[cfg] + trait pattern | Multi-OS codebases | | Windows API calls | windows-sys / windows crate | Native Windows functionality | | End-to-end timing | hyperfine | Whole-binary benchmarks, before/after comparison | | Property-based testing | proptest | Edge case discovery, parser robustness | | Snapshot testing | insta | Large structured output verification | | Coverage-guided fuzzing | cargo-fuzz | Crash discovery in parsers | | Concurrency model checking | loom | Lock-free data structures, atomic ordering | | Feature combination testing | cargo-hack | Crates with multiple #[cfg] features | | Fast UB checks (near-native) | cargo-careful | CI safety gate, lighter than Miri | | Auto-rebuild on save | cargo-watch | Developer inner loop, tight feedback | | Workspace documentation | cargo doc + rustdoc | API discovery, onboarding, doc-link CI | | Reproducible builds | --locked + SOURCEDATEEPOCH | Release integrity verification | | CI cache tuning | Swatinem/rust-cache@v2 | Build time reduction (cold → cached) | | Workspace lint policy | [workspace.lints] in Cargo.toml | Consistent Clippy/compiler lints across all crates | | Auto-fix lint warnings | cargo clippy --fix | Automated cleanup of trivial issues | Further Reading | Topic | Resource | |-------|----------| | Cargo build scripts | Cargo Book — Build Scripts | | Cross-compilation | Rust Cross-Compilation | | cross tool | cross-rs/cross | | cargo-zigbuild | cargo-zigbuild docs | | Criterion.rs | Criterion User Guide | | Divan | Divan docs | | cargo-llvm-cov | cargo-llvm-cov | | cargo-tarpaulin | tarpaulin docs | | Miri | Miri GitHub | | Sanitizers in Rust | rustc Sanitizer docs | | cargo-make | cargo-make book | | cargo-release | cargo-release docs | | cargo-dist | cargo-dist docs | | Profile-guided optimization | Rust PGO guide | | Flamegraphs | cargo-flamegraph | | cargo-deny | cargo-deny docs | | cargo-vet | cargo-vet docs | | cargo-audit | cargo-audit | | cargo-bloat | cargo-bloat | | cargo-udeps | cargo-udeps | | cargo-geiger | cargo-geiger | | cargo-semver-checks | cargo-semver-checks | | cargo-nextest | nextest docs | | sccache | sccache | | mold linker | mold | | cargo-msrv | cargo-msrv | | LTO | rustc Codegen Options | | Cargo Profiles | Cargo Book — Profiles | | nostd | Rust Embedded Book | | windows-sys crate | windows-rs | | cargo-xwin | cargo-xwin docs | | cargo-hack | cargo-hack | | cargo-careful | cargo-careful | | cargo-watch | cargo-watch | | Rust CI cache | Swatinem/rust-cache | | Rustdoc book | Rustdoc Book | | Conditional compilation | Rust Reference — cfg | | Embedded Rust | Awesome Embedded Rust | | hyperfine | hyperfine | | proptest | proptest | | insta | insta snapshot testing | | cargo-fuzz | cargo-fuzz | | loom | loom concurrency testing | --- Generated as a companion reference — a companion to Rust Patterns and Type-Driven Correctness. Version 1.3 — Added cargo-hack, cargo-careful, cargo-watch, cargo doc, reproducible builds, CI caching strategies, capstone exercise, and chapter dependency diagram for completeness.",
+  "contentType": "reference",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "unknown",
+  "excerpt": "cargo build                          # Compiles build.rs first, then crate",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://doc.rust-lang.org/cargo/reference/build-scripts.html",
+    "https://rust-lang.github.io/rustup/cross-compilation.html",
+    "https://github.com/cross-rs/cross",
+    "https://github.com/rust-cross/cargo-zigbuild",
+    "https://bheisler.github.io/criterion.rs/book/",
+    "https://github.com/nvzqz/divan",
+    "https://github.com/taiki-e/cargo-llvm-cov",
+    "https://github.com/xd009642/tarpaulin",
+    "https://github.com/rust-lang/miri",
+    "https://doc.rust-lang.org/nightly/unstable-book/compiler-flags/sanitizer.html",
+    "https://sagiegurari.github.io/cargo-make/",
+    "https://github.com/crate-ci/cargo-release",
+    "https://axodotdev.github.io/cargo-dist/book/",
+    "https://doc.rust-lang.org/rustc/profile-guided-optimization.html",
+    "https://github.com/flamegraph-rs/flamegraph",
+    "https://embarkstudios.github.io/cargo-deny/",
+    "https://mozilla.github.io/cargo-vet/",
+    "https://github.com/rustsec/rustsec/tree/main/cargo-audit",
+    "https://github.com/RazrFalcon/cargo-bloat",
+    "https://github.com/est31/cargo-udeps",
+    "https://github.com/geiger-rs/cargo-geiger",
+    "https://github.com/obi1kenobi/cargo-semver-checks",
+    "https://nexte.st/",
+    "https://github.com/mozilla/sccache",
+    "https://github.com/rui314/mold",
+    "https://github.com/foresterre/cargo-msrv",
+    "https://doc.rust-lang.org/rustc/codegen-options/index.html",
+    "https://doc.rust-lang.org/cargo/reference/profiles.html",
+    "https://docs.rust-embedded.org/book/",
+    "https://github.com/microsoft/windows-rs",
+    "https://github.com/rust-cross/cargo-xwin",
+    "https://github.com/taiki-e/cargo-hack",
+    "https://github.com/RalfJung/cargo-careful",
+    "https://github.com/watchexec/cargo-watch",
+    "https://github.com/Swatinem/rust-cache",
+    "https://doc.rust-lang.org/rustdoc/",
+    "https://doc.rust-lang.org/reference/conditional-compilation.html",
+    "https://github.com/rust-embedded/awesome-embedded-rust",
+    "https://github.com/sharkdp/hyperfine",
+    "https://github.com/proptest-rs/proptest",
+    "https://insta.rs/",
+    "https://github.com/rust-fuzz/cargo-fuzz",
+    "https://github.com/tokio-rs/loom"
+  ],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "quick-reference-card",
+      "text": "Quick Reference Card"
+    },
+    {
+      "depth": 3,
+      "slug": "cheat-sheet-commands-at-a-glance",
+      "text": "Cheat Sheet: Commands at a Glance"
+    },
+    {
+      "depth": 1,
+      "slug": "-build-scripts-",
+      "text": "─── Build Scripts ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-cross-compilation-",
+      "text": "─── Cross-Compilation ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-benchmarking-",
+      "text": "─── Benchmarking ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-coverage-",
+      "text": "─── Coverage ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-safety-verification-",
+      "text": "─── Safety Verification ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-audit--supply-chain-",
+      "text": "─── Audit & Supply Chain ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-binary-optimization-",
+      "text": "─── Binary Optimization ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-compile-time-optimization-",
+      "text": "─── Compile-Time Optimization ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-platform-engineering-",
+      "text": "─── Platform Engineering ───"
+    },
+    {
+      "depth": 1,
+      "slug": "-release-",
+      "text": "─── Release ───"
+    },
+    {
+      "depth": 3,
+      "slug": "decision-table-which-tool-when",
+      "text": "Decision Table: Which Tool When"
+    },
+    {
+      "depth": 3,
+      "slug": "further-reading",
+      "text": "Further Reading"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 14,
+  "partTitle": "Part IV — Integrate",
+  "pathSlug": "engineering",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 5,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "cheat-sheet-commands-at-a-glance",
+      "text": "Cheat Sheet: Commands at a Glance"
+    },
+    {
+      "depth": 3,
+      "slug": "decision-table-which-tool-when",
+      "text": "Decision Table: Which Tool When"
+    },
+    {
+      "depth": 3,
+      "slug": "further-reading",
+      "text": "Further Reading"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "engineering-book/src/ch13-quick-reference-card.md",
+  "summaryLabel": "13. Quick Reference Card",
+  "title": "Quick Reference Card",
+  "titleRaw": "Quick Reference Card",
+  "totalCodeBlockCount": 2,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 1004
+}

@@ -1,0 +1,202 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch05-2-collections-vec-hashmap-and-iterators",
+  "chapterSlug": "ch05-2-collections-vec-hashmap-and-iterators",
+  "codeLanguages": [
+    "csharp",
+    "rust"
+  ],
+  "content": "## `Vec<T>` vs `List<T>`\n\n> **What you'll learn:** `Vec<T>` vs `List<T>`, `HashMap` vs `Dictionary`, safe access patterns\n> (why Rust returns `Option` instead of throwing), and the ownership implications of collections.\n>\n> **Difficulty:** 🟢 Beginner\n\n`Vec<T>` is Rust's equivalent to C#'s `List<T>`, but with ownership semantics.\n\n### C# `List<T>`\n```csharp\n// C# List<T> - Reference type, heap allocated\nvar numbers = new List<int>();\nnumbers.Add(1);\nnumbers.Add(2);\nnumbers.Add(3);\n\n// Pass to method - reference is copied\nProcessList(numbers);\nConsole.WriteLine(numbers.Count);  // Still accessible\n\nvoid ProcessList(List<int> list)\n{\n    list.Add(4);  // Modifies original list\n    Console.WriteLine($\"Count in method: {list.Count}\");\n}\n```\n\n### Rust `Vec<T>`\n```rust\n// Rust Vec<T> - Owned type, heap allocated\nlet mut numbers = Vec::new();\nnumbers.push(1);\nnumbers.push(2);\nnumbers.push(3);\n\n// Method that takes ownership\nprocess_vec(numbers);\n// println!(\"{:?}\", numbers);  // ❌ Error: numbers was moved\n\n// Method that borrows\nlet mut numbers = vec![1, 2, 3];  // vec! macro for convenience\nprocess_vec_borrowed(&mut numbers);\nprintln!(\"{:?}\", numbers);  // ✅ Still accessible\n\nfn process_vec(mut vec: Vec<i32>) {  // Takes ownership\n    vec.push(4);\n    println!(\"Count in method: {}\", vec.len());\n    // vec is dropped here\n}\n\nfn process_vec_borrowed(vec: &mut Vec<i32>) {  // Borrows mutably\n    vec.push(4);\n    println!(\"Count in method: {}\", vec.len());\n}\n```\n\n### Creating and Initializing Vectors\n```csharp\n// C# List initialization\nvar numbers = new List<int> { 1, 2, 3, 4, 5 };\nvar empty = new List<int>();\nvar sized = new List<int>(10);  // Initial capacity\n\n// From other collections\nvar fromArray = new List<int>(new[] { 1, 2, 3 });\n```\n\n```rust\n// Rust Vec initialization\nlet numbers = vec![1, 2, 3, 4, 5];  // vec! macro\nlet empty: Vec<i32> = Vec::new();   // Type annotation needed for empty\nlet sized = Vec::with_capacity(10); // Pre-allocate capacity\n\n// From iterator\nlet from_range: Vec<i32> = (1..=5).collect();\nlet from_array = vec![1, 2, 3];\n```\n\n### Common Operations Comparison\n```csharp\n// C# List operations\nvar list = new List<int> { 1, 2, 3 };\n\nlist.Add(4);                    // Add element\nlist.Insert(0, 0);              // Insert at index\nlist.Remove(2);                 // Remove first occurrence\nlist.RemoveAt(1);               // Remove at index\nlist.Clear();                   // Remove all\n\nint first = list[0];            // Index access\nint count = list.Count;         // Get count\nbool contains = list.Contains(3); // Check if contains\n```\n\n```rust\n// Rust Vec operations\nlet mut vec = vec![1, 2, 3];\n\nvec.push(4);                    // Add element\nvec.insert(0, 0);               // Insert at index\nvec.retain(|&x| x != 2);        // Remove elements (functional style)\nvec.remove(1);                  // Remove at index\nvec.clear();                    // Remove all\n\nlet first = vec[0];             // Index access (panics if out of bounds)\nlet safe_first = vec.get(0);    // Safe access, returns Option<&T>\nlet count = vec.len();          // Get count\nlet contains = vec.contains(&3); // Check if contains\n```\n\n### Safe Access Patterns\n```csharp\n// C# - Exception-based bounds checking\npublic int SafeAccess(List<int> list, int index)\n{\n    try\n    {\n        return list[index];\n    }\n    catch (ArgumentOutOfRangeException)\n    {\n        return -1;  // Default value\n    }\n}\n```\n\n```rust\n// Rust - Option-based safe access\nfn safe_access(vec: &Vec<i32>, index: usize) -> Option<i32> {\n    vec.get(index).copied()  // Returns Option<i32>\n}\n\nfn main() {\n    let vec = vec![1, 2, 3];\n    \n    // Safe access patterns\n    match vec.get(10) {\n        Some(value) => println!(\"Value: {}\", value),\n        None => println!(\"Index out of bounds\"),\n    }\n    \n    // Or with unwrap_or\n    let value = vec.get(10).copied().unwrap_or(-1);\n    println!(\"Value: {}\", value);\n}\n```\n\n***\n\n## HashMap vs Dictionary\n\nHashMap is Rust's equivalent to C#'s `Dictionary<K,V>`.\n\n### C# Dictionary\n```csharp\n// C# Dictionary<TKey, TValue>\nvar scores = new Dictionary<string, int>\n{\n    [\"Alice\"] = 100,\n    [\"Bob\"] = 85,\n    [\"Charlie\"] = 92\n};\n\n// Add/Update\nscores[\"Dave\"] = 78;\nscores[\"Alice\"] = 105;  // Update existing\n\n// Safe access\nif (scores.TryGetValue(\"Eve\", out int score))\n{\n    Console.WriteLine($\"Eve's score: {score}\");\n}\nelse\n{\n    Console.WriteLine(\"Eve not found\");\n}\n\n// Iteration\nforeach (var kvp in scores)\n{\n    Console.WriteLine($\"{kvp.Key}: {kvp.Value}\");\n}\n```\n\n### Rust HashMap\n```rust\nuse std::collections::HashMap;\n\n// Create and initialize HashMap\nlet mut scores = HashMap::new();\nscores.insert(\"Alice\".to_string(), 100);\nscores.insert(\"Bob\".to_string(), 85);\nscores.insert(\"Charlie\".to_string(), 92);\n\n// Or use from iterator\nlet scores: HashMap<String, i32> = [\n    (\"Alice\".to_string(), 100),\n    (\"Bob\".to_string(), 85),\n    (\"Charlie\".to_string(), 92),\n].into_iter().collect();\n\n// Add/Update\nlet mut scores = scores;  // Make mutable\nscores.insert(\"Dave\".to_string(), 78);\nscores.insert(\"Alice\".to_string(), 105);  // Update existing\n\n// Safe access\nmatch scores.get(\"Eve\") {\n    Some(score) => println!(\"Eve's score: {}\", score),\n    None => println!(\"Eve not found\"),\n}\n\n// Iteration\nfor (name, score) in &scores {\n    println!(\"{}: {}\", name, score);\n}\n```\n\n### HashMap Operations\n```csharp\n// C# Dictionary operations\nvar dict = new Dictionary<string, int>();\n\ndict[\"key\"] = 42;                    // Insert/update\nbool exists = dict.ContainsKey(\"key\"); // Check existence\nbool removed = dict.Remove(\"key\");    // Remove\ndict.Clear();                        // Clear all\n\n// Get with default\nint value = dict.GetValueOrDefault(\"missing\", 0);\n```\n\n```rust\nuse std::collections::HashMap;\n\n// Rust HashMap operations\nlet mut map = HashMap::new();\n\nmap.insert(\"key\".to_string(), 42);   // Insert/update\nlet exists = map.contains_key(\"key\"); // Check existence\nlet removed = map.remove(\"key\");      // Remove, returns Option<V>\nmap.clear();                         // Clear all\n\n// Entry API for advanced operations\nlet mut map = HashMap::new();\nmap.entry(\"key\".to_string()).or_insert(42);  // Insert if not exists\nmap.entry(\"key\".to_string()).and_modify(|v| *v += 1); // Modify if exists\n\n// Get with default\nlet value = map.get(\"missing\").copied().unwrap_or(0);\n```\n\n### Ownership with HashMap Keys and Values\n```rust\n// Understanding ownership with HashMap\nfn ownership_example() {\n    let mut map = HashMap::new();\n    \n    // String keys and values are moved into the map\n    let key = String::from(\"name\");\n    let value = String::from(\"Alice\");\n    \n    map.insert(key, value);\n    // println!(\"{}\", key);   // ❌ Error: key was moved\n    // println!(\"{}\", value); // ❌ Error: value was moved\n    \n    // Access via references\n    if let Some(name) = map.get(\"name\") {\n        println!(\"Name: {}\", name);  // Borrowing the value\n    }\n}\n\n// Using &str keys (no ownership transfer)\nfn string_slice_keys() {\n    let mut map = HashMap::new();\n    \n    map.insert(\"name\", \"Alice\");     // &str keys and values\n    map.insert(\"age\", \"30\");\n    \n    // No ownership issues with string literals\n    println!(\"Name exists: {}\", map.contains_key(\"name\"));\n}\n```\n\n***\n\n## Working with Collections\n\n### Iteration Patterns\n```csharp\n// C# iteration patterns\nvar numbers = new List<int> { 1, 2, 3, 4, 5 };\n\n// For loop with index\nfor (int i = 0; i < numbers.Count; i++)\n{\n    Console.WriteLine($\"Index {i}: {numbers[i]}\");\n}\n\n// Foreach loop\nforeach (int num in numbers)\n{\n    Console.WriteLine(num);\n}\n\n// LINQ methods\nvar doubled = numbers.Select(x => x * 2).ToList();\nvar evens = numbers.Where(x => x % 2 == 0).ToList();\n```\n\n```rust\n// Rust iteration patterns\nlet numbers = vec![1, 2, 3, 4, 5];\n\n// For loop with index\nfor (i, num) in numbers.iter().enumerate() {\n    println!(\"Index {}: {}\", i, num);\n}\n\n// For loop over values\nfor num in &numbers {  // Borrow each element\n    println!(\"{}\", num);\n}\n\n// Iterator methods (like LINQ)\nlet doubled: Vec<i32> = numbers.iter().map(|x| x * 2).collect();\nlet evens: Vec<i32> = numbers.iter().filter(|&x| x % 2 == 0).cloned().collect();\n\n// Or more efficiently, consuming iterator\nlet doubled: Vec<i32> = numbers.into_iter().map(|x| x * 2).collect();\n```\n\n### Iterator vs IntoIterator vs Iter\n```rust\n// Understanding different iteration methods\nfn iteration_methods() {\n    let vec = vec![1, 2, 3, 4, 5];\n    \n    // 1. iter() - borrows elements (&T)\n    for item in vec.iter() {\n        println!(\"{}\", item);  // item is &i32\n    }\n    // vec is still usable here\n    \n    // 2. into_iter() - takes ownership (T)\n    for item in vec.into_iter() {\n        println!(\"{}\", item);  // item is i32\n    }\n    // vec is no longer usable here\n    \n    let mut vec = vec![1, 2, 3, 4, 5];\n    \n    // 3. iter_mut() - mutable borrows (&mut T)\n    for item in vec.iter_mut() {\n        *item *= 2;  // item is &mut i32\n    }\n    println!(\"{:?}\", vec);  // [2, 4, 6, 8, 10]\n}\n```\n\n### Collecting Results\n```csharp\n// C# - Processing collections with potential errors\npublic List<int> ParseNumbers(List<string> inputs)\n{\n    var results = new List<int>();\n    foreach (string input in inputs)\n    {\n        if (int.TryParse(input, out int result))\n        {\n            results.Add(result);\n        }\n        // Silently skip invalid inputs\n    }\n    return results;\n}\n```\n\n```rust\n// Rust - Explicit error handling with collect\nfn parse_numbers(inputs: Vec<String>) -> Result<Vec<i32>, std::num::ParseIntError> {\n    inputs.into_iter()\n        .map(|s| s.parse::<i32>())  // Returns Result<i32, ParseIntError>\n        .collect()                  // Collects into Result<Vec<i32>, ParseIntError>\n}\n\n// Alternative: Filter out errors\nfn parse_numbers_filter(inputs: Vec<String>) -> Vec<i32> {\n    inputs.into_iter()\n        .filter_map(|s| s.parse::<i32>().ok())  // Keep only Ok values\n        .collect()\n}\n\nfn main() {\n    let inputs = vec![\"1\".to_string(), \"2\".to_string(), \"invalid\".to_string(), \"4\".to_string()];\n    \n    // Version that fails on first error\n    match parse_numbers(inputs.clone()) {\n        Ok(numbers) => println!(\"All parsed: {:?}\", numbers),\n        Err(error) => println!(\"Parse error: {}\", error),\n    }\n    \n    // Version that skips errors\n    let numbers = parse_numbers_filter(inputs);\n    println!(\"Successfully parsed: {:?}\", numbers);  // [1, 2, 4]\n}\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: LINQ to Iterators</strong> (click to expand)</summary>\n\nTranslate this C# LINQ query to idiomatic Rust iterators:\n\n```csharp\nvar result = students\n    .Where(s => s.Grade >= 90)\n    .OrderByDescending(s => s.Grade)\n    .Select(s => $\"{s.Name}: {s.Grade}\")\n    .Take(3)\n    .ToList();\n```\n\nUse this struct:\n```rust\nstruct Student { name: String, grade: u32 }\n```\n\nReturn a `Vec<String>` of the top 3 students with grade ≥ 90, formatted as `\"Name: Grade\"`.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\n#[derive(Debug)]\nstruct Student { name: String, grade: u32 }\n\nfn top_students(students: &mut [Student]) -> Vec<String> {\n    students.sort_by(|a, b| b.grade.cmp(&a.grade)); // sort descending\n    students.iter()\n        .filter(|s| s.grade >= 90)\n        .take(3)\n        .map(|s| format!(\"{}: {}\", s.name, s.grade))\n        .collect()\n}\n\nfn main() {\n    let mut students = vec![\n        Student { name: \"Alice\".into(), grade: 95 },\n        Student { name: \"Bob\".into(), grade: 88 },\n        Student { name: \"Carol\".into(), grade: 92 },\n        Student { name: \"Dave\".into(), grade: 97 },\n        Student { name: \"Eve\".into(), grade: 91 },\n    ];\n    let result = top_students(&mut students);\n    assert_eq!(result, vec![\"Dave: 97\", \"Alice: 95\", \"Carol: 92\"]);\n    println!(\"{result:?}\");\n}\n```\n\n**Key difference from C#**: Rust iterators are lazy (like LINQ), but `.sort_by()` is eager and in-place — there's no lazy `OrderBy`. You sort first, then chain lazy operations.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Vec vs List What you'll learn: Vec vs List , HashMap vs Dictionary, safe access patterns (why Rust returns Option instead of throwing), and the ownership implications of collections. Difficulty: 🟢 Beginner Vec is Rust's equivalent to C#'s List , but with ownership semantics. C# List Rust Vec Creating and Initializing Vectors Common Operations Comparison Safe Access Patterns HashMap vs Dictionary HashMap is Rust's equivalent to C#'s Dictionary . C# Dictionary Rust HashMap HashMap Operations Ownership with HashMap Keys and Values Working with Collections Iteration Patterns Iterator vs IntoIterator vs Iter Collecting Results --- Exercises 🏋️ Exercise: LINQ to Iterators (click to expand) Translate this C# LINQ query to idiomatic Rust iterators: Use this struct: Return a Vec of the top 3 students with grade ≥ 90, formatted as \"Name: Grade\". 🔑 Solution Key difference from C#: Rust iterators are lazy (like LINQ), but .sortby() is eager and in-place — there's no lazy OrderBy. You sort first, then chain lazy operations.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "vect-vs-listt",
+      "text": "Vec<T> vs List<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "c-listt",
+      "text": "C# List<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-vect",
+      "text": "Rust Vec<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-and-initializing-vectors",
+      "text": "Creating and Initializing Vectors"
+    },
+    {
+      "depth": 3,
+      "slug": "common-operations-comparison",
+      "text": "Common Operations Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "safe-access-patterns",
+      "text": "Safe Access Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "hashmap-vs-dictionary",
+      "text": "HashMap vs Dictionary"
+    },
+    {
+      "depth": 3,
+      "slug": "c-dictionary",
+      "text": "C# Dictionary"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-hashmap",
+      "text": "Rust HashMap"
+    },
+    {
+      "depth": 3,
+      "slug": "hashmap-operations",
+      "text": "HashMap Operations"
+    },
+    {
+      "depth": 3,
+      "slug": "ownership-with-hashmap-keys-and-values",
+      "text": "Ownership with HashMap Keys and Values"
+    },
+    {
+      "depth": 2,
+      "slug": "working-with-collections",
+      "text": "Working with Collections"
+    },
+    {
+      "depth": 3,
+      "slug": "iteration-patterns",
+      "text": "Iteration Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "iterator-vs-intoiterator-vs-iter",
+      "text": "Iterator vs IntoIterator vs Iter"
+    },
+    {
+      "depth": 3,
+      "slug": "collecting-results",
+      "text": "Collecting Results"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 10,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 12,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "vect-vs-listt",
+      "text": "Vec<T> vs List<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "c-listt",
+      "text": "C# List<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-vect",
+      "text": "Rust Vec<T>"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-and-initializing-vectors",
+      "text": "Creating and Initializing Vectors"
+    },
+    {
+      "depth": 3,
+      "slug": "common-operations-comparison",
+      "text": "Common Operations Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "safe-access-patterns",
+      "text": "Safe Access Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "hashmap-vs-dictionary",
+      "text": "HashMap vs Dictionary"
+    },
+    {
+      "depth": 3,
+      "slug": "c-dictionary",
+      "text": "C# Dictionary"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-hashmap",
+      "text": "Rust HashMap"
+    },
+    {
+      "depth": 3,
+      "slug": "hashmap-operations",
+      "text": "HashMap Operations"
+    },
+    {
+      "depth": 3,
+      "slug": "ownership-with-hashmap-keys-and-values",
+      "text": "Ownership with HashMap Keys and Values"
+    },
+    {
+      "depth": 2,
+      "slug": "working-with-collections",
+      "text": "Working with Collections"
+    },
+    {
+      "depth": 3,
+      "slug": "iteration-patterns",
+      "text": "Iteration Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "iterator-vs-intoiterator-vs-iter",
+      "text": "Iterator vs IntoIterator vs Iter"
+    },
+    {
+      "depth": 3,
+      "slug": "collecting-results",
+      "text": "Collecting Results"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch05-2-collections-vec-hashmap-and-iterators.md",
+  "summaryLabel": "Collections — Vec, HashMap, and Iterators",
+  "title": "Vec<T> vs List<T>",
+  "titleRaw": "Vec<T> vs List<T>",
+  "totalCodeBlockCount": 42,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 161
+}

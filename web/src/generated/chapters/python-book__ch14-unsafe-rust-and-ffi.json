@@ -1,0 +1,297 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch14-unsafe-rust-and-ffi",
+  "chapterSlug": "ch14-unsafe-rust-and-ffi",
+  "codeLanguages": [
+    "mermaid",
+    "rust",
+    "bash",
+    "toml",
+    "python"
+  ],
+  "content": "## When and Why to Use Unsafe\n\n> **What you'll learn:** What `unsafe` permits and why it exists, writing Python extensions with PyO3 (the killer feature for Python devs),\n> Rust's testing framework vs pytest, mocking with mockall, and benchmarking.\n>\n> **Difficulty:** 🔴 Advanced\n\n`unsafe` in Rust is an escape hatch — it tells the compiler \"I'm doing something\nyou can't verify, but I promise it's correct.\" Python has no equivalent because\nPython never gives you direct memory access.\n\n```mermaid\nflowchart TB\n    subgraph Safe [\"Safe Rust (99% of code)\"]\n        S1[\"Your application logic\"]\n        S2[\"pub fn safe_api\\(&self\\) -> Result\"]\n    end\n    subgraph Unsafe [\"unsafe block (minimal, audited)\"]\n        U1[\"Raw pointer dereference\"]\n        U2[\"FFI call to C/Python\"]\n    end\n    subgraph External [\"External (C / Python / OS)\"]\n        E1[\"libc / PyO3 / system calls\"]\n    end\n    S1 --> S2\n    S2 --> U1\n    S2 --> U2\n    U1 --> E1\n    U2 --> E1\n    style Safe fill:#d4edda,stroke:#28a745\n    style Unsafe fill:#fff3cd,stroke:#ffc107\n    style External fill:#f8d7da,stroke:#dc3545\n```\n\n> **The pattern**: Safe API wraps a small `unsafe` block. Callers never see `unsafe`. Python's `ctypes` has no such boundary — every FFI call is implicitly unsafe.\n>\n> 📌 **See also**: [Ch. 13 — Concurrency](ch13-concurrency.md) covers `Send`/`Sync` traits which are `unsafe` auto-traits that the compiler checks for thread safety.\n\n### What unsafe Allows\n```rust\n// unsafe lets you do FIVE things that safe Rust forbids:\n// 1. Dereference raw pointers\n// 2. Call unsafe functions/methods\n// 3. Access mutable static variables\n// 4. Implement unsafe traits\n// 5. Access union fields\n\n// Example: calling a C function\nextern \"C\" {\n    fn abs(input: i32) -> i32;\n}\n\nfn main() {\n    // SAFETY: abs() is a well-defined C standard library function.\n    let result = unsafe { abs(-42) };  // Safe Rust can't verify C code\n    println!(\"{result}\");               // 42\n}\n```\n\n### When to Use unsafe\n```rust\n// 1. FFI — calling C libraries (most common reason)\n// 2. Performance-critical inner loops (rare)\n// 3. Data structures the borrow checker can't express (rare)\n\n// As a Python developer, you'll mostly encounter unsafe in:\n// - PyO3 internals (Python ↔ Rust bridge)\n// - C library bindings\n// - Low-level system calls\n\n// Rule of thumb: if you're writing application code (not library code),\n// you should almost never need unsafe. If you think you do, ask in the\n// Rust community first — there's usually a safe alternative.\n```\n\n***\n\n## PyO3: Rust Extensions for Python\n\nPyO3 is the bridge between Python and Rust. It lets you write Rust functions and\nclasses that are callable from Python — perfect for replacing slow Python hotspots.\n\n### Creating a Python Extension in Rust\n```bash\n# Setup\npip install maturin    # Build tool for Rust Python extensions\nmaturin init           # Creates project structure\n\n# Project structure:\n# my_extension/\n# ├── Cargo.toml\n# ├── pyproject.toml\n# └── src/\n#     └── lib.rs\n```\n\n```toml\n# Cargo.toml\n[package]\nname = \"my_extension\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\"]    # Shared library for Python\n\n[dependencies]\npyo3 = { version = \"0.22\", features = [\"extension-module\"] }\n```\n\n```rust\n// src/lib.rs — Rust functions callable from Python\nuse pyo3::prelude::*;\n\n/// A fast Fibonacci function written in Rust.\n#[pyfunction]\nfn fibonacci(n: u64) -> u64 {\n    let (mut a, mut b) = (0u64, 1u64);\n    for _ in 0..n {\n        let temp = b;\n        b = a.wrapping_add(b);\n        a = temp;\n    }\n    a\n}\n\n/// Find all prime numbers up to n (Sieve of Eratosthenes).\n#[pyfunction]\nfn primes_up_to(n: usize) -> Vec<usize> {\n    let mut is_prime = vec![true; n + 1];\n    is_prime[0] = false;\n    if n > 0 { is_prime[1] = false; }\n    for i in 2..=((n as f64).sqrt() as usize) {\n        if is_prime[i] {\n            for j in (i * i..=n).step_by(i) {\n                is_prime[j] = false;\n            }\n        }\n    }\n    (2..=n).filter(|&i| is_prime[i]).collect()\n}\n\n/// A Rust class usable from Python.\n#[pyclass]\nstruct Counter {\n    value: i64,\n}\n\n#[pymethods]\nimpl Counter {\n    #[new]\n    fn new(start: i64) -> Self {\n        Counter { value: start }\n    }\n\n    fn increment(&mut self) {\n        self.value += 1;\n    }\n\n    fn get_value(&self) -> i64 {\n        self.value\n    }\n\n    fn __repr__(&self) -> String {\n        format!(\"Counter(value={})\", self.value)\n    }\n}\n\n/// The Python module definition.\n#[pymodule]\nfn my_extension(m: &Bound<'_, PyModule>) -> PyResult<()> {\n    m.add_function(wrap_pyfunction!(fibonacci, m)?)?;\n    m.add_function(wrap_pyfunction!(primes_up_to, m)?)?;\n    m.add_class::<Counter>()?;\n    Ok(())\n}\n```\n\n### Using from Python\n```bash\n# Build and install:\nmaturin develop --release   # Builds and installs into current venv\n```\n\n```python\n# Python — use the Rust extension like any Python module\nimport my_extension\n\n# Call Rust function\nresult = my_extension.fibonacci(50)\nprint(result)  # 12586269025 — computed in microseconds\n\n# Use Rust class\ncounter = my_extension.Counter(0)\ncounter.increment()\ncounter.increment()\nprint(counter.get_value())  # 2\nprint(counter)              # Counter(value=2)\n\n# Performance comparison:\nimport time\n\n# Python version\ndef py_primes(n):\n    sieve = [True] * (n + 1)\n    for i in range(2, int(n**0.5) + 1):\n        if sieve[i]:\n            for j in range(i*i, n+1, i):\n                sieve[j] = False\n    return [i for i in range(2, n+1) if sieve[i]]\n\nstart = time.perf_counter()\npy_result = py_primes(10_000_000)\npy_time = time.perf_counter() - start\n\nstart = time.perf_counter()\nrs_result = my_extension.primes_up_to(10_000_000)\nrs_time = time.perf_counter() - start\n\nprint(f\"Python: {py_time:.3f}s\")    # ~3.5s\nprint(f\"Rust:   {rs_time:.3f}s\")    # ~0.05s — 70x faster!\nprint(f\"Same results: {py_result == rs_result}\")  # True\n```\n\n### PyO3 Quick Reference\n\n| Python Concept | PyO3 Attribute | Notes |\n|---------------|----------------|-------|\n| Function | `#[pyfunction]` | Exposed to Python |\n| Class | `#[pyclass]` | Python-visible class |\n| Method | `#[pymethods]` | Methods on a pyclass |\n| `__init__` | `#[new]` | Constructor |\n| `__repr__` | `fn __repr__()` | String representation |\n| `__str__` | `fn __str__()` | Display string |\n| `__len__` | `fn __len__()` | Length |\n| `__getitem__` | `fn __getitem__()` | Indexing |\n| Property | `#[getter]` / `#[setter]` | Attribute access |\n| Static method | `#[staticmethod]` | No self |\n| Class method | `#[classmethod]` | Takes cls |\n\n### FFI Safety Patterns\n\nWhen exposing Rust to Python (via PyO3 or raw C FFI), these rules prevent the most common bugs:\n\n1. **Never let a panic cross the FFI boundary** — a Rust panic unwinding into Python (or C) is **undefined behavior**. PyO3 handles this automatically for `#[pyfunction]`, but raw `extern \"C\"` functions need explicit protection:\n    ```rust\n    #[no_mangle]\n    pub extern \"C\" fn raw_ffi_function() -> i32 {\n        match std::panic::catch_unwind(|| {\n            // actual logic\n            42\n        }) {\n            Ok(result) => result,\n            Err(_) => -1,  // Return error code instead of panicking into C/Python\n        }\n    }\n    ```\n\n2. **`#[repr(C)]` for shared structs** — if Python/C reads struct fields directly, you **must** use `#[repr(C)]` to guarantee C-compatible layout. If you're passing opaque pointers (which PyO3 does for `#[pyclass]`), it's not needed.\n\n3. **`extern \"C\"`** — required for raw FFI functions so the calling convention matches what C/Python expects. PyO3's `#[pyfunction]` handles this for you.\n\n> **PyO3 advantage**: PyO3 wraps most of these safety concerns for you — panic catching, type conversion, GIL management. Prefer PyO3 over raw FFI unless you have a specific reason not to.\n\n***\n\n\n<!-- ch14a: Testing -->\n## Unit Tests vs pytest\n\n### Python Testing with pytest\n```python\n# test_calculator.py\nimport pytest\nfrom calculator import add, divide\n\ndef test_add():\n    assert add(2, 3) == 5\n\ndef test_add_negative():\n    assert add(-1, 1) == 0\n\ndef test_divide():\n    assert divide(10, 2) == 5.0\n\ndef test_divide_by_zero():\n    with pytest.raises(ZeroDivisionError):\n        divide(1, 0)\n\n# Parameterized tests\n@pytest.mark.parametrize(\"a,b,expected\", [\n    (1, 2, 3),\n    (0, 0, 0),\n    (-1, -1, -2),\n    (100, 200, 300),\n])\ndef test_add_parametrized(a, b, expected):\n    assert add(a, b) == expected\n\n# Fixtures\n@pytest.fixture\ndef sample_data():\n    return [1, 2, 3, 4, 5]\n\ndef test_sum(sample_data):\n    assert sum(sample_data) == 15\n```\n\n```bash\n# Running tests\npytest                      # Run all tests\npytest test_calculator.py   # Run one file\npytest -k \"test_add\"        # Run matching tests\npytest -v                   # Verbose output\npytest --tb=short           # Short tracebacks\n```\n\n### Rust Built-in Testing\n```rust\n// src/calculator.rs — tests live in the SAME file!\nfn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\nfn divide(a: f64, b: f64) -> Result<f64, String> {\n    if b == 0.0 {\n        Err(\"Division by zero\".to_string())\n    } else {\n        Ok(a / b)\n    }\n}\n\n// Tests go in a #[cfg(test)] module — only compiled during `cargo test`\n#[cfg(test)]\nmod tests {\n    use super::*;  // Import everything from parent module\n\n    #[test]\n    fn test_add() {\n        assert_eq!(add(2, 3), 5);\n    }\n\n    #[test]\n    fn test_add_negative() {\n        assert_eq!(add(-1, 1), 0);\n    }\n\n    #[test]\n    fn test_divide() {\n        assert_eq!(divide(10.0, 2.0), Ok(5.0));\n    }\n\n    #[test]\n    fn test_divide_by_zero() {\n        assert!(divide(1.0, 0.0).is_err());\n    }\n\n    // Test that something panics (like pytest.raises)\n    #[test]\n    #[should_panic(expected = \"out of bounds\")]\n    fn test_out_of_bounds() {\n        let v = vec![1, 2, 3];\n        let _ = v[99];  // Panics\n    }\n}\n```\n\n```bash\n# Running tests\ncargo test                         # Run all tests\ncargo test test_add                # Run matching tests\ncargo test -- --nocapture          # Show println! output\ncargo test -p my_crate             # Test one crate in workspace\ncargo test -- --test-threads=1     # Sequential (for tests with side effects)\n```\n\n### Testing Quick Reference\n\n| pytest | Rust | Notes |\n|--------|------|-------|\n| `assert x == y` | `assert_eq!(x, y)` | Equality |\n| `assert x != y` | `assert_ne!(x, y)` | Inequality |\n| `assert condition` | `assert!(condition)` | Boolean |\n| `assert condition, \"msg\"` | `assert!(condition, \"msg\")` | With message |\n| `pytest.raises(E)` | `#[should_panic]` | Expect panic |\n| `@pytest.fixture` | Setup in test or helper fn | No built-in fixtures |\n| `@pytest.mark.parametrize` | `rstest` crate | Parameterized tests |\n| `conftest.py` | `tests/common/mod.rs` | Shared test helpers |\n| `pytest.skip()` | `#[ignore]` | Skip a test |\n| `tmp_path` fixture | `tempfile` crate | Temporary directories |\n\n***\n\n## Parameterized Tests with rstest\n```rust\n// Cargo.toml: rstest = \"0.23\"\n\nuse rstest::rstest;\n\n// Like @pytest.mark.parametrize\n#[rstest]\n#[case(1, 2, 3)]\n#[case(0, 0, 0)]\n#[case(-1, -1, -2)]\n#[case(100, 200, 300)]\nfn test_add(#[case] a: i32, #[case] b: i32, #[case] expected: i32) {\n    assert_eq!(add(a, b), expected);\n}\n\n// Like @pytest.fixture\nuse rstest::fixture;\n\n#[fixture]\nfn sample_data() -> Vec<i32> {\n    vec![1, 2, 3, 4, 5]\n}\n\n#[rstest]\nfn test_sum(sample_data: Vec<i32>) {\n    assert_eq!(sample_data.iter().sum::<i32>(), 15);\n}\n```\n\n***\n\n## Mocking with mockall\n```python\n# Python — mocking with unittest.mock\nfrom unittest.mock import Mock, patch\n\ndef test_fetch_user():\n    mock_db = Mock()\n    mock_db.get_user.return_value = {\"name\": \"Alice\"}\n\n    result = fetch_user_name(mock_db, 1)\n    assert result == \"Alice\"\n    mock_db.get_user.assert_called_once_with(1)\n```\n\n```rust\n// Rust — mocking with mockall crate\n// Cargo.toml: mockall = \"0.13\"\n\nuse mockall::{automock, predicate::*};\n\n#[automock]                          // Generates MockDatabase automatically\ntrait Database {\n    fn get_user(&self, id: i64) -> Option<User>;\n}\n\nfn fetch_user_name(db: &dyn Database, id: i64) -> Option<String> {\n    db.get_user(id).map(|u| u.name)\n}\n\n#[test]\nfn test_fetch_user() {\n    let mut mock = MockDatabase::new();\n    mock.expect_get_user()\n        .with(eq(1))                   // assert_called_with(1)\n        .times(1)                      // assert_called_once\n        .returning(|_| Some(User { name: \"Alice\".into() }));\n\n    let result = fetch_user_name(&mock, 1);\n    assert_eq!(result, Some(\"Alice\".to_string()));\n}\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Safe Wrapper Around Unsafe</strong> (click to expand)</summary>\n\n**Challenge**: Write a safe function `split_at_mid` that takes a `&mut [i32]` and returns two mutable slices `(&mut [i32], &mut [i32])` split at the midpoint. Internally, use `unsafe` with raw pointers (simulating what `split_at_mut` does). Then wrap it in a safe API.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nfn split_at_mid(slice: &mut [i32]) -> (&mut [i32], &mut [i32]) {\n    let mid = slice.len() / 2;\n    let ptr = slice.as_mut_ptr();\n    let len = slice.len();\n\n    assert!(mid <= len); // Safety check before unsafe\n\n    // SAFETY: mid <= len (asserted above), and ptr comes from a valid &mut slice,\n    // so both sub-slices are within bounds and non-overlapping.\n    unsafe {\n        (\n            std::slice::from_raw_parts_mut(ptr, mid),\n            std::slice::from_raw_parts_mut(ptr.add(mid), len - mid),\n        )\n    }\n}\n\nfn main() {\n    let mut data = vec![1, 2, 3, 4, 5, 6];\n    let (left, right) = split_at_mid(&mut data);\n    left[0] = 99;\n    right[0] = 88;\n    println!(\"left: {left:?}, right: {right:?}\");\n    // left: [99, 2, 3], right: [88, 5, 6]\n}\n```\n\n**Key takeaway**: The `unsafe` block is small and guarded by the `assert!`. The public API is fully safe — callers never see `unsafe`. This is the Rust pattern: unsafe internals, safe interfaces. Python's `ctypes` gives you no such guarantees.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "When and Why to Use Unsafe What you'll learn: What unsafe permits and why it exists, writing Python extensions with PyO3 (the killer feature for Python devs), Rust's testing framework vs pytest, mocking with mockall, and benchmarking. Difficulty: 🔴 Advanced unsafe in Rust is an escape hatch — it tells the compiler \"I'm doing something you can't verify, but I promise it's correct.\" Python has no equivalent because Python never gives you direct memory access. The pattern: Safe API wraps a small unsafe block. Callers never see unsafe. Python's ctypes has no such boundary — every FFI call is implicitly unsafe. 📌 See also: Ch. 13 — Concurrency covers Send/Sync traits which are unsafe auto-traits that the compiler checks for thread safety. What unsafe Allows When to Use unsafe PyO3: Rust Extensions for Python PyO3 is the bridge between Python and Rust. It lets you write Rust functions and classes that are callable from Python — perfect for replacing slow Python hotspots. Creating a Python Extension in Rust Using from Python PyO3 Quick Reference | Python Concept | PyO3 Attribute | Notes | |---------------|----------------|-------| | Function | #[pyfunction] | Exposed to Python | | Class | #[pyclass] | Python-visible class | | Method | #[pymethods] | Methods on a pyclass | | init | #[new] | Constructor | | repr | fn repr() | String representation | | str | fn str() | Display string | | len | fn len() | Length | | getitem | fn getitem() | Indexing | | Property | #[getter] / #[setter] | Attribute access | | Static method | #[staticmethod] | No self | | Class method | #[classmethod] | Takes cls | FFI Safety Patterns When exposing Rust to Python (via PyO3 or raw C FFI), these rules prevent the most common bugs: 1. Never let a panic cross the FFI boundary — a Rust panic unwinding into Python (or C) is undefined behavior. PyO3 handles this automatically for #[pyfunction], but raw extern \"C\" functions need explicit protection: 2. #[repr(C)] for shared structs — if Python/C reads struct fields directly, you must use #[repr(C)] to guarantee C-compatible layout. If you're passing opaque pointers (which PyO3 does for #[pyclass]), it's not needed. 3. extern \"C\" — required for raw FFI functions so the calling convention matches what C/Python expects. PyO3's #[pyfunction] handles this for you. PyO3 advantage: PyO3 wraps most of these safety concerns for you — panic catching, type conversion, GIL management. Prefer PyO3 over raw FFI unless you have a specific reason not to. Unit Tests vs pytest Python Testing with pytest Rust Built-in Testing Testing Quick Reference | pytest | Rust | Notes | |--------|------|-------| | assert x == y | asserteq!(x, y) | Equality | | assert x != y | assertne!(x, y) | Inequality | | assert condition | assert!(condition) | Boolean | | assert condition, \"msg\" | assert!(condition, \"msg\") | With message | | pytest.raises(E) | #[shouldpanic] | Expect panic | | @pytest.fixture | Setup in test or helper fn | No built-in fixtures | | @pytest.mark.parametrize | rstest crate | Parameterized tests | | conftest.py | tests/common/mod.rs | Shared test helpers | | pytest.skip() | #[ignore] | Skip a test | | tmppath fixture | tempfile crate | Temporary directories | Parameterized Tests with rstest Mocking with mockall --- Exercises 🏋️ Exercise: Safe Wrapper Around Unsafe (click to expand) Challenge: Write a safe function splitatmid that takes a &mut [i32] and returns two mutable slices (&mut [i32], &mut [i32]) split at the midpoint. Internally, use unsafe with raw pointers (simulating what splitatmut does). Then wrap it in a safe API. 🔑 Solution Key takeaway: The unsafe block is small and guarded by the assert!. The public API is fully safe — callers never see unsafe. This is the Rust pattern: unsafe internals, safe interfaces. Python's ctypes gives you no such guarantees.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "advanced",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "when-and-why-to-use-unsafe",
+      "text": "When and Why to Use Unsafe"
+    },
+    {
+      "depth": 3,
+      "slug": "what-unsafe-allows",
+      "text": "What unsafe Allows"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-unsafe",
+      "text": "When to Use unsafe"
+    },
+    {
+      "depth": 2,
+      "slug": "pyo3-rust-extensions-for-python",
+      "text": "PyO3: Rust Extensions for Python"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-a-python-extension-in-rust",
+      "text": "Creating a Python Extension in Rust"
+    },
+    {
+      "depth": 1,
+      "slug": "setup",
+      "text": "Setup"
+    },
+    {
+      "depth": 1,
+      "slug": "project-structure",
+      "text": "Project structure:"
+    },
+    {
+      "depth": 1,
+      "slug": "my_extension",
+      "text": "my_extension/"
+    },
+    {
+      "depth": 1,
+      "slug": "-cargotoml",
+      "text": "├── Cargo.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "-pyprojecttoml",
+      "text": "├── pyproject.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "-src",
+      "text": "└── src/"
+    },
+    {
+      "depth": 1,
+      "slug": "-librs",
+      "text": "└── lib.rs"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml",
+      "text": "Cargo.toml"
+    },
+    {
+      "depth": 3,
+      "slug": "using-from-python",
+      "text": "Using from Python"
+    },
+    {
+      "depth": 1,
+      "slug": "build-and-install",
+      "text": "Build and install:"
+    },
+    {
+      "depth": 1,
+      "slug": "python--use-the-rust-extension-like-any-python-module",
+      "text": "Python — use the Rust extension like any Python module"
+    },
+    {
+      "depth": 1,
+      "slug": "call-rust-function",
+      "text": "Call Rust function"
+    },
+    {
+      "depth": 1,
+      "slug": "use-rust-class",
+      "text": "Use Rust class"
+    },
+    {
+      "depth": 1,
+      "slug": "performance-comparison",
+      "text": "Performance comparison:"
+    },
+    {
+      "depth": 1,
+      "slug": "python-version",
+      "text": "Python version"
+    },
+    {
+      "depth": 3,
+      "slug": "pyo3-quick-reference",
+      "text": "PyO3 Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "ffi-safety-patterns",
+      "text": "FFI Safety Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "unit-tests-vs-pytest",
+      "text": "Unit Tests vs pytest"
+    },
+    {
+      "depth": 3,
+      "slug": "python-testing-with-pytest",
+      "text": "Python Testing with pytest"
+    },
+    {
+      "depth": 1,
+      "slug": "test_calculatorpy",
+      "text": "test_calculator.py"
+    },
+    {
+      "depth": 1,
+      "slug": "parameterized-tests",
+      "text": "Parameterized tests"
+    },
+    {
+      "depth": 1,
+      "slug": "fixtures",
+      "text": "Fixtures"
+    },
+    {
+      "depth": 1,
+      "slug": "running-tests",
+      "text": "Running tests"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-built-in-testing",
+      "text": "Rust Built-in Testing"
+    },
+    {
+      "depth": 1,
+      "slug": "running-tests-1",
+      "text": "Running tests"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-quick-reference",
+      "text": "Testing Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "parameterized-tests-with-rstest",
+      "text": "Parameterized Tests with rstest"
+    },
+    {
+      "depth": 2,
+      "slug": "mocking-with-mockall",
+      "text": "Mocking with mockall"
+    },
+    {
+      "depth": 1,
+      "slug": "python--mocking-with-unittestmock",
+      "text": "Python — mocking with unittest.mock"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [
+    "/books/python-book/ch13-concurrency"
+  ],
+  "mermaidCount": 1,
+  "order": 15,
+  "partTitle": "Part III — Advanced Topics & Migration",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 7,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "when-and-why-to-use-unsafe",
+      "text": "When and Why to Use Unsafe"
+    },
+    {
+      "depth": 3,
+      "slug": "what-unsafe-allows",
+      "text": "What unsafe Allows"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-use-unsafe",
+      "text": "When to Use unsafe"
+    },
+    {
+      "depth": 2,
+      "slug": "pyo3-rust-extensions-for-python",
+      "text": "PyO3: Rust Extensions for Python"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-a-python-extension-in-rust",
+      "text": "Creating a Python Extension in Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "using-from-python",
+      "text": "Using from Python"
+    },
+    {
+      "depth": 3,
+      "slug": "pyo3-quick-reference",
+      "text": "PyO3 Quick Reference"
+    },
+    {
+      "depth": 3,
+      "slug": "ffi-safety-patterns",
+      "text": "FFI Safety Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "unit-tests-vs-pytest",
+      "text": "Unit Tests vs pytest"
+    },
+    {
+      "depth": 3,
+      "slug": "python-testing-with-pytest",
+      "text": "Python Testing with pytest"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-built-in-testing",
+      "text": "Rust Built-in Testing"
+    },
+    {
+      "depth": 3,
+      "slug": "testing-quick-reference",
+      "text": "Testing Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "parameterized-tests-with-rstest",
+      "text": "Parameterized Tests with rstest"
+    },
+    {
+      "depth": 2,
+      "slug": "mocking-with-mockall",
+      "text": "Mocking with mockall"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch14-unsafe-rust-and-ffi.md",
+  "summaryLabel": "14. Unsafe Rust and FFI",
+  "title": "When and Why to Use Unsafe",
+  "titleRaw": "When and Why to Use Unsafe",
+  "totalCodeBlockCount": 32,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 645
+}

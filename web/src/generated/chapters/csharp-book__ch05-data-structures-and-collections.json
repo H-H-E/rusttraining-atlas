@@ -1,0 +1,283 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch05-data-structures-and-collections",
+  "chapterSlug": "ch05-data-structures-and-collections",
+  "codeLanguages": [
+    "csharp",
+    "rust",
+    "mermaid"
+  ],
+  "content": "## Tuples and Destructuring\n\n> **What you'll learn:** Rust tuples vs C# `ValueTuple`, arrays and slices, structs vs classes,\n> the newtype pattern for domain modeling with zero-cost type safety, and destructuring syntax.\n>\n> **Difficulty:** 🟢 Beginner\n\nC# has `ValueTuple` (since C# 7). Rust tuples are similar but more deeply integrated into the language.\n\n### C# Tuples\n```csharp\n// C# ValueTuple (C# 7+)\nvar point = (10, 20);                         // (int, int)\nvar named = (X: 10, Y: 20);                   // Named elements\nConsole.WriteLine($\"{named.X}, {named.Y}\");\n\n// Tuple as return type\npublic (int Quotient, int Remainder) Divide(int a, int b)\n{\n    return (a / b, a % b);\n}\n\nvar (q, r) = Divide(10, 3);    // Deconstruction\nConsole.WriteLine($\"{q} remainder {r}\");\n\n// Discards\nvar (_, remainder) = Divide(10, 3);  // Ignore quotient\n```\n\n### Rust Tuples\n```rust\n// Rust tuples — immutable by default, no named elements\nlet point = (10, 20);                // (i32, i32)\nlet point3d: (f64, f64, f64) = (1.0, 2.0, 3.0);\n\n// Access by index (0-based)\nprintln!(\"x={}, y={}\", point.0, point.1);\n\n// Tuple as return type\nfn divide(a: i32, b: i32) -> (i32, i32) {\n    (a / b, a % b)\n}\n\nlet (q, r) = divide(10, 3);       // Destructuring\nprintln!(\"{q} remainder {r}\");\n\n// Discards with _\nlet (_, remainder) = divide(10, 3);\n\n// Unit type () — the \"empty tuple\" (like C# void)\nfn greet() {          // implicit return type is ()\n    println!(\"hi\");\n}\n```\n\n### Key Differences\n\n| Feature | C# `ValueTuple` | Rust Tuple |\n|---------|-----------------|------------|\n| Named elements | `(int X, int Y)` | Not supported — use structs |\n| Max arity | ~8 (nesting for more) | Unlimited (practical limit ~12) |\n| Comparisons | Automatic | Automatic for tuples ≤ 12 elements |\n| Used as dict key | Yes | Yes (if elements implement `Hash`) |\n| Return from functions | Common | Common |\n| Mutable elements | Always mutable | Only with `let mut` |\n\n### Tuple Structs (Newtypes)\n```rust\n// When a plain tuple isn't descriptive enough, use a tuple struct:\nstruct Meters(f64);     // Single-field \"newtype\" wrapper\nstruct Celsius(f64);\nstruct Fahrenheit(f64);\n\n// The compiler treats these as DIFFERENT types:\nlet distance = Meters(100.0);\nlet temp = Celsius(36.6);\n// distance == temp;  // ❌ ERROR: can't compare Meters with Celsius\n\n// Newtype pattern prevents unit-confusion bugs at compile time!\n// In C# you'd need a full class/struct for the same safety.\n```\n\n```csharp\n// C# equivalent requires more ceremony:\npublic readonly record struct Meters(double Value);\npublic readonly record struct Celsius(double Value);\n// Not interchangeable, but records add overhead vs Rust's zero-cost newtypes\n```\n\n### The Newtype Pattern in Depth: Domain Modeling with Zero Cost\n\nNewtypes go far beyond preventing unit confusion. They're Rust's primary tool for **encoding business rules into the type system** — replacing the \"guard clause\" and \"validation class\" patterns common in C#.\n\n#### C# Validation Approach: Runtime Guards\n```csharp\n// C# — validation happens at runtime, every time\npublic class UserService\n{\n    public User CreateUser(string email, int age)\n    {\n        if (string.IsNullOrWhiteSpace(email) || !email.Contains('@'))\n            throw new ArgumentException(\"Invalid email\");\n        if (age < 0 || age > 150)\n            throw new ArgumentException(\"Invalid age\");\n\n        return new User { Email = email, Age = age };\n    }\n\n    public void SendEmail(string email)\n    {\n        // Must re-validate — or trust the caller?\n        if (!email.Contains('@')) throw new ArgumentException(\"Invalid email\");\n        // ...\n    }\n}\n```\n\n#### Rust Newtype Approach: Compile-Time Proof\n```rust\n/// A validated email address — the type itself IS the proof of validity.\n#[derive(Debug, Clone, PartialEq, Eq, Hash)]\npub struct Email(String);\n\nimpl Email {\n    /// The ONLY way to create an Email — validation happens once at construction.\n    pub fn new(raw: &str) -> Result<Self, &'static str> {\n        if raw.contains('@') && raw.len() > 3 {\n            Ok(Email(raw.to_lowercase()))\n        } else {\n            Err(\"invalid email format\")\n        }\n    }\n\n    /// Safe access to the inner value\n    pub fn as_str(&self) -> &str { &self.0 }\n}\n\n/// A validated age — impossible to create an invalid one.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]\npub struct Age(u8);\n\nimpl Age {\n    pub fn new(raw: u8) -> Result<Self, &'static str> {\n        if raw <= 150 { Ok(Age(raw)) } else { Err(\"age out of range\") }\n    }\n    pub fn value(&self) -> u8 { self.0 }\n}\n\n// Now functions take PROVEN types — no re-validation needed!\nfn create_user(email: Email, age: Age) -> User {\n    // email is GUARANTEED valid — it's a type invariant\n    User { email, age }\n}\n\nfn send_email(to: &Email) {\n    // No validation needed — Email type proves validity\n    println!(\"Sending to: {}\", to.as_str());\n}\n```\n\n#### Common Newtype Uses for C# Developers\n\n| C# Pattern | Rust Newtype | What It Prevents |\n|------------|-------------|------------------|\n| `string` for UserId, Email, etc. | `struct UserId(Uuid)` | Passing wrong string to wrong parameter |\n| `int` for Port, Count, Index | `struct Port(u16)` | Port and Count are not interchangeable |\n| Guard clauses everywhere | Constructor validation once | Re-validation, missed validation |\n| `decimal` for USD, EUR | `struct Usd(Decimal)` | Adding USD to EUR by accident |\n| `TimeSpan` for different semantics | `struct Timeout(Duration)` | Passing connection timeout as request timeout |\n\n```rust\n// Zero-cost: newtypes compile to the same assembly as the inner type.\n// This Rust code:\nstruct UserId(u64);\nfn lookup(id: UserId) -> Option<User> { /* ... */ }\n\n// Generates the SAME machine code as:\nfn lookup(id: u64) -> Option<User> { /* ... */ }\n// But with full type safety at compile time!\n```\n\n***\n\n## Arrays and Slices\n\nUnderstanding the difference between arrays, slices, and vectors is crucial.\n\n### C# Arrays\n```csharp\n// C# arrays\nint[] numbers = new int[5];         // Fixed size, heap allocated\nint[] initialized = { 1, 2, 3, 4, 5 }; // Array literal\n\n// Access\nnumbers[0] = 10;\nint first = numbers[0];\n\n// Length\nint length = numbers.Length;\n\n// Array as parameter (reference type)\nvoid ProcessArray(int[] array)\n{\n    array[0] = 99;  // Modifies original\n}\n```\n\n### Rust Arrays, Slices, and Vectors\n```rust\n// 1. Arrays - Fixed size, stack allocated\nlet numbers: [i32; 5] = [1, 2, 3, 4, 5];  // Type: [i32; 5]\nlet zeros = [0; 10];                       // 10 zeros\n\n// Access\nlet first = numbers[0];\n// numbers[0] = 10;  // ❌ Error: arrays are immutable by default\n\nlet mut mut_array = [1, 2, 3, 4, 5];\nmut_array[0] = 10;  // ✅ Works with mut\n\n// 2. Slices - Views into arrays or vectors\nlet slice: &[i32] = &numbers[1..4];  // Elements 1, 2, 3\nlet all_slice: &[i32] = &numbers;    // Entire array as slice\n\n// 3. Vectors - Dynamic size, heap allocated (covered earlier)\nlet mut vec = vec![1, 2, 3, 4, 5];\nvec.push(6);  // Can grow\n```\n\n### Slices as Function Parameters\n```csharp\n// C# - Method that works with arrays\npublic void ProcessNumbers(int[] numbers)\n{\n    for (int i = 0; i < numbers.Length; i++)\n    {\n        Console.WriteLine(numbers[i]);\n    }\n}\n\n// Works with arrays only\nProcessNumbers(new int[] { 1, 2, 3 });\n```\n\n```rust\n// Rust - Function that works with any sequence\nfn process_numbers(numbers: &[i32]) {  // Slice parameter\n    for (i, num) in numbers.iter().enumerate() {\n        println!(\"Index {}: {}\", i, num);\n    }\n}\n\nfn main() {\n    let array = [1, 2, 3, 4, 5];\n    let vec = vec![1, 2, 3, 4, 5];\n    \n    // Same function works with both!\n    process_numbers(&array);      // Array as slice\n    process_numbers(&vec);        // Vector as slice\n    process_numbers(&vec[1..4]);  // Partial slice\n}\n```\n\n### String Slices (&str) Revisited\n```rust\n// String and &str relationship\nfn string_slice_example() {\n    let owned = String::from(\"Hello, World!\");\n    let slice: &str = &owned[0..5];      // \"Hello\"\n    let slice2: &str = &owned[7..];      // \"World!\"\n    \n    println!(\"{}\", slice);   // \"Hello\"\n    println!(\"{}\", slice2);  // \"World!\"\n    \n    // Function that accepts any string type\n    print_string(\"String literal\");      // &str\n    print_string(&owned);               // String as &str\n    print_string(slice);                // &str slice\n}\n\nfn print_string(s: &str) {\n    println!(\"{}\", s);\n}\n```\n\n***\n\n## Structs vs Classes\n\nStructs in Rust are similar to classes in C#, but with some key differences around ownership and methods.\n\n```mermaid\ngraph TD\n    subgraph \"C# Class (Heap)\"\n        CObj[\"Object Header\\n+ vtable ptr\"] --> CFields[\"Name: string ref\\nAge: int\\nHobbies: List ref\"]\n        CFields --> CHeap1[\"#quot;Alice#quot; on heap\"]\n        CFields --> CHeap2[\"List&lt;string&gt; on heap\"]\n    end\n    subgraph \"Rust Struct (Stack)\"\n        RFields[\"name: String\\n  ptr | len | cap\\nage: i32\\nhobbies: Vec\\n  ptr | len | cap\"]\n        RFields --> RHeap1[\"#quot;Alice#quot; heap buffer\"]\n        RFields --> RHeap2[\"Vec heap buffer\"]\n    end\n\n    style CObj fill:#bbdefb,color:#000\n    style RFields fill:#c8e6c9,color:#000\n```\n\n> **Key insight**: C# classes always live on the heap behind a reference. Rust structs live on the stack by default — only the dynamically-sized data (like `String` contents) goes to the heap. This eliminates GC overhead for small, frequently-created objects.\n\n### C# Class Definition\n```csharp\n// C# class with properties and methods\npublic class Person\n{\n    public string Name { get; set; }\n    public int Age { get; set; }\n    public List<string> Hobbies { get; set; }\n    \n    public Person(string name, int age)\n    {\n        Name = name;\n        Age = age;\n        Hobbies = new List<string>();\n    }\n    \n    public void AddHobby(string hobby)\n    {\n        Hobbies.Add(hobby);\n    }\n    \n    public string GetInfo()\n    {\n        return $\"{Name} is {Age} years old\";\n    }\n}\n```\n\n### Rust Struct Definition\n```rust\n// Rust struct with associated functions and methods\n#[derive(Debug)]  // Automatically implement Debug trait\npub struct Person {\n    pub name: String,    // Public field\n    pub age: u32,        // Public field\n    hobbies: Vec<String>, // Private field (no pub)\n}\n\nimpl Person {\n    // Associated function (like static method)\n    pub fn new(name: String, age: u32) -> Person {\n        Person {\n            name,\n            age,\n            hobbies: Vec::new(),\n        }\n    }\n    \n    // Method (takes &self, &mut self, or self)\n    pub fn add_hobby(&mut self, hobby: String) {\n        self.hobbies.push(hobby);\n    }\n    \n    // Method that borrows immutably\n    pub fn get_info(&self) -> String {\n        format!(\"{} is {} years old\", self.name, self.age)\n    }\n    \n    // Getter for private field\n    pub fn hobbies(&self) -> &Vec<String> {\n        &self.hobbies\n    }\n}\n```\n\n### Creating and Using Instances\n```csharp\n// C# object creation and usage\nvar person = new Person(\"Alice\", 30);\nperson.AddHobby(\"Reading\");\nperson.AddHobby(\"Swimming\");\n\nConsole.WriteLine(person.GetInfo());\nConsole.WriteLine($\"Hobbies: {string.Join(\", \", person.Hobbies)}\");\n\n// Modify properties directly\nperson.Age = 31;\n```\n\n```rust\n// Rust struct creation and usage\nlet mut person = Person::new(\"Alice\".to_string(), 30);\nperson.add_hobby(\"Reading\".to_string());\nperson.add_hobby(\"Swimming\".to_string());\n\nprintln!(\"{}\", person.get_info());\nprintln!(\"Hobbies: {:?}\", person.hobbies());\n\n// Modify public fields directly\nperson.age = 31;\n\n// Debug print the entire struct\nprintln!(\"{:?}\", person);\n```\n\n### Struct Initialization Patterns\n```csharp\n// C# object initialization\nvar person = new Person(\"Bob\", 25)\n{\n    Hobbies = new List<string> { \"Gaming\", \"Coding\" }\n};\n\n// Anonymous types\nvar anonymous = new { Name = \"Charlie\", Age = 35 };\n```\n\n```rust\n// Rust struct initialization\nlet person = Person {\n    name: \"Bob\".to_string(),\n    age: 25,\n    hobbies: vec![\"Gaming\".to_string(), \"Coding\".to_string()],\n};\n\n// Struct update syntax (like object spread)\nlet older_person = Person {\n    age: 26,\n    ..person  // Use remaining fields from person (moves person!)\n};\n\n// Tuple structs (like anonymous types)\n#[derive(Debug)]\nstruct Point(i32, i32);\n\nlet point = Point(10, 20);\nprintln!(\"Point: ({}, {})\", point.0, point.1);\n```\n\n***\n\n## Methods and Associated Functions\n\nUnderstanding the difference between methods and associated functions is key.\n\n### C# Method Types\n```csharp\npublic class Calculator\n{\n    private int memory = 0;\n    \n    // Instance method\n    public int Add(int a, int b)\n    {\n        return a + b;\n    }\n    \n    // Instance method that uses state\n    public void StoreInMemory(int value)\n    {\n        memory = value;\n    }\n    \n    // Static method\n    public static int Multiply(int a, int b)\n    {\n        return a * b;\n    }\n    \n    // Static factory method\n    public static Calculator CreateWithMemory(int initialMemory)\n    {\n        var calc = new Calculator();\n        calc.memory = initialMemory;\n        return calc;\n    }\n}\n```\n\n### Rust Method Types\n```rust\n#[derive(Debug)]\npub struct Calculator {\n    memory: i32,\n}\n\nimpl Calculator {\n    // Associated function (like static method) - no self parameter\n    pub fn new() -> Calculator {\n        Calculator { memory: 0 }\n    }\n    \n    // Associated function with parameters\n    pub fn with_memory(initial_memory: i32) -> Calculator {\n        Calculator { memory: initial_memory }\n    }\n    \n    // Method that borrows immutably (&self)\n    pub fn add(&self, a: i32, b: i32) -> i32 {\n        a + b\n    }\n    \n    // Method that borrows mutably (&mut self)\n    pub fn store_in_memory(&mut self, value: i32) {\n        self.memory = value;\n    }\n    \n    // Method that takes ownership (self)\n    pub fn into_memory(self) -> i32 {\n        self.memory  // Calculator is consumed\n    }\n    \n    // Getter method\n    pub fn memory(&self) -> i32 {\n        self.memory\n    }\n}\n\nfn main() {\n    // Associated functions called with ::\n    let mut calc = Calculator::new();\n    let calc2 = Calculator::with_memory(42);\n    \n    // Methods called with .\n    let result = calc.add(5, 3);\n    calc.store_in_memory(result);\n    \n    println!(\"Memory: {}\", calc.memory());\n    \n    // Consuming method\n    let memory_value = calc.into_memory();  // calc is no longer usable\n    println!(\"Final memory: {}\", memory_value);\n}\n```\n\n### Method Receiver Types Explained\n```rust\nimpl Person {\n    // &self - Immutable borrow (most common)\n    // Use when you only need to read the data\n    pub fn get_name(&self) -> &str {\n        &self.name\n    }\n    \n    // &mut self - Mutable borrow\n    // Use when you need to modify the data\n    pub fn set_name(&mut self, name: String) {\n        self.name = name;\n    }\n    \n    // self - Take ownership (less common)\n    // Use when you want to consume the struct\n    pub fn consume(self) -> String {\n        self.name  // Person is moved, no longer accessible\n    }\n}\n\nfn method_examples() {\n    let mut person = Person::new(\"Alice\".to_string(), 30);\n    \n    // Immutable borrow\n    let name = person.get_name();  // person can still be used\n    println!(\"Name: {}\", name);\n    \n    // Mutable borrow\n    person.set_name(\"Alice Smith\".to_string());  // person can still be used\n    \n    // Taking ownership\n    let final_name = person.consume();  // person is no longer usable\n    println!(\"Final name: {}\", final_name);\n}\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Slice Window Average</strong> (click to expand)</summary>\n\n**Challenge**: Write a function that takes a slice of `f64` values and a window size, and returns a `Vec<f64>` of rolling averages. For example, `[1.0, 2.0, 3.0, 4.0, 5.0]` with window 3 → `[2.0, 3.0, 4.0]`.\n\n```rust\nfn rolling_average(data: &[f64], window: usize) -> Vec<f64> {\n    // Your implementation here\n    todo!()\n}\n\nfn main() {\n    let data = vec![1.0, 2.0, 3.0, 4.0, 5.0];\n    let avgs = rolling_average(&data, 3);\n    println!(\"{avgs:?}\"); // [2.0, 3.0, 4.0]\n}\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nfn rolling_average(data: &[f64], window: usize) -> Vec<f64> {\n    data.windows(window)\n        .map(|w| w.iter().sum::<f64>() / w.len() as f64)\n        .collect()\n}\n\nfn main() {\n    let data = vec![1.0, 2.0, 3.0, 4.0, 5.0];\n    let avgs = rolling_average(&data, 3);\n    assert_eq!(avgs, vec![2.0, 3.0, 4.0]);\n    println!(\"{avgs:?}\");\n}\n```\n\n**Key takeaway**: Slices have powerful built-in methods like `.windows()`, `.chunks()`, and `.split()` that replace manual index arithmetic. In C#, you'd use `Enumerable.Range` or LINQ `.Skip().Take()`.\n\n</details>\n</details>\n\n<details>\n<summary><strong>🏋️ Exercise: Mini Address Book</strong> (click to expand)</summary>\n\nBuild a small address book using structs, enums, and methods:\n\n1. Define an enum `PhoneType { Mobile, Home, Work }`\n2. Define a struct `Contact` with `name: String` and `phones: Vec<(PhoneType, String)>`\n3. Implement `Contact::new(name: impl Into<String>) -> Self`\n4. Implement `Contact::add_phone(&mut self, kind: PhoneType, number: impl Into<String>)`\n5. Implement `Contact::mobile_numbers(&self) -> Vec<&str>` that returns only mobile numbers\n6. In `main`, create a contact, add two phones, and print the mobile numbers\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\n#[derive(Debug, PartialEq)]\nenum PhoneType { Mobile, Home, Work }\n\n#[derive(Debug)]\nstruct Contact {\n    name: String,\n    phones: Vec<(PhoneType, String)>,\n}\n\nimpl Contact {\n    fn new(name: impl Into<String>) -> Self {\n        Contact { name: name.into(), phones: Vec::new() }\n    }\n\n    fn add_phone(&mut self, kind: PhoneType, number: impl Into<String>) {\n        self.phones.push((kind, number.into()));\n    }\n\n    fn mobile_numbers(&self) -> Vec<&str> {\n        self.phones\n            .iter()\n            .filter(|(kind, _)| *kind == PhoneType::Mobile)\n            .map(|(_, num)| num.as_str())\n            .collect()\n    }\n}\n\nfn main() {\n    let mut alice = Contact::new(\"Alice\");\n    alice.add_phone(PhoneType::Mobile, \"+1-555-0100\");\n    alice.add_phone(PhoneType::Work, \"+1-555-0200\");\n    alice.add_phone(PhoneType::Mobile, \"+1-555-0101\");\n\n    println!(\"{}'s mobile numbers: {:?}\", alice.name, alice.mobile_numbers());\n}\n```\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Tuples and Destructuring What you'll learn: Rust tuples vs C# ValueTuple, arrays and slices, structs vs classes, the newtype pattern for domain modeling with zero-cost type safety, and destructuring syntax. Difficulty: 🟢 Beginner C# has ValueTuple (since C# 7). Rust tuples are similar but more deeply integrated into the language. C# Tuples Rust Tuples Key Differences | Feature | C# ValueTuple | Rust Tuple | |---------|-----------------|------------| | Named elements | (int X, int Y) | Not supported — use structs | | Max arity | 8 (nesting for more) | Unlimited (practical limit 12) | | Comparisons | Automatic | Automatic for tuples ≤ 12 elements | | Used as dict key | Yes | Yes (if elements implement Hash) | | Return from functions | Common | Common | | Mutable elements | Always mutable | Only with let mut | Tuple Structs (Newtypes) The Newtype Pattern in Depth: Domain Modeling with Zero Cost Newtypes go far beyond preventing unit confusion. They're Rust's primary tool for encoding business rules into the type system — replacing the \"guard clause\" and \"validation class\" patterns common in C#. C# Validation Approach: Runtime Guards Rust Newtype Approach: Compile-Time Proof Common Newtype Uses for C# Developers | C# Pattern | Rust Newtype | What It Prevents | |------------|-------------|------------------| | string for UserId, Email, etc. | struct UserId(Uuid) | Passing wrong string to wrong parameter | | int for Port, Count, Index | struct Port(u16) | Port and Count are not interchangeable | | Guard clauses everywhere | Constructor validation once | Re-validation, missed validation | | decimal for USD, EUR | struct Usd(Decimal) | Adding USD to EUR by accident | | TimeSpan for different semantics | struct Timeout(Duration) | Passing connection timeout as request timeout | Arrays and Slices Understanding the difference between arrays, slices, and vectors is crucial. C# Arrays Rust Arrays, Slices, and Vectors Slices as Function Parameters String Slices (&str) Revisited Structs vs Classes Structs in Rust are similar to classes in C#, but with some key differences around ownership and methods. Key insight: C# classes always live on the heap behind a reference. Rust structs live on the stack by default — only the dynamically-sized data (like String contents) goes to the heap. This eliminates GC overhead for small, frequently-created objects. C# Class Definition Rust Struct Definition Creating and Using Instances Struct Initialization Patterns Methods and Associated Functions Understanding the difference between methods and associated functions is key. C# Method Types Rust Method Types Method Receiver Types Explained --- Exercises 🏋️ Exercise: Slice Window Average (click to expand) Challenge: Write a function that takes a slice of f64 values and a window size, and returns a Vec of rolling averages. For example, [1.0, 2.0, 3.0, 4.0, 5.0] with window 3 → [2.0, 3.0, 4.0]. 🔑 Solution Key takeaway: Slices have powerful built-in methods like .windows(), .chunks(), and .split() that replace manual index arithmetic. In C#, you'd use Enumerable.Range or LINQ .Skip().Take(). 🏋️ Exercise: Mini Address Book (click to expand) Build a small address book using structs, enums, and methods: 1. Define an enum PhoneType { Mobile, Home, Work } 2. Define a struct Contact with name: String and phones: Vec 3. Implement Contact::new(name: impl Into ) -> Self 4. Implement Contact::addphone(&mut self, kind: PhoneType, number: impl Into ) 5. Implement Contact::mobilenumbers(&self) -> Vec that returns only mobile numbers 6. In main, create a contact, add two phones, and print the mobile numbers 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 2,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "tuples-and-destructuring",
+      "text": "Tuples and Destructuring"
+    },
+    {
+      "depth": 3,
+      "slug": "c-tuples",
+      "text": "C# Tuples"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-tuples",
+      "text": "Rust Tuples"
+    },
+    {
+      "depth": 3,
+      "slug": "key-differences",
+      "text": "Key Differences"
+    },
+    {
+      "depth": 3,
+      "slug": "tuple-structs-newtypes",
+      "text": "Tuple Structs (Newtypes)"
+    },
+    {
+      "depth": 3,
+      "slug": "the-newtype-pattern-in-depth-domain-modeling-with-zero-cost",
+      "text": "The Newtype Pattern in Depth: Domain Modeling with Zero Cost"
+    },
+    {
+      "depth": 4,
+      "slug": "c-validation-approach-runtime-guards",
+      "text": "C# Validation Approach: Runtime Guards"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-newtype-approach-compile-time-proof",
+      "text": "Rust Newtype Approach: Compile-Time Proof"
+    },
+    {
+      "depth": 4,
+      "slug": "common-newtype-uses-for-c-developers",
+      "text": "Common Newtype Uses for C# Developers"
+    },
+    {
+      "depth": 2,
+      "slug": "arrays-and-slices",
+      "text": "Arrays and Slices"
+    },
+    {
+      "depth": 3,
+      "slug": "c-arrays",
+      "text": "C# Arrays"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-arrays-slices-and-vectors",
+      "text": "Rust Arrays, Slices, and Vectors"
+    },
+    {
+      "depth": 3,
+      "slug": "slices-as-function-parameters",
+      "text": "Slices as Function Parameters"
+    },
+    {
+      "depth": 3,
+      "slug": "string-slices-str-revisited",
+      "text": "String Slices (&str) Revisited"
+    },
+    {
+      "depth": 2,
+      "slug": "structs-vs-classes",
+      "text": "Structs vs Classes"
+    },
+    {
+      "depth": 3,
+      "slug": "c-class-definition",
+      "text": "C# Class Definition"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-struct-definition",
+      "text": "Rust Struct Definition"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-and-using-instances",
+      "text": "Creating and Using Instances"
+    },
+    {
+      "depth": 3,
+      "slug": "struct-initialization-patterns",
+      "text": "Struct Initialization Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "methods-and-associated-functions",
+      "text": "Methods and Associated Functions"
+    },
+    {
+      "depth": 3,
+      "slug": "c-method-types",
+      "text": "C# Method Types"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-method-types",
+      "text": "Rust Method Types"
+    },
+    {
+      "depth": 3,
+      "slug": "method-receiver-types-explained",
+      "text": "Method Receiver Types Explained"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 8,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 3,
+  "rustBlockCount": 15,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "tuples-and-destructuring",
+      "text": "Tuples and Destructuring"
+    },
+    {
+      "depth": 3,
+      "slug": "c-tuples",
+      "text": "C# Tuples"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-tuples",
+      "text": "Rust Tuples"
+    },
+    {
+      "depth": 3,
+      "slug": "key-differences",
+      "text": "Key Differences"
+    },
+    {
+      "depth": 3,
+      "slug": "tuple-structs-newtypes",
+      "text": "Tuple Structs (Newtypes)"
+    },
+    {
+      "depth": 3,
+      "slug": "the-newtype-pattern-in-depth-domain-modeling-with-zero-cost",
+      "text": "The Newtype Pattern in Depth: Domain Modeling with Zero Cost"
+    },
+    {
+      "depth": 4,
+      "slug": "c-validation-approach-runtime-guards",
+      "text": "C# Validation Approach: Runtime Guards"
+    },
+    {
+      "depth": 4,
+      "slug": "rust-newtype-approach-compile-time-proof",
+      "text": "Rust Newtype Approach: Compile-Time Proof"
+    },
+    {
+      "depth": 4,
+      "slug": "common-newtype-uses-for-c-developers",
+      "text": "Common Newtype Uses for C# Developers"
+    },
+    {
+      "depth": 2,
+      "slug": "arrays-and-slices",
+      "text": "Arrays and Slices"
+    },
+    {
+      "depth": 3,
+      "slug": "c-arrays",
+      "text": "C# Arrays"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-arrays-slices-and-vectors",
+      "text": "Rust Arrays, Slices, and Vectors"
+    },
+    {
+      "depth": 3,
+      "slug": "slices-as-function-parameters",
+      "text": "Slices as Function Parameters"
+    },
+    {
+      "depth": 3,
+      "slug": "string-slices-str-revisited",
+      "text": "String Slices (&str) Revisited"
+    },
+    {
+      "depth": 2,
+      "slug": "structs-vs-classes",
+      "text": "Structs vs Classes"
+    },
+    {
+      "depth": 3,
+      "slug": "c-class-definition",
+      "text": "C# Class Definition"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-struct-definition",
+      "text": "Rust Struct Definition"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-and-using-instances",
+      "text": "Creating and Using Instances"
+    },
+    {
+      "depth": 3,
+      "slug": "struct-initialization-patterns",
+      "text": "Struct Initialization Patterns"
+    },
+    {
+      "depth": 2,
+      "slug": "methods-and-associated-functions",
+      "text": "Methods and Associated Functions"
+    },
+    {
+      "depth": 3,
+      "slug": "c-method-types",
+      "text": "C# Method Types"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-method-types",
+      "text": "Rust Method Types"
+    },
+    {
+      "depth": 3,
+      "slug": "method-receiver-types-explained",
+      "text": "Method Receiver Types Explained"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "csharp-book/src/ch05-data-structures-and-collections.md",
+  "summaryLabel": "5. Data Structures and Collections",
+  "title": "Tuples and Destructuring",
+  "titleRaw": "Tuples and Destructuring",
+  "totalCodeBlockCount": 50,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 575
+}

@@ -1,0 +1,366 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch02-getting-started",
+  "chapterSlug": "ch02-getting-started",
+  "codeLanguages": [
+    "bash",
+    "text",
+    "python",
+    "rust",
+    "mermaid",
+    "toml"
+  ],
+  "content": "## Installation and Setup\n\n> **What you'll learn:** How to install Rust and its toolchain, the Cargo build system vs pip/Poetry,\n> IDE setup, your first `Hello, world!` program, and essential Rust keywords mapped to Python equivalents.\n>\n> **Difficulty:** 🟢 Beginner\n\n### Installing Rust\n```bash\n# Install Rust via rustup (Linux/macOS/WSL)\ncurl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh\n\n# Verify installation\nrustc --version     # Rust compiler\ncargo --version     # Build tool + package manager (like pip + setuptools combined)\n\n# Update Rust\nrustup update\n```\n\n### Rust Tools vs Python Tools\n\n| Purpose | Python | Rust |\n|---------|--------|------|\n| Language runtime | `python` (interpreter) | `rustc` (compiler, rarely called directly) |\n| Package manager | `pip` / `poetry` / `uv` | `cargo` (built-in) |\n| Project config | `pyproject.toml` | `Cargo.toml` |\n| Lock file | `poetry.lock` / `requirements.txt` | `Cargo.lock` |\n| Virtual env | `venv` / `conda` | Not needed (deps are per-project) |\n| Formatter | `black` / `ruff format` | `rustfmt` (built-in: `cargo fmt`) |\n| Linter | `ruff` / `flake8` / `pylint` | `clippy` (built-in: `cargo clippy`) |\n| Type checker | `mypy` / `pyright` | Built into compiler (always on) |\n| Test runner | `pytest` | `cargo test` (built-in) |\n| Docs | `sphinx` / `mkdocs` | `cargo doc` (built-in) |\n| REPL | `python` / `ipython` | None (use `cargo test` or Rust Playground) |\n\n### IDE Setup\n\n**VS Code** (recommended):\n```text\nExtensions to install:\n- rust-analyzer        ← Essential: IDE features, type hints, completions\n- Even Better TOML     ← Syntax highlighting for Cargo.toml\n- CodeLLDB             ← Debugger support\n\n# Python equivalent mapping:\n# rust-analyzer ≈ Pylance (but with 100% type coverage, always)\n# cargo clippy  ≈ ruff (but checks correctness, not just style)\n```\n\n***\n\n## Your First Rust Program\n\n### Python Hello World\n```python\n# hello.py — just run it\nprint(\"Hello, World!\")\n\n# Run:\n# python hello.py\n```\n\n### Rust Hello World\n```rust\n// src/main.rs — must be compiled first\nfn main() {\n    println!(\"Hello, World!\");   // println! is a macro (note the !)\n}\n\n// Build and run:\n// cargo run\n```\n\n### Key Differences for Python Developers\n\n```text\nPython:                              Rust:\n─────────                            ─────\n- No main() needed                   - fn main() is the entry point\n- Indentation = blocks               - Curly braces {} = blocks\n- print() is a function              - println!() is a macro (the ! matters)\n- No semicolons                      - Semicolons end statements\n- No type declarations               - Types inferred but always known\n- Interpreted (run directly)         - Compiled (cargo build, then run)\n- Errors at runtime                  - Most errors at compile time\n```\n\n### Creating Your First Project\n```bash\n# Python                              # Rust\nmkdir myproject                        cargo new myproject\ncd myproject                           cd myproject\npython -m venv .venv                   # No virtual env needed\nsource .venv/bin/activate              # No activation needed\n# Create files manually               # src/main.rs already created\n\n# Python project structure:            Rust project structure:\n# myproject/                           myproject/\n# ├── pyproject.toml                   ├── Cargo.toml        (like pyproject.toml)\n# ├── src/                             ├── src/\n# │   └── myproject/                   │   └── main.rs       (entry point)\n# │       ├── __init__.py              └── (no __init__.py needed)\n# │       └── main.py\n# └── tests/\n#     └── test_main.py\n```\n\n```mermaid\ngraph TD\n    subgraph Python [\"Python Project\"]\n        PP[\"pyproject.toml\"] --- PS[\"src/\"]\n        PS --- PM[\"myproject/\"]\n        PM --- PI[\"__init__.py\"]\n        PM --- PMN[\"main.py\"]\n        PP --- PT[\"tests/\"]\n    end\n    subgraph Rust [\"Rust Project\"]\n        RC[\"Cargo.toml\"] --- RS[\"src/\"]\n        RS --- RM[\"main.rs\"]\n        RC --- RTG[\"target/ (auto-generated)\"]\n    end\n    style Python fill:#ffeeba\n    style Rust fill:#d4edda\n```\n\n> **Key difference**: Rust projects are simpler — no `__init__.py`, no virtual environments, no `setup.py` vs `setup.cfg` vs `pyproject.toml` confusion. Just `Cargo.toml` + `src/`.\n\n***\n\n## Cargo vs pip/Poetry\n\n### Project Configuration\n\n```toml\n# Python — pyproject.toml\n[project]\nname = \"myproject\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\ndependencies = [\n    \"requests>=2.28\",\n    \"pydantic>=2.0\",\n]\n\n[project.optional-dependencies]\ndev = [\"pytest\", \"ruff\", \"mypy\"]\n```\n\n```toml\n# Rust — Cargo.toml\n[package]\nname = \"myproject\"\nversion = \"0.1.0\"\nedition = \"2021\"          # Rust edition (like Python version)\n\n[dependencies]\nreqwest = \"0.12\"          # HTTP client (like requests)\nserde = { version = \"1.0\", features = [\"derive\"] }  # Serialization (like pydantic)\n\n[dev-dependencies]\n# Test dependencies — only compiled for `cargo test`\n# (No separate test config needed — `cargo test` is built in)\n```\n\n### Common Cargo Commands\n```bash\n# Python equivalent                # Rust\npip install requests               cargo add reqwest\npip install -r requirements.txt    cargo build           # auto-installs deps\npip install -e .                   cargo build            # always \"editable\"\npython -m pytest                   cargo test\npython -m mypy .                   # Built into compiler — always runs\nruff check .                       cargo clippy\nruff format .                      cargo fmt\npython main.py                     cargo run\npython -c \"...\"                    # No equivalent — use cargo run or tests\n\n# Rust-specific:\ncargo new myproject                # Create new project\ncargo build --release              # Optimized build (10-100x faster than debug)\ncargo doc --open                   # Generate and browse API docs\ncargo update                       # Update deps (like pip install --upgrade)\n```\n\n***\n\n\n## Essential Rust Keywords for Python Developers\n\n### Variable and Mutability Keywords\n\n```rust\n// let — declare a variable (like Python assignment, but immutable by default)\nlet name = \"Alice\";          // Python: name = \"Alice\" (but mutable)\n// name = \"Bob\";             // ❌ Compile error! Immutable by default\n\n// mut — opt into mutability\nlet mut count = 0;           // Python: count = 0 (always mutable in Python)\ncount += 1;                  // ✅ Allowed because of `mut`\n\n// const — compile-time constant (like Python's convention of UPPER_CASE, but enforced)\nconst MAX_SIZE: usize = 1024;   // Python: MAX_SIZE = 1024 (convention only)\n\n// static — global variable (use sparingly; Python has module-level globals)\nstatic VERSION: &str = \"1.0\";\n```\n\n### Ownership and Borrowing Keywords\n\n```rust\n// These have NO Python equivalents — they're Rust-specific concepts\n\n// & — borrow (read-only reference)\nfn print_name(name: &str) { }    // Python: def print_name(name: str) — but Python passes ref always\n\n// &mut — mutable borrow\nfn append(list: &mut Vec<i32>) { }  // Python: def append(lst: list) — always mutable in Python\n\n// move — transfer ownership (happens implicitly in Rust, never in Python)\nlet s1 = String::from(\"hello\");\nlet s2 = s1;    // s1 is MOVED to s2 — s1 is no longer valid\n// println!(\"{}\", s1);  // ❌ Compile error: value moved\n```\n\n### Type Definition Keywords\n\n```rust\n// struct — like a Python dataclass or NamedTuple\nstruct Point {               // @dataclass\n    x: f64,                  // class Point:\n    y: f64,                  //     x: float\n}                            //     y: float\n\n// enum — like Python's enum but MUCH more powerful (carries data)\nenum Shape {                 // No direct Python equivalent\n    Circle(f64),             // Each variant can hold different data\n    Rectangle(f64, f64),\n}\n\n// impl — attach methods to a type (like defining methods in a class)\nimpl Point {                 // class Point:\n    fn distance(&self) -> f64 {  //     def distance(self) -> float:\n        (self.x.powi(2) + self.y.powi(2)).sqrt()\n    }\n}\n\n// trait — like Python's ABC or Protocol (PEP 544)\ntrait Drawable {             // class Drawable(Protocol):\n    fn draw(&self);          //     def draw(self) -> None: ...\n}\n\n// type — type alias (like Python's TypeAlias)\ntype UserId = i64;           // UserId = int  (or TypeAlias)\n```\n\n### Control Flow Keywords\n\n```rust\n// match — exhaustive pattern matching (like Python 3.10+ match, but enforced)\nmatch value {\n    1 => println!(\"one\"),\n    2 | 3 => println!(\"two or three\"),\n    _ => println!(\"other\"),          // _ = wildcard (like Python's case _:)\n}\n\n// if let — destructure + conditional (Pythonic: if (m := regex.match(s)):)\nif let Some(x) = optional_value {\n    println!(\"{}\", x);\n}\n\n// loop — infinite loop (like while True:)\nloop {\n    break;  // Must break to exit\n}\n\n// for — iteration (like Python's for, but needs .iter() more often)\nfor item in collection.iter() {      // for item in collection:\n    println!(\"{}\", item);\n}\n\n// while let — loop with destructuring\nwhile let Some(item) = stack.pop() {\n    process(item);\n}\n```\n\n### Visibility Keywords\n\n```rust\n// pub — public (Python has no real private; uses _ convention)\npub fn greet() { }           // def greet():  — everything is \"public\" in Python\n\n// pub(crate) — visible within the crate only\npub(crate) fn internal() { } // def _internal():  — single underscore convention\n\n// (no keyword) — private to the module\nfn private_helper() { }      // def __private():  — double underscore name mangling\n\n// In Python, \"private\" is a gentleman's agreement.\n// In Rust, private is enforced by the compiler.\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: First Rust Program</strong> (click to expand)</summary>\n\n**Challenge**: Create a new Rust project and write a program that:\n1. Declares a variable `name` with your name (type `&str`)\n2. Declares a mutable variable `count` starting at 0\n3. Uses a `for` loop from 1..=5 to increment `count` and print `\"Hello, {name}! (count: {count})\"`\n4. After the loop, print whether count is even or odd using a `match` expression\n\n<details>\n<summary>🔑 Solution</summary>\n\n```bash\ncargo new hello_rust && cd hello_rust\n```\n\n```rust\n// src/main.rs\nfn main() {\n    let name = \"Pythonista\";\n    let mut count = 0u32;\n\n    for _ in 1..=5 {\n        count += 1;\n        println!(\"Hello, {name}! (count: {count})\");\n    }\n\n    let parity = match count % 2 {\n        0 => \"even\",\n        _ => \"odd\",\n    };\n    println!(\"Final count {count} is {parity}\");\n}\n```\n\n**Key takeaways**:\n- `let` is immutable by default (you need `mut` to change `count`)\n- `1..=5` is inclusive range (Python's `range(1, 6)`)\n- `match` is an expression that returns a value\n- No `self`, no `if __name__ == \"__main__\"` — just `fn main()`\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Installation and Setup What you'll learn: How to install Rust and its toolchain, the Cargo build system vs pip/Poetry, IDE setup, your first Hello, world! program, and essential Rust keywords mapped to Python equivalents. Difficulty: 🟢 Beginner Installing Rust Rust Tools vs Python Tools | Purpose | Python | Rust | |---------|--------|------| | Language runtime | python (interpreter) | rustc (compiler, rarely called directly) | | Package manager | pip / poetry / uv | cargo (built-in) | | Project config | pyproject.toml | Cargo.toml | | Lock file | poetry.lock / requirements.txt | Cargo.lock | | Virtual env | venv / conda | Not needed (deps are per-project) | | Formatter | black / ruff format | rustfmt (built-in: cargo fmt) | | Linter | ruff / flake8 / pylint | clippy (built-in: cargo clippy) | | Type checker | mypy / pyright | Built into compiler (always on) | | Test runner | pytest | cargo test (built-in) | | Docs | sphinx / mkdocs | cargo doc (built-in) | | REPL | python / ipython | None (use cargo test or Rust Playground) | IDE Setup VS Code (recommended): Your First Rust Program Python Hello World Rust Hello World Key Differences for Python Developers Creating Your First Project Key difference: Rust projects are simpler — no init.py, no virtual environments, no setup.py vs setup.cfg vs pyproject.toml confusion. Just Cargo.toml + src/. Cargo vs pip/Poetry Project Configuration Common Cargo Commands Essential Rust Keywords for Python Developers Variable and Mutability Keywords Ownership and Borrowing Keywords Type Definition Keywords Control Flow Keywords Visibility Keywords --- Exercises 🏋️ Exercise: First Rust Program (click to expand) Challenge: Create a new Rust project and write a program that: 1. Declares a variable name with your name (type &str) 2. Declares a mutable variable count starting at 0 3. Uses a for loop from 1..=5 to increment count and print \"Hello, {name}! (count: {count})\" 4. After the loop, print whether count is even or odd using a match expression 🔑 Solution Key takeaways: - let is immutable by default (you need mut to change count) - 1..=5 is inclusive range (Python's range(1, 6)) - match is an expression that returns a value - No self, no if name == \"main\" — just fn main()",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "installation-and-setup",
+      "text": "Installation and Setup"
+    },
+    {
+      "depth": 3,
+      "slug": "installing-rust",
+      "text": "Installing Rust"
+    },
+    {
+      "depth": 1,
+      "slug": "install-rust-via-rustup-linuxmacoswsl",
+      "text": "Install Rust via rustup (Linux/macOS/WSL)"
+    },
+    {
+      "depth": 1,
+      "slug": "verify-installation",
+      "text": "Verify installation"
+    },
+    {
+      "depth": 1,
+      "slug": "update-rust",
+      "text": "Update Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-tools-vs-python-tools",
+      "text": "Rust Tools vs Python Tools"
+    },
+    {
+      "depth": 3,
+      "slug": "ide-setup",
+      "text": "IDE Setup"
+    },
+    {
+      "depth": 1,
+      "slug": "python-equivalent-mapping",
+      "text": "Python equivalent mapping:"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-analyzer--pylance-but-with-100-type-coverage-always",
+      "text": "rust-analyzer ≈ Pylance (but with 100% type coverage, always)"
+    },
+    {
+      "depth": 1,
+      "slug": "cargo-clippy---ruff-but-checks-correctness-not-just-style",
+      "text": "cargo clippy  ≈ ruff (but checks correctness, not just style)"
+    },
+    {
+      "depth": 2,
+      "slug": "your-first-rust-program",
+      "text": "Your First Rust Program"
+    },
+    {
+      "depth": 3,
+      "slug": "python-hello-world",
+      "text": "Python Hello World"
+    },
+    {
+      "depth": 1,
+      "slug": "hellopy--just-run-it",
+      "text": "hello.py — just run it"
+    },
+    {
+      "depth": 1,
+      "slug": "run",
+      "text": "Run:"
+    },
+    {
+      "depth": 1,
+      "slug": "python-hellopy",
+      "text": "python hello.py"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-hello-world",
+      "text": "Rust Hello World"
+    },
+    {
+      "depth": 3,
+      "slug": "key-differences-for-python-developers",
+      "text": "Key Differences for Python Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-your-first-project",
+      "text": "Creating Your First Project"
+    },
+    {
+      "depth": 1,
+      "slug": "python-------------------------------rust",
+      "text": "Python                              # Rust"
+    },
+    {
+      "depth": 1,
+      "slug": "create-files-manually----------------srcmainrs-already-created",
+      "text": "Create files manually               # src/main.rs already created"
+    },
+    {
+      "depth": 1,
+      "slug": "python-project-structure------------rust-project-structure",
+      "text": "Python project structure:            Rust project structure:"
+    },
+    {
+      "depth": 1,
+      "slug": "myproject---------------------------myproject",
+      "text": "myproject/                           myproject/"
+    },
+    {
+      "depth": 1,
+      "slug": "-pyprojecttoml--------------------cargotoml--------like-pyprojecttoml",
+      "text": "├── pyproject.toml                   ├── Cargo.toml        (like pyproject.toml)"
+    },
+    {
+      "depth": 1,
+      "slug": "-src------------------------------src",
+      "text": "├── src/                             ├── src/"
+    },
+    {
+      "depth": 1,
+      "slug": "----myproject-----------------------mainrs-------entry-point",
+      "text": "│   └── myproject/                   │   └── main.rs       (entry point)"
+    },
+    {
+      "depth": 1,
+      "slug": "--------__init__py---------------no-__init__py-needed",
+      "text": "│       ├── __init__.py              └── (no __init__.py needed)"
+    },
+    {
+      "depth": 1,
+      "slug": "--------mainpy",
+      "text": "│       └── main.py"
+    },
+    {
+      "depth": 1,
+      "slug": "-tests",
+      "text": "└── tests/"
+    },
+    {
+      "depth": 1,
+      "slug": "-test_mainpy",
+      "text": "└── test_main.py"
+    },
+    {
+      "depth": 2,
+      "slug": "cargo-vs-pippoetry",
+      "text": "Cargo vs pip/Poetry"
+    },
+    {
+      "depth": 3,
+      "slug": "project-configuration",
+      "text": "Project Configuration"
+    },
+    {
+      "depth": 1,
+      "slug": "python--pyprojecttoml",
+      "text": "Python — pyproject.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "rust--cargotoml",
+      "text": "Rust — Cargo.toml"
+    },
+    {
+      "depth": 1,
+      "slug": "test-dependencies--only-compiled-for-cargo-test",
+      "text": "Test dependencies — only compiled for cargo test"
+    },
+    {
+      "depth": 1,
+      "slug": "no-separate-test-config-needed--cargo-test-is-built-in",
+      "text": "(No separate test config needed — cargo test is built in)"
+    },
+    {
+      "depth": 3,
+      "slug": "common-cargo-commands",
+      "text": "Common Cargo Commands"
+    },
+    {
+      "depth": 1,
+      "slug": "python-equivalent-----------------rust",
+      "text": "Python equivalent                # Rust"
+    },
+    {
+      "depth": 1,
+      "slug": "rust-specific",
+      "text": "Rust-specific:"
+    },
+    {
+      "depth": 2,
+      "slug": "essential-rust-keywords-for-python-developers",
+      "text": "Essential Rust Keywords for Python Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "variable-and-mutability-keywords",
+      "text": "Variable and Mutability Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "ownership-and-borrowing-keywords",
+      "text": "Ownership and Borrowing Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "type-definition-keywords",
+      "text": "Type Definition Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "control-flow-keywords",
+      "text": "Control Flow Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "visibility-keywords",
+      "text": "Visibility Keywords"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 3,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 7,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "installation-and-setup",
+      "text": "Installation and Setup"
+    },
+    {
+      "depth": 3,
+      "slug": "installing-rust",
+      "text": "Installing Rust"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-tools-vs-python-tools",
+      "text": "Rust Tools vs Python Tools"
+    },
+    {
+      "depth": 3,
+      "slug": "ide-setup",
+      "text": "IDE Setup"
+    },
+    {
+      "depth": 2,
+      "slug": "your-first-rust-program",
+      "text": "Your First Rust Program"
+    },
+    {
+      "depth": 3,
+      "slug": "python-hello-world",
+      "text": "Python Hello World"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-hello-world",
+      "text": "Rust Hello World"
+    },
+    {
+      "depth": 3,
+      "slug": "key-differences-for-python-developers",
+      "text": "Key Differences for Python Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "creating-your-first-project",
+      "text": "Creating Your First Project"
+    },
+    {
+      "depth": 2,
+      "slug": "cargo-vs-pippoetry",
+      "text": "Cargo vs pip/Poetry"
+    },
+    {
+      "depth": 3,
+      "slug": "project-configuration",
+      "text": "Project Configuration"
+    },
+    {
+      "depth": 3,
+      "slug": "common-cargo-commands",
+      "text": "Common Cargo Commands"
+    },
+    {
+      "depth": 2,
+      "slug": "essential-rust-keywords-for-python-developers",
+      "text": "Essential Rust Keywords for Python Developers"
+    },
+    {
+      "depth": 3,
+      "slug": "variable-and-mutability-keywords",
+      "text": "Variable and Mutability Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "ownership-and-borrowing-keywords",
+      "text": "Ownership and Borrowing Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "type-definition-keywords",
+      "text": "Type Definition Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "control-flow-keywords",
+      "text": "Control Flow Keywords"
+    },
+    {
+      "depth": 3,
+      "slug": "visibility-keywords",
+      "text": "Visibility Keywords"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch02-getting-started.md",
+  "summaryLabel": "2. Getting Started",
+  "title": "Installation and Setup",
+  "titleRaw": "Installation and Setup",
+  "totalCodeBlockCount": 34,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 380
+}

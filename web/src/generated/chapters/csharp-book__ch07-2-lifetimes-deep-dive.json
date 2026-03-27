@@ -1,0 +1,163 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch07-2-lifetimes-deep-dive",
+  "chapterSlug": "ch07-2-lifetimes-deep-dive",
+  "codeLanguages": [
+    "rust",
+    "csharp",
+    "mermaid"
+  ],
+  "content": "## Lifetimes: Telling the Compiler How Long References Live\n\n> **What you'll learn:** Why lifetimes exist (no GC means the compiler needs proof), lifetime annotation syntax,\n> elision rules, struct lifetimes, the `'static` lifetime, and common borrow checker errors with fixes.\n>\n> **Difficulty:** 🔴 Advanced\n\nC# developers never think about reference lifetimes — the garbage collector handles reachability. In Rust, the compiler needs *proof* that every reference is valid for as long as it's used. Lifetimes are that proof.\n\n### Why Lifetimes Exist\n```rust\n// This won't compile — the compiler can't prove the returned reference is valid\nfn longest(a: &str, b: &str) -> &str {\n    if a.len() > b.len() { a } else { b }\n}\n// ERROR: missing lifetime specifier — the compiler doesn't know\n// whether the return value borrows from `a` or `b`\n```\n\n### Lifetime Annotations\n```rust\n// Lifetime 'a says: \"the return value lives at least as long as BOTH inputs\"\nfn longest<'a>(a: &'a str, b: &'a str) -> &'a str {\n    if a.len() > b.len() { a } else { b }\n}\n\nfn main() {\n    let result;\n    let string1 = String::from(\"long string\");\n    {\n        let string2 = String::from(\"xyz\");\n        result = longest(&string1, &string2);\n        println!(\"Longest: {result}\"); // ✅ both references still valid here\n    }\n    // println!(\"{result}\"); // ❌ ERROR: string2 doesn't live long enough\n}\n```\n\n### C# Comparison\n```csharp\n// C# — the GC keeps objects alive as long as any reference exists\nstring Longest(string a, string b) => a.Length > b.Length ? a : b;\n\n// No lifetime issues — GC tracks reachability automatically\n// But: GC pauses, unpredictable memory usage, no compile-time proof\n```\n\n### Lifetime Elision Rules\n\nMost of the time you **don't need to write lifetime annotations**. The compiler applies three rules automatically:\n\n| Rule | Description | Example |\n|------|-------------|---------|\n| **Rule 1** | Each reference parameter gets its own lifetime | `fn foo(x: &str, y: &str)` → `fn foo<'a, 'b>(x: &'a str, y: &'b str)` |\n| **Rule 2** | If there's exactly one input lifetime, it's assigned to all output lifetimes | `fn first(s: &str) -> &str` → `fn first<'a>(s: &'a str) -> &'a str` |\n| **Rule 3** | If one input is `&self` or `&mut self`, that lifetime is assigned to all outputs | `fn name(&self) -> &str` → works because of &self |\n\n```rust\n// These are equivalent — the compiler adds lifetimes automatically:\nfn first_word(s: &str) -> &str { /* ... */ }           // elided\nfn first_word<'a>(s: &'a str) -> &'a str { /* ... */ } // explicit\n\n// But this REQUIRES explicit annotation — two inputs, which one does output borrow?\nfn longest<'a>(a: &'a str, b: &'a str) -> &'a str { /* ... */ }\n```\n\n### Struct Lifetimes\n```rust\n// A struct that borrows data (instead of owning it)\nstruct Excerpt<'a> {\n    text: &'a str,  // borrows from some String that must outlive this struct\n}\n\nimpl<'a> Excerpt<'a> {\n    fn new(text: &'a str) -> Self {\n        Excerpt { text }\n    }\n\n    fn first_sentence(&self) -> &str {\n        self.text.split('.').next().unwrap_or(self.text)\n    }\n}\n\nfn main() {\n    let novel = String::from(\"Call me Ishmael. Some years ago...\");\n    let excerpt = Excerpt::new(&novel); // excerpt borrows from novel\n    println!(\"First sentence: {}\", excerpt.first_sentence());\n    // novel must stay alive as long as excerpt exists\n}\n```\n\n```csharp\n// C# equivalent — no lifetime concerns, but no compile-time guarantee either\nclass Excerpt\n{\n    public string Text { get; }\n    public Excerpt(string text) => Text = text;\n    public string FirstSentence() => Text.Split('.')[0];\n}\n// What if the string is mutated elsewhere? Runtime surprise.\n```\n\n### The `'static` Lifetime\n```rust\n// 'static means \"lives for the entire program duration\"\nlet s: &'static str = \"I'm a string literal\"; // stored in binary, always valid\n\n// Common places you see 'static:\n// 1. String literals\n// 2. Global constants\n// 3. Thread::spawn requires 'static (thread might outlive the caller)\nstd::thread::spawn(move || {\n    // Closures sent to threads must own their data or use 'static references\n    println!(\"{s}\"); // OK: &'static str\n});\n\n// 'static does NOT mean \"immortal\" — it means \"CAN live forever if needed\"\nlet owned = String::from(\"hello\");\n// owned is NOT 'static, but it can be moved into a thread (ownership transfer)\n```\n\n### Common Borrow Checker Errors and Fixes\n\n| Error | Cause | Fix |\n|-------|-------|-----|\n| `missing lifetime specifier` | Multiple input references, ambiguous output | Add `<'a>` annotation tying output to correct input |\n| `does not live long enough` | Reference outlives the data it points to | Extend the data's scope, or return owned data instead |\n| `cannot borrow as mutable` | Immutable borrow still active | Use the immutable reference before mutating, or restructure |\n| `cannot move out of borrowed content` | Trying to take ownership of borrowed data | Use `.clone()`, or restructure to avoid the move |\n| `lifetime may not live long enough` | Struct borrow outlives source | Ensure the source data's scope encompasses the struct's usage |\n\n### Visualizing Lifetime Scopes\n\n```mermaid\ngraph TD\n    subgraph \"Scope Visualization\"\n        direction TB\n        A[\"fn main()\"] --> B[\"let s1 = String::from(&quot;hello&quot;)\"]\n        B --> C[\"{ // inner scope\"]\n        C --> D[\"let s2 = String::from(&quot;world&quot;)\"]\n        D --> E[\"let r = longest(&s1, &s2)\"]\n        E --> F[\"println!(&quot;{r}&quot;)  ✅ both alive\"]\n        F --> G[\"} // s2 dropped here\"]\n        G --> H[\"println!(&quot;{r}&quot;)  ❌ s2 gone!\"]\n    end\n\n    style F fill:#c8e6c9,color:#000\n    style H fill:#ffcdd2,color:#000\n```\n\n### Multiple Lifetime Parameters\n\nSometimes references come from different sources with different lifetimes:\n\n```rust\n// Two independent lifetimes: the return borrows only from 'a, not 'b\nfn first_with_context<'a, 'b>(data: &'a str, _context: &'b str) -> &'a str {\n    // Return borrows from 'data' only — 'context' can have a shorter lifetime\n    data.split(',').next().unwrap_or(data)\n}\n\nfn main() {\n    let data = String::from(\"alice,bob,charlie\");\n    let result;\n    {\n        let context = String::from(\"user lookup\"); // shorter lifetime\n        result = first_with_context(&data, &context);\n    } // context dropped — but result borrows from data, not context ✅\n    println!(\"{result}\");\n}\n```\n\n```csharp\n// C# — no lifetime tracking means you can't express \"borrows from A but not B\"\nstring FirstWithContext(string data, string context) => data.Split(',')[0];\n// Fine for GC'd languages, but Rust can prove safety without a GC\n```\n\n### Real-World Lifetime Patterns\n\n**Pattern 1: Iterator returning references**\n```rust\n// A parser that yields borrowed slices from the input\nstruct CsvRow<'a> {\n    fields: Vec<&'a str>,\n}\n\nfn parse_csv_line(line: &str) -> CsvRow<'_> {\n    // '_ tells the compiler \"infer the lifetime from the input\"\n    CsvRow {\n        fields: line.split(',').collect(),\n    }\n}\n```\n\n**Pattern 2: \"Return owned when in doubt\"**\n```rust\n// When lifetimes get complex, returning owned data is the pragmatic fix\nfn format_greeting(first: &str, last: &str) -> String {\n    // Returns owned String — no lifetime annotation needed\n    format!(\"Hello, {first} {last}!\")\n}\n\n// Only borrow when:\n// 1. Performance matters (avoiding allocation)\n// 2. The relationship between input and output lifetime is clear\n```\n\n**Pattern 3: Lifetime bounds on generics**\n```rust\n// \"T must live at least as long as 'a\"\nfn store_reference<'a, T: 'a>(cache: &mut Vec<&'a T>, item: &'a T) {\n    cache.push(item);\n}\n\n// Common in trait objects: Box<dyn Display + 'a>\nfn make_printer<'a>(text: &'a str) -> Box<dyn std::fmt::Display + 'a> {\n    Box::new(text)\n}\n```\n\n### When to Reach for `'static`\n\n| Scenario | Use `'static`? | Alternative |\n|----------|:-----------:|-------------|\n| String literals | ✅ Yes — they're always `'static` | — |\n| `thread::spawn` closure | Often — thread outlives caller | Use `thread::scope` for borrowed data |\n| Global config | ✅ `lazy_static!` or `OnceLock` | Pass references through params |\n| Trait objects stored long-term | Often — `Box<dyn Trait + 'static>` | Parameterize the container with `'a` |\n| Temporary borrowing | ❌ Never — over-constraining | Use the actual lifetime |\n\n<details>\n<summary><strong>🏋️ Exercise: Lifetime Annotations</strong> (click to expand)</summary>\n\n**Challenge**: Add the correct lifetime annotations to make this compile:\n\n```rust\nstruct Config {\n    db_url: String,\n    api_key: String,\n}\n\n// TODO: Add lifetime annotations\nfn get_connection_info(config: &Config) -> (&str, &str) {\n    (&config.db_url, &config.api_key)\n}\n\n// TODO: This struct borrows from Config — add lifetime parameter\nstruct ConnectionInfo {\n    db_url: &str,\n    api_key: &str,\n}\n```\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nstruct Config {\n    db_url: String,\n    api_key: String,\n}\n\n// Rule 3 doesn't apply (no &self), Rule 2 applies (one input → output)\n// So the compiler handles this automatically — no annotation needed!\nfn get_connection_info(config: &Config) -> (&str, &str) {\n    (&config.db_url, &config.api_key)\n}\n\n// Struct lifetime annotation needed:\nstruct ConnectionInfo<'a> {\n    db_url: &'a str,\n    api_key: &'a str,\n}\n\nfn make_info<'a>(config: &'a Config) -> ConnectionInfo<'a> {\n    ConnectionInfo {\n        db_url: &config.db_url,\n        api_key: &config.api_key,\n    }\n}\n```\n\n**Key takeaway**: Lifetime elision often saves you from writing annotations on functions, but structs that borrow data always need explicit `<'a>`.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Lifetimes: Telling the Compiler How Long References Live What you'll learn: Why lifetimes exist (no GC means the compiler needs proof), lifetime annotation syntax, elision rules, struct lifetimes, the 'static lifetime, and common borrow checker errors with fixes. Difficulty: 🔴 Advanced C# developers never think about reference lifetimes — the garbage collector handles reachability. In Rust, the compiler needs proof that every reference is valid for as long as it's used. Lifetimes are that proof. Why Lifetimes Exist Lifetime Annotations C# Comparison Lifetime Elision Rules Most of the time you don't need to write lifetime annotations. The compiler applies three rules automatically: | Rule | Description | Example | |------|-------------|---------| | Rule 1 | Each reference parameter gets its own lifetime | fn foo(x: &str, y: &str) → fn foo (x: &'a str, y: &'b str) | | Rule 2 | If there's exactly one input lifetime, it's assigned to all output lifetimes | fn first(s: &str) -> &str → fn first (s: &'a str) -> &'a str | | Rule 3 | If one input is &self or &mut self, that lifetime is assigned to all outputs | fn name(&self) -> &str → works because of &self | Struct Lifetimes The 'static Lifetime Common Borrow Checker Errors and Fixes | Error | Cause | Fix | |-------|-------|-----| | missing lifetime specifier | Multiple input references, ambiguous output | Add annotation tying output to correct input | | does not live long enough | Reference outlives the data it points to | Extend the data's scope, or return owned data instead | | cannot borrow as mutable | Immutable borrow still active | Use the immutable reference before mutating, or restructure | | cannot move out of borrowed content | Trying to take ownership of borrowed data | Use .clone(), or restructure to avoid the move | | lifetime may not live long enough | Struct borrow outlives source | Ensure the source data's scope encompasses the struct's usage | Visualizing Lifetime Scopes Multiple Lifetime Parameters Sometimes references come from different sources with different lifetimes: Real-World Lifetime Patterns Pattern 1: Iterator returning references Pattern 2: \"Return owned when in doubt\" Pattern 3: Lifetime bounds on generics When to Reach for 'static | Scenario | Use 'static? | Alternative | |----------|:-----------:|-------------| | String literals | ✅ Yes — they're always 'static | — | | thread::spawn closure | Often — thread outlives caller | Use thread::scope for borrowed data | | Global config | ✅ lazystatic! or OnceLock | Pass references through params | | Trait objects stored long-term | Often — Box | Parameterize the container with 'a | | Temporary borrowing | ❌ Never — over-constraining | Use the actual lifetime | 🏋️ Exercise: Lifetime Annotations (click to expand) Challenge: Add the correct lifetime annotations to make this compile: 🔑 Solution Key takeaway: Lifetime elision often saves you from writing annotations on functions, but structs that borrow data always need explicit .",
+  "contentType": "reference",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "advanced",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "lifetimes-telling-the-compiler-how-long-references-live",
+      "text": "Lifetimes: Telling the Compiler How Long References Live"
+    },
+    {
+      "depth": 3,
+      "slug": "why-lifetimes-exist",
+      "text": "Why Lifetimes Exist"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetime-annotations",
+      "text": "Lifetime Annotations"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison",
+      "text": "C# Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetime-elision-rules",
+      "text": "Lifetime Elision Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "struct-lifetimes",
+      "text": "Struct Lifetimes"
+    },
+    {
+      "depth": 3,
+      "slug": "the-static-lifetime",
+      "text": "The 'static Lifetime"
+    },
+    {
+      "depth": 3,
+      "slug": "common-borrow-checker-errors-and-fixes",
+      "text": "Common Borrow Checker Errors and Fixes"
+    },
+    {
+      "depth": 3,
+      "slug": "visualizing-lifetime-scopes",
+      "text": "Visualizing Lifetime Scopes"
+    },
+    {
+      "depth": 3,
+      "slug": "multiple-lifetime-parameters",
+      "text": "Multiple Lifetime Parameters"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-lifetime-patterns",
+      "text": "Real-World Lifetime Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-reach-for-static",
+      "text": "When to Reach for 'static"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 1,
+  "order": 15,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 11,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "lifetimes-telling-the-compiler-how-long-references-live",
+      "text": "Lifetimes: Telling the Compiler How Long References Live"
+    },
+    {
+      "depth": 3,
+      "slug": "why-lifetimes-exist",
+      "text": "Why Lifetimes Exist"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetime-annotations",
+      "text": "Lifetime Annotations"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison",
+      "text": "C# Comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "lifetime-elision-rules",
+      "text": "Lifetime Elision Rules"
+    },
+    {
+      "depth": 3,
+      "slug": "struct-lifetimes",
+      "text": "Struct Lifetimes"
+    },
+    {
+      "depth": 3,
+      "slug": "the-static-lifetime",
+      "text": "The 'static Lifetime"
+    },
+    {
+      "depth": 3,
+      "slug": "common-borrow-checker-errors-and-fixes",
+      "text": "Common Borrow Checker Errors and Fixes"
+    },
+    {
+      "depth": 3,
+      "slug": "visualizing-lifetime-scopes",
+      "text": "Visualizing Lifetime Scopes"
+    },
+    {
+      "depth": 3,
+      "slug": "multiple-lifetime-parameters",
+      "text": "Multiple Lifetime Parameters"
+    },
+    {
+      "depth": 3,
+      "slug": "real-world-lifetime-patterns",
+      "text": "Real-World Lifetime Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "when-to-reach-for-static",
+      "text": "When to Reach for 'static"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch07-2-lifetimes-deep-dive.md",
+  "summaryLabel": "Lifetimes Deep Dive",
+  "title": "Lifetimes: Telling the Compiler How Long References Live",
+  "titleRaw": "Lifetimes: Telling the Compiler How Long References Live",
+  "totalCodeBlockCount": 30,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 493
+}

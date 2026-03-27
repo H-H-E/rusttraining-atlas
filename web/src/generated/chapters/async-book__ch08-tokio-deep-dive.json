@@ -1,0 +1,105 @@
+{
+  "bookSlug": "async-book",
+  "bookTitle": "Async Rust: From Futures to Production",
+  "chapterId": "async-book:ch08-tokio-deep-dive",
+  "chapterSlug": "ch08-tokio-deep-dive",
+  "codeLanguages": [
+    "rust",
+    "mermaid"
+  ],
+  "content": "# 8. Tokio Deep Dive 🟡\n\n> **What you'll learn:**\n> - Runtime flavors: multi-thread vs current-thread and when to use each\n> - `tokio::spawn`, the `'static` requirement, and `JoinHandle`\n> - Task cancellation semantics (cancel-on-drop)\n> - Sync primitives: Mutex, RwLock, Semaphore, and all four channel types\n\n## Runtime Flavors: Multi-Thread vs Current-Thread\n\nTokio offers two runtime configurations:\n\n```rust\n// Multi-threaded (default with #[tokio::main])\n// Uses a work-stealing thread pool — tasks can move between threads\n#[tokio::main]\nasync fn main() {\n    // N worker threads (default = number of CPU cores)\n    // Tasks are Send + 'static\n}\n\n// Current-thread — everything runs on one thread\n#[tokio::main(flavor = \"current_thread\")]\nasync fn main() {\n    // Single-threaded — tasks don't need to be Send\n    // Lighter weight, good for simple tools or WASM\n}\n\n// Manual runtime construction:\nlet rt = tokio::runtime::Builder::new_multi_thread()\n    .worker_threads(4)\n    .enable_all()\n    .build()\n    .unwrap();\n\nrt.block_on(async {\n    println!(\"Running on custom runtime\");\n});\n```\n\n```mermaid\ngraph TB\n    subgraph \"Multi-Thread (default)\"\n        MT_Q1[\"Thread 1<br/>Task A, Task D\"]\n        MT_Q2[\"Thread 2<br/>Task B\"]\n        MT_Q3[\"Thread 3<br/>Task C, Task E\"]\n        STEAL[\"Work Stealing:<br/>idle threads steal from busy ones\"]\n        MT_Q1 <--> STEAL\n        MT_Q2 <--> STEAL\n        MT_Q3 <--> STEAL\n    end\n\n    subgraph \"Current-Thread\"\n        ST_Q[\"Single Thread<br/>Task A → Task B → Task C → Task D\"]\n    end\n\n    style MT_Q1 fill:#c8e6c9,color:#000\n    style MT_Q2 fill:#c8e6c9,color:#000\n    style MT_Q3 fill:#c8e6c9,color:#000\n    style ST_Q fill:#bbdefb,color:#000\n```\n\n### tokio::spawn and the 'static Requirement\n\n`tokio::spawn` puts a future onto the runtime's task queue. Because it might run on *any* worker thread at *any* time, the future must be `Send + 'static`:\n\n```rust\nuse tokio::task;\n\nasync fn example() {\n    let data = String::from(\"hello\");\n\n    // ✅ Works: move ownership into the task\n    let handle = task::spawn(async move {\n        println!(\"{data}\");\n        data.len()\n    });\n\n    let len = handle.await.unwrap();\n    println!(\"Length: {len}\");\n}\n\nasync fn problem() {\n    let data = String::from(\"hello\");\n\n    // ❌ FAILS: data is borrowed, not 'static\n    // task::spawn(async {\n    //     println!(\"{data}\"); // borrows `data` — not 'static\n    // });\n\n    // ❌ FAILS: Rc is not Send\n    // let rc = std::rc::Rc::new(42);\n    // task::spawn(async move {\n    //     println!(\"{rc}\"); // Rc is !Send — can't cross thread boundary\n    // });\n}\n```\n\n**Why `'static`?** The spawned task runs independently — it might outlive the scope that created it. The compiler can't prove the references will remain valid, so it requires owned data.\n\n**Why `Send`?** The task might be resumed on a different thread than where it was suspended. All data held across `.await` points must be safe to send between threads.\n\n```rust\n// Common pattern: clone shared data into the task\nlet shared = Arc::new(config);\n\nfor i in 0..10 {\n    let shared = Arc::clone(&shared); // Clone the Arc, not the data\n    tokio::spawn(async move {\n        process_item(i, &shared).await;\n    });\n}\n```\n\n### JoinHandle and Task Cancellation\n\n```rust\nuse tokio::task::JoinHandle;\nuse tokio::time::{sleep, Duration};\n\nasync fn cancellation_example() {\n    let handle: JoinHandle<String> = tokio::spawn(async {\n        sleep(Duration::from_secs(10)).await;\n        \"completed\".to_string()\n    });\n\n    // Cancel the task by dropping the handle? NO — task keeps running!\n    // drop(handle); // Task continues in the background\n\n    // To actually cancel, call abort():\n    handle.abort();\n\n    // Awaiting an aborted task returns JoinError\n    match handle.await {\n        Ok(val) => println!(\"Got: {val}\"),\n        Err(e) if e.is_cancelled() => println!(\"Task was cancelled\"),\n        Err(e) => println!(\"Task panicked: {e}\"),\n    }\n}\n```\n\n> **Important**: Dropping a `JoinHandle` does NOT cancel the task in tokio.\n> The task becomes *detached* and keeps running. You must explicitly call\n> `.abort()` to cancel it. This is different from dropping a `Future` directly,\n> which does cancel/drop the underlying computation.\n\n### Tokio Sync Primitives\n\nTokio provides async-aware synchronization primitives. The key principle: **don't use `std::sync::Mutex` across `.await` points**.\n\n```rust\nuse tokio::sync::{Mutex, RwLock, Semaphore, mpsc, oneshot, broadcast, watch};\n\n// --- Mutex ---\n// Async mutex: the lock() method is async and won't block the thread\nlet data = Arc::new(Mutex::new(vec![1, 2, 3]));\n{\n    let mut guard = data.lock().await; // Non-blocking lock\n    guard.push(4);\n} // Guard dropped here — lock released\n\n// --- Channels ---\n// mpsc: Multiple producer, single consumer\nlet (tx, mut rx) = mpsc::channel::<String>(100); // Bounded buffer\n\ntokio::spawn(async move {\n    tx.send(\"hello\".into()).await.unwrap();\n});\n\nlet msg = rx.recv().await.unwrap();\n\n// oneshot: Single value, single consumer\nlet (tx, rx) = oneshot::channel::<i32>();\ntx.send(42).unwrap(); // No await needed — either sends or fails\nlet val = rx.await.unwrap();\n\n// broadcast: Multiple producers, multiple consumers (all get every message)\nlet (tx, _) = broadcast::channel::<String>(100);\nlet mut rx1 = tx.subscribe();\nlet mut rx2 = tx.subscribe();\n\n// watch: Single value, multiple consumers (only latest value)\nlet (tx, rx) = watch::channel(0u64);\ntx.send(42).unwrap();\nprintln!(\"Latest: {}\", *rx.borrow());\n```\n\n> **Note:** `.unwrap()` is used for brevity throughout these channel examples.\n> In production, handle send/receive errors gracefully — a failed `.send()` means\n> the receiver was dropped, and a failed `.recv()` means the channel is closed.\n\n```mermaid\ngraph LR\n    subgraph \"Channel Types\"\n        direction TB\n        MPSC[\"mpsc<br/>N→1<br/>Buffered queue\"]\n        ONESHOT[\"oneshot<br/>1→1<br/>Single value\"]\n        BROADCAST[\"broadcast<br/>N→N<br/>All receivers get all\"]\n        WATCH[\"watch<br/>1→N<br/>Latest value only\"]\n    end\n\n    P1[\"Producer 1\"] --> MPSC\n    P2[\"Producer 2\"] --> MPSC\n    MPSC --> C1[\"Consumer\"]\n\n    P3[\"Producer\"] --> ONESHOT\n    ONESHOT --> C2[\"Consumer\"]\n\n    P4[\"Producer\"] --> BROADCAST\n    BROADCAST --> C3[\"Consumer 1\"]\n    BROADCAST --> C4[\"Consumer 2\"]\n\n    P5[\"Producer\"] --> WATCH\n    WATCH --> C5[\"Consumer 1\"]\n    WATCH --> C6[\"Consumer 2\"]\n```\n\n## Case Study: Choosing the Right Channel for a Notification Service\n\nYou're building a notification service where:\n- Multiple API handlers produce events\n- A single background task batches and sends them\n- A config watcher updates rate limits at runtime\n- A shutdown signal must reach all components\n\n**Which channels for each?**\n\n| Requirement | Channel | Why |\n|-------------|---------|-----|\n| API handlers → Batcher | `mpsc` (bounded) | N producers, 1 consumer. Bounded for backpressure — if the batcher falls behind, API handlers slow down instead of OOM |\n| Config watcher → Rate limiter | `watch` | Only the latest config matters. Multiple readers (each worker) see the current value |\n| Shutdown signal → All components | `broadcast` | Every component must receive the shutdown notification independently |\n| Single health-check response | `oneshot` | Request/response pattern — one value, then done |\n\n```mermaid\ngraph LR\n    subgraph \"Notification Service\"\n        direction TB\n        API1[\"API Handler 1\"] -->|mpsc| BATCH[\"Batcher\"]\n        API2[\"API Handler 2\"] -->|mpsc| BATCH\n        CONFIG[\"Config Watcher\"] -->|watch| RATE[\"Rate Limiter\"]\n        CTRL[\"Ctrl+C\"] -->|broadcast| API1\n        CTRL -->|broadcast| BATCH\n        CTRL -->|broadcast| RATE\n    end\n\n    style API1 fill:#d4efdf,stroke:#27ae60,color:#000\n    style API2 fill:#d4efdf,stroke:#27ae60,color:#000\n    style BATCH fill:#e8f4f8,stroke:#2980b9,color:#000\n    style CONFIG fill:#fef9e7,stroke:#f39c12,color:#000\n    style RATE fill:#fef9e7,stroke:#f39c12,color:#000\n    style CTRL fill:#fadbd8,stroke:#e74c3c,color:#000\n```\n\n<details>\n<summary><strong>🏋️ Exercise: Build a Task Pool</strong> (click to expand)</summary>\n\n**Challenge**: Build a function `run_with_limit` that accepts a list of async closures and a concurrency limit, executing at most N tasks simultaneously. Use `tokio::sync::Semaphore`.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nuse std::future::Future;\nuse std::sync::Arc;\nuse tokio::sync::Semaphore;\n\nasync fn run_with_limit<F, Fut, T>(tasks: Vec<F>, limit: usize) -> Vec<T>\nwhere\n    F: FnOnce() -> Fut + Send + 'static,\n    Fut: Future<Output = T> + Send + 'static,\n    T: Send + 'static,\n{\n    let semaphore = Arc::new(Semaphore::new(limit));\n    let mut handles = Vec::new();\n\n    for task in tasks {\n        let permit = Arc::clone(&semaphore);\n        let handle = tokio::spawn(async move {\n            let _permit = permit.acquire().await.unwrap();\n            // Permit is held while task runs, then dropped\n            task().await\n        });\n        handles.push(handle);\n    }\n\n    let mut results = Vec::new();\n    for handle in handles {\n        results.push(handle.await.unwrap());\n    }\n    results\n}\n\n// Usage:\n// let tasks: Vec<_> = urls.into_iter().map(|url| {\n//     move || async move { fetch(url).await }\n// }).collect();\n// let results = run_with_limit(tasks, 10).await; // Max 10 concurrent\n```\n\n**Key takeaway**: `Semaphore` is the standard way to limit concurrency in tokio. Each task acquires a permit before starting work. When the semaphore is full, new tasks wait asynchronously (non-blocking) until a slot opens.\n\n</details>\n</details>\n\n> **Key Takeaways — Tokio Deep Dive**\n> - Use `multi_thread` for servers (default); `current_thread` for CLI tools, tests, or `!Send` types\n> - `tokio::spawn` requires `'static` futures — use `Arc` or channels to share data\n> - Dropping a `JoinHandle` does **not** cancel the task — call `.abort()` explicitly\n> - Choose sync primitives by need: `Mutex` for shared state, `Semaphore` for concurrency limits, `mpsc`/`oneshot`/`broadcast`/`watch` for communication\n\n> **See also:** [Ch 9 — When Tokio Isn't the Right Fit](ch09-when-tokio-isnt-the-right-fit.md) for alternatives to spawn, [Ch 12 — Common Pitfalls](ch12-common-pitfalls.md) for MutexGuard-across-await bugs\n\n***\n\n\n",
+  "contentPlain": "8. Tokio Deep Dive 🟡 What you'll learn: - Runtime flavors: multi-thread vs current-thread and when to use each - tokio::spawn, the 'static requirement, and JoinHandle - Task cancellation semantics (cancel-on-drop) - Sync primitives: Mutex, RwLock, Semaphore, and all four channel types Runtime Flavors: Multi-Thread vs Current-Thread Tokio offers two runtime configurations: tokio::spawn and the 'static Requirement tokio::spawn puts a future onto the runtime's task queue. Because it might run on any worker thread at any time, the future must be Send + 'static: Why 'static? The spawned task runs independently — it might outlive the scope that created it. The compiler can't prove the references will remain valid, so it requires owned data. Why Send? The task might be resumed on a different thread than where it was suspended. All data held across .await points must be safe to send between threads. JoinHandle and Task Cancellation Important: Dropping a JoinHandle does NOT cancel the task in tokio. The task becomes detached and keeps running. You must explicitly call .abort() to cancel it. This is different from dropping a Future directly, which does cancel/drop the underlying computation. Tokio Sync Primitives Tokio provides async-aware synchronization primitives. The key principle: don't use std::sync::Mutex across .await points. Note: .unwrap() is used for brevity throughout these channel examples. In production, handle send/receive errors gracefully — a failed .send() means the receiver was dropped, and a failed .recv() means the channel is closed. Case Study: Choosing the Right Channel for a Notification Service You're building a notification service where: - Multiple API handlers produce events - A single background task batches and sends them - A config watcher updates rate limits at runtime - A shutdown signal must reach all components Which channels for each? | Requirement | Channel | Why | |-------------|---------|-----| | API handlers → Batcher | mpsc (bounded) | N producers, 1 consumer. Bounded for backpressure — if the batcher falls behind, API handlers slow down instead of OOM | | Config watcher → Rate limiter | watch | Only the latest config matters. Multiple readers (each worker) see the current value | | Shutdown signal → All components | broadcast | Every component must receive the shutdown notification independently | | Single health-check response | oneshot | Request/response pattern — one value, then done | 🏋️ Exercise: Build a Task Pool (click to expand) Challenge: Build a function runwithlimit that accepts a list of async closures and a concurrency limit, executing at most N tasks simultaneously. Use tokio::sync::Semaphore. 🔑 Solution Key takeaway: Semaphore is the standard way to limit concurrency in tokio. Each task acquires a permit before starting work. When the semaphore is full, new tasks wait asynchronously (non-blocking) until a slot opens. Key Takeaways — Tokio Deep Dive - Use multithread for servers (default); currentthread for CLI tools, tests, or !Send types - tokio::spawn requires 'static futures — use Arc or channels to share data - Dropping a JoinHandle does not cancel the task — call .abort() explicitly - Choose sync primitives by need: Mutex for shared state, Semaphore for concurrency limits, mpsc/oneshot/broadcast/watch for communication See also: Ch 9 — When Tokio Isn't the Right Fit for alternatives to spawn, Ch 12 — Common Pitfalls for MutexGuard-across-await bugs",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": "Tokio offers two runtime configurations:",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "8-tokio-deep-dive-",
+      "text": "8. Tokio Deep Dive 🟡"
+    },
+    {
+      "depth": 2,
+      "slug": "runtime-flavors-multi-thread-vs-current-thread",
+      "text": "Runtime Flavors: Multi-Thread vs Current-Thread"
+    },
+    {
+      "depth": 3,
+      "slug": "tokiospawn-and-the-static-requirement",
+      "text": "tokio::spawn and the 'static Requirement"
+    },
+    {
+      "depth": 3,
+      "slug": "joinhandle-and-task-cancellation",
+      "text": "JoinHandle and Task Cancellation"
+    },
+    {
+      "depth": 3,
+      "slug": "tokio-sync-primitives",
+      "text": "Tokio Sync Primitives"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-choosing-the-right-channel-for-a-notification-service",
+      "text": "Case Study: Choosing the Right Channel for a Notification Service"
+    }
+  ],
+  "localLinks": [
+    "/books/async-book/ch09-when-tokio-isnt-the-right-fit",
+    "/books/async-book/ch12-common-pitfalls"
+  ],
+  "mermaidCount": 3,
+  "order": 9,
+  "partTitle": "Part II: The Ecosystem",
+  "pathSlug": "async",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 6,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "runtime-flavors-multi-thread-vs-current-thread",
+      "text": "Runtime Flavors: Multi-Thread vs Current-Thread"
+    },
+    {
+      "depth": 3,
+      "slug": "tokiospawn-and-the-static-requirement",
+      "text": "tokio::spawn and the 'static Requirement"
+    },
+    {
+      "depth": 3,
+      "slug": "joinhandle-and-task-cancellation",
+      "text": "JoinHandle and Task Cancellation"
+    },
+    {
+      "depth": 3,
+      "slug": "tokio-sync-primitives",
+      "text": "Tokio Sync Primitives"
+    },
+    {
+      "depth": 2,
+      "slug": "case-study-choosing-the-right-channel-for-a-notification-service",
+      "text": "Case Study: Choosing the Right Channel for a Notification Service"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "async-book/src/ch08-tokio-deep-dive.md",
+  "summaryLabel": "8. Tokio Deep Dive",
+  "title": "Tokio Deep Dive",
+  "titleRaw": "8. Tokio Deep Dive 🟡",
+  "totalCodeBlockCount": 18,
+  "whatYouWillLearn": [
+    "Runtime flavors: multi-thread vs current-thread and when to use each",
+    "tokio::spawn, the 'static requirement, and JoinHandle",
+    "Task cancellation semantics (cancel-on-drop)",
+    "Sync primitives: Mutex, RwLock, Semaphore, and all four channel types"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 539
+}

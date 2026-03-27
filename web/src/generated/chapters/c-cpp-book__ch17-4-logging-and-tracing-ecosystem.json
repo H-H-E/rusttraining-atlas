@@ -1,0 +1,117 @@
+{
+  "bookSlug": "c-cpp-book",
+  "bookTitle": "Rust for C/C++ Programmers",
+  "chapterId": "c-cpp-book:ch17-4-logging-and-tracing-ecosystem",
+  "chapterSlug": "ch17-4-logging-and-tracing-ecosystem",
+  "codeLanguages": [
+    "rust",
+    "bash"
+  ],
+  "content": "## Logging and Tracing: syslog/printf → `log` + `tracing`\n\n> **What you'll learn:** Rust's two-layer logging architecture (facade + backend), the `log` and `tracing` crates, structured logging with spans, and how this replaces `printf`/`syslog` debugging.\n\nC++ diagnostic code typically uses `printf`, `syslog`, or custom logging frameworks.\nRust has a standardized two-layer logging architecture: a **facade** crate (`log` or\n`tracing`) and a **backend** (the actual logger implementation).\n\n### The `log` facade — Rust's universal logging API\n\nThe `log` crate provides macros that mirror syslog severity levels. Libraries use\n`log` macros; binaries choose a backend:\n\n```rust\n// Cargo.toml\n// [dependencies]\n// log = \"0.4\"\n// env_logger = \"0.11\"    # One of many backends\n\nuse log::{info, warn, error, debug, trace};\n\nfn check_sensor(id: u32, temp: f64) {\n    trace!(\"Reading sensor {id}\");           // Finest granularity\n    debug!(\"Sensor {id} raw value: {temp}\"); // Development-time detail\n\n    if temp > 85.0 {\n        warn!(\"Sensor {id} high temperature: {temp}°C\");\n    }\n    if temp > 95.0 {\n        error!(\"Sensor {id} CRITICAL: {temp}°C — initiating shutdown\");\n    }\n    info!(\"Sensor {id} check complete\");     // Normal operation\n}\n\nfn main() {\n    // Initialize the backend — typically done once in main()\n    env_logger::init();  // Controlled by RUST_LOG env var\n\n    check_sensor(0, 72.5);\n    check_sensor(1, 91.0);\n}\n```\n\n```bash\n# Control log level via environment variable\nRUST_LOG=debug cargo run          # Show debug and above\nRUST_LOG=warn cargo run           # Show only warn and error\nRUST_LOG=my_crate=trace cargo run # Per-module filtering\nRUST_LOG=my_crate::gpu=debug,warn cargo run  # Mix levels\n```\n\n### C++ comparison\n\n| C++ | Rust (`log`) | Notes |\n|-----|-------------|-------|\n| `printf(\"DEBUG: %s\\n\", msg)` | `debug!(\"{msg}\")` | Format checked at compile time |\n| `syslog(LOG_ERR, \"...\")` | `error!(\"...\")` | Backend decides where output goes |\n| `#ifdef DEBUG` around log calls | `trace!` / `debug!` compiled out at max_level | Zero-cost when disabled |\n| Custom `Logger::log(level, msg)` | `log::info!(\"...\")` — all crates use same API | Universal facade, swappable backend |\n| Per-file log verbosity | `RUST_LOG=crate::module=level` | Environment-based, no recompile |\n\n### The `tracing` crate — structured logging with spans\n\n`tracing` extends `log` with **structured fields** and **spans** (timed scopes).\nThis is especially useful for diagnostics code where you want to track context:\n\n```rust\n// Cargo.toml\n// [dependencies]\n// tracing = \"0.1\"\n// tracing-subscriber = { version = \"0.3\", features = [\"env-filter\"] }\n\nuse tracing::{info, warn, error, instrument, info_span};\n\n#[instrument(skip(data), fields(gpu_id = gpu_id, data_len = data.len()))]\nfn run_gpu_test(gpu_id: u32, data: &[u8]) -> Result<(), String> {\n    info!(\"Starting GPU test\");\n\n    let span = info_span!(\"ecc_check\", gpu_id);\n    let _guard = span.enter();  // All logs inside this scope include gpu_id\n\n    if data.is_empty() {\n        error!(gpu_id, \"No test data provided\");\n        return Err(\"empty data\".to_string());\n    }\n\n    // Structured fields — machine-parseable, not just string interpolation\n    info!(\n        gpu_id,\n        temp_celsius = 72.5,\n        ecc_errors = 0,\n        \"ECC check passed\"\n    );\n\n    Ok(())\n}\n\nfn main() {\n    // Initialize tracing subscriber\n    tracing_subscriber::fmt()\n        .with_env_filter(\"debug\")  // Or use RUST_LOG env var\n        .with_target(true)          // Show module path\n        .with_thread_ids(true)      // Show thread IDs\n        .init();\n\n    let _ = run_gpu_test(0, &[1, 2, 3]);\n}\n```\n\nOutput with `tracing-subscriber`:\n```rust\n2026-02-15T10:30:00.123Z DEBUG ThreadId(01) run_gpu_test{gpu_id=0 data_len=3}: my_crate: Starting GPU test\n2026-02-15T10:30:00.124Z  INFO ThreadId(01) run_gpu_test{gpu_id=0 data_len=3}:ecc_check{gpu_id=0}: my_crate: ECC check passed gpu_id=0 temp_celsius=72.5 ecc_errors=0\n```\n\n### `#[instrument]` — automatic span creation\n\nThe `#[instrument]` attribute automatically creates a span with the function name\nand its arguments:\n\n```rust\nuse tracing::instrument;\n\n#[instrument]\nfn parse_sel_record(record_id: u16, sensor_type: u8, data: &[u8]) -> Result<(), String> {\n    // Every log inside this function automatically includes:\n    // record_id, sensor_type, and data (if Debug)\n    tracing::debug!(\"Parsing SEL record\");\n    Ok(())\n}\n\n// skip: exclude large/sensitive args from the span\n// fields: add computed fields\n#[instrument(skip(raw_buffer), fields(buf_len = raw_buffer.len()))]\nfn decode_ipmi_response(raw_buffer: &[u8]) -> Result<Vec<u8>, String> {\n    tracing::trace!(\"Decoding {} bytes\", raw_buffer.len());\n    Ok(raw_buffer.to_vec())\n}\n```\n\n### `log` vs `tracing` — which to use\n\n| Aspect | `log` | `tracing` |\n|--------|-------|-----------|\n| **Complexity** | Simple — 5 macros | Richer — spans, fields, instruments |\n| **Structured data** | String interpolation only | Key-value fields: `info!(gpu_id = 0, \"msg\")` |\n| **Timing / spans** | No | Yes — `#[instrument]`, `span.enter()` |\n| **Async support** | Basic | First-class — spans propagate across `.await` |\n| **Compatibility** | Universal facade | Compatible with `log` (has a `log` bridge) |\n| **When to use** | Simple applications, libraries | Diagnostic tools, async code, observability |\n\n> **Recommendation**: Use `tracing` for production diagnostic-style projects (diagnostic tools\n> with structured output). Use `log` for simple libraries where you want minimal\n> dependencies. `tracing` includes a compatibility layer so libraries using `log`\n> macros still work with a `tracing` subscriber.\n\n### Backend options\n\n| Backend Crate | Output | Use Case |\n|--------------|--------|----------|\n| `env_logger` | stderr, colored | Development, simple CLI tools |\n| `tracing-subscriber` | stderr, formatted | Production with `tracing` |\n| `syslog` | System syslog | Linux system services |\n| `tracing-journald` | systemd journal | systemd-managed services |\n| `tracing-appender` | Rotating log files | Long-running daemons |\n| `tracing-opentelemetry` | OpenTelemetry collector | Distributed tracing |\n\n----\n\n",
+  "contentPlain": "Logging and Tracing: syslog/printf → log + tracing What you'll learn: Rust's two-layer logging architecture (facade + backend), the log and tracing crates, structured logging with spans, and how this replaces printf/syslog debugging. C++ diagnostic code typically uses printf, syslog, or custom logging frameworks. Rust has a standardized two-layer logging architecture: a facade crate (log or tracing) and a backend (the actual logger implementation). The log facade — Rust's universal logging API The log crate provides macros that mirror syslog severity levels. Libraries use log macros; binaries choose a backend: C++ comparison | C++ | Rust (log) | Notes | |-----|-------------|-------| | printf(\"DEBUG: %s\\n\", msg) | debug!(\"{msg}\") | Format checked at compile time | | syslog(LOGERR, \"...\") | error!(\"...\") | Backend decides where output goes | | #ifdef DEBUG around log calls | trace! / debug! compiled out at maxlevel | Zero-cost when disabled | | Custom Logger::log(level, msg) | log::info!(\"...\") — all crates use same API | Universal facade, swappable backend | | Per-file log verbosity | RUSTLOG=crate::module=level | Environment-based, no recompile | The tracing crate — structured logging with spans tracing extends log with structured fields and spans (timed scopes). This is especially useful for diagnostics code where you want to track context: Output with tracing-subscriber: #[instrument] — automatic span creation The #[instrument] attribute automatically creates a span with the function name and its arguments: log vs tracing — which to use | Aspect | log | tracing | |--------|-------|-----------| | Complexity | Simple — 5 macros | Richer — spans, fields, instruments | | Structured data | String interpolation only | Key-value fields: info!(gpuid = 0, \"msg\") | | Timing / spans | No | Yes — #[instrument], span.enter() | | Async support | Basic | First-class — spans propagate across .await | | Compatibility | Universal facade | Compatible with log (has a log bridge) | | When to use | Simple applications, libraries | Diagnostic tools, async code, observability | Recommendation: Use tracing for production diagnostic-style projects (diagnostic tools with structured output). Use log for simple libraries where you want minimal dependencies. tracing includes a compatibility layer so libraries using log macros still work with a tracing subscriber. Backend options | Backend Crate | Output | Use Case | |--------------|--------|----------| | envlogger | stderr, colored | Development, simple CLI tools | | tracing-subscriber | stderr, formatted | Production with tracing | | syslog | System syslog | Linux system services | | tracing-journald | systemd journal | systemd-managed services | | tracing-appender | Rotating log files | Long-running daemons | | tracing-opentelemetry | OpenTelemetry collector | Distributed tracing | ----",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "C++ diagnostic code typically uses printf, syslog, or custom logging frameworks.",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "logging-and-tracing-syslogprintf--log--tracing",
+      "text": "Logging and Tracing: syslog/printf → log + tracing"
+    },
+    {
+      "depth": 3,
+      "slug": "the-log-facade--rusts-universal-logging-api",
+      "text": "The log facade — Rust's universal logging API"
+    },
+    {
+      "depth": 1,
+      "slug": "control-log-level-via-environment-variable",
+      "text": "Control log level via environment variable"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison",
+      "text": "C++ comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "the-tracing-crate--structured-logging-with-spans",
+      "text": "The tracing crate — structured logging with spans"
+    },
+    {
+      "depth": 3,
+      "slug": "instrument--automatic-span-creation",
+      "text": "#[instrument] — automatic span creation"
+    },
+    {
+      "depth": 3,
+      "slug": "log-vs-tracing--which-to-use",
+      "text": "log vs tracing — which to use"
+    },
+    {
+      "depth": 3,
+      "slug": "backend-options",
+      "text": "Backend options"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 31,
+  "partTitle": "Part III — Best Practices & Reference",
+  "pathSlug": "c-cpp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 4,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "logging-and-tracing-syslogprintf--log--tracing",
+      "text": "Logging and Tracing: syslog/printf → log + tracing"
+    },
+    {
+      "depth": 3,
+      "slug": "the-log-facade--rusts-universal-logging-api",
+      "text": "The log facade — Rust's universal logging API"
+    },
+    {
+      "depth": 3,
+      "slug": "c-comparison",
+      "text": "C++ comparison"
+    },
+    {
+      "depth": 3,
+      "slug": "the-tracing-crate--structured-logging-with-spans",
+      "text": "The tracing crate — structured logging with spans"
+    },
+    {
+      "depth": 3,
+      "slug": "instrument--automatic-span-creation",
+      "text": "#[instrument] — automatic span creation"
+    },
+    {
+      "depth": 3,
+      "slug": "log-vs-tracing--which-to-use",
+      "text": "log vs tracing — which to use"
+    },
+    {
+      "depth": 3,
+      "slug": "backend-options",
+      "text": "Backend options"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "c-cpp-book/src/ch17-4-logging-and-tracing-ecosystem.md",
+  "summaryLabel": "Logging and Tracing Ecosystem",
+  "title": "Logging and Tracing: syslog/printf → log + tracing",
+  "titleRaw": "Logging and Tracing: syslog/printf → log + tracing",
+  "totalCodeBlockCount": 10,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 435
+}

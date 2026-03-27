@@ -1,0 +1,481 @@
+{
+  "bookSlug": "engineering-book",
+  "bookTitle": "Rust Engineering Practices — Beyond cargo build",
+  "chapterId": "engineering-book:ch07-release-profiles-and-binary-size",
+  "chapterSlug": "ch07-release-profiles-and-binary-size",
+  "codeLanguages": [
+    "toml",
+    "rust",
+    "bash",
+    "mermaid"
+  ],
+  "content": "# Release Profiles and Binary Size 🟡\n\n> **What you'll learn:**\n> - Release profile anatomy: LTO, codegen-units, panic strategy, strip, opt-level\n> - Thin vs Fat vs Cross-Language LTO trade-offs\n> - Binary size analysis with `cargo-bloat`\n> - Dependency trimming with `cargo-udeps`, `cargo-machete` and `cargo-shear`\n>\n> **Cross-references:** [Compile-Time Tools](ch08-compile-time-and-developer-tools.md) — the other half of optimization · [Benchmarking](ch03-benchmarking-measuring-what-matters.md) — measure runtime before you optimize · [Dependencies](ch06-dependency-management-and-supply-chain-s.md) — trimming deps reduces both size and compile time\n\nThe default `cargo build --release` is already good. But for production\ndeployment — especially single-binary tools deployed to thousands of servers —\nthere's a significant gap between \"good\" and \"optimized.\" This chapter covers\nthe profile knobs and the tools to measure binary size.\n\n### Release Profile Anatomy\n\nCargo profiles control how `rustc` compiles your code. The defaults are\nconservative — designed for broad compatibility, not maximum performance:\n\n```toml\n# Cargo.toml — Cargo's built-in defaults (what you get if you specify nothing)\n\n[profile.release]\nopt-level = 3        # Optimization level (0=none, 1=basic, 2=good, 3=aggressive)\nlto = false          # Link-time optimization OFF\ncodegen-units = 16   # Parallel compilation units (faster compile, less optimization)\npanic = \"unwind\"     # Stack unwinding on panic (larger binary, catch_unwind works)\nstrip = \"none\"       # Keep all symbols and debug info\noverflow-checks = false  # No integer overflow checks in release\ndebug = false        # No debug info in release\n```\n\n**Production-optimized profile** (what the project already uses):\n\n```toml\n[profile.release]\nlto = true           # Full cross-crate optimization\ncodegen-units = 1    # Single codegen unit — maximum optimization opportunity\npanic = \"abort\"      # No unwinding overhead — smaller, faster\nstrip = true         # Remove all symbols — smaller binary\n```\n\n**The impact of each setting:**\n\n| Setting | Default → Optimized | Binary Size | Runtime Speed | Compile Time |\n|---------|---------------------|-------------|---------------|--------------|\n| `lto = false → true` | — | -10 to -20% | +5 to +20% | 2-5× slower |\n| `codegen-units = 16 → 1` | — | -5 to -10% | +5 to +10% | 1.5-2× slower |\n| `panic = \"unwind\" → \"abort\"` | — | -5 to -10% | Negligible | Negligible |\n| `strip = \"none\" → true` | — | -50 to -70% | None | None |\n| `opt-level = 3 → \"s\"` | — | -10 to -30% | -5 to -10% | Similar |\n| `opt-level = 3 → \"z\"` | — | -15 to -40% | -10 to -20% | Similar |\n\n**Additional profile tweaks:**\n\n```toml\n[profile.release]\n# All of the above, plus:\noverflow-checks = true    # Keep overflow checks even in release (safety > speed)\ndebug = \"line-tables-only\" # Minimal debug info for backtraces without full DWARF\nrpath = false             # Don't embed runtime library paths\nincremental = false       # Disable incremental compilation (cleaner builds)\n\n# For size-optimized builds (embedded, WASM):\n# opt-level = \"z\"         # Optimize for size aggressively\n# strip = \"symbols\"       # Strip symbols but keep debug sections\n```\n\n**Per-crate profile overrides** — optimize hot crates, leave others alone:\n\n```toml\n# Dev builds: optimize dependencies but not your code (fast recompile)\n[profile.dev.package.\"*\"]\nopt-level = 2          # Optimize all dependencies in dev mode\n\n# Release builds: override specific crate optimization\n[profile.release.package.serde_json]\nopt-level = 3          # Maximum optimization for JSON parsing\ncodegen-units = 1\n\n# Test profile: match release behavior for accurate integration tests\n[profile.test]\nopt-level = 1          # Some optimization to avoid timeout in slow tests\n```\n\n### LTO in Depth — Thin vs Fat vs Cross-Language\n\nLink-Time Optimization lets LLVM optimize across crate boundaries — inlining\nfunctions from `serde_json` into your parsing code, removing dead code from\n`regex`, etc. Without LTO, each crate is a separate optimization island.\n\n```toml\n[profile.release]\n# Option 1: Fat LTO (default when lto = true)\nlto = true\n# All code merged into one LLVM module → maximum optimization\n# Slowest compile, smallest/fastest binary\n\n# Option 2: Thin LTO\nlto = \"thin\"\n# Each crate stays separate but LLVM does cross-module optimization\n# Faster compile than fat LTO, nearly as good optimization\n# Best trade-off for most projects\n\n# Option 3: No LTO\nlto = false\n# Only intra-crate optimization\n# Fastest compile, larger binary\n\n# Option 4: Off (explicit)\nlto = \"off\"\n# Same as false\n```\n\n**Fat LTO vs Thin LTO:**\n\n| Aspect | Fat LTO (`true`) | Thin LTO (`\"thin\"`) |\n|--------|-------------------|----------------------|\n| Optimization quality | Best | ~95% of fat |\n| Compile time | Slow (all code in one module) | Moderate (parallel modules) |\n| Memory usage | High (all LLVM IR in memory) | Lower (streaming) |\n| Parallelism | None (single module) | Good (per-module) |\n| Recommended for | Final release builds | CI builds, development |\n\n**Cross-language LTO** — optimize across Rust and C boundaries:\n\n```toml\n[profile.release]\nlto = true\n\n# Cargo.toml — for crates using the cc crate\n[build-dependencies]\ncc = \"1.0\"\n```\n\n```rust\n// build.rs — enable cross-language (linker-plugin) LTO\nfn main() {\n    // The cc crate respects CFLAGS from the environment.\n    // For cross-language LTO, compile C code with:\n    //   -flto=thin -O2\n    cc::Build::new()\n        .file(\"csrc/fast_parser.c\")\n        .flag(\"-flto=thin\")\n        .opt_level(2)\n        .compile(\"fast_parser\");\n}\n```\n\n```bash\n# Enable linker-plugin LTO (requires compatible LLD or gold linker)\nRUSTFLAGS=\"-Clinker-plugin-lto -Clinker=clang -Clink-arg=-fuse-ld=lld\" \\\n    cargo build --release\n```\n\nCross-language LTO allows LLVM to inline C functions into Rust callers\nand vice versa. This is most impactful for FFI-heavy code where small C\nfunctions are called frequently (e.g., IPMI ioctl wrappers).\n\n### Binary Size Analysis with cargo-bloat\n\n[`cargo-bloat`](https://github.com/RazrFalcon/cargo-bloat) answers:\n\"What functions and crates are taking up the most space in my binary?\"\n\n```bash\n# Install\ncargo install cargo-bloat\n\n# Show largest functions\ncargo bloat --release -n 20\n# Output:\n#  File  .text     Size          Crate    Name\n#  2.8%   5.1%  78.5KiB  serde_json       serde_json::de::Deserializer::parse_...\n#  2.1%   3.8%  58.2KiB  regex_syntax     regex_syntax::ast::parse::ParserI::p...\n#  1.5%   2.7%  42.1KiB  accel_diag         accel_diag::vendor::parse_smi_output\n#  ...\n\n# Show by crate (which dependencies are biggest)\ncargo bloat --release --crates\n# Output:\n#  File  .text     Size Crate\n# 12.3%  22.1%  340KiB serde_json\n#  8.7%  15.6%  240KiB regex\n#  6.2%  11.1%  170KiB std\n#  5.1%   9.2%  141KiB accel_diag\n#  ...\n\n# Compare two builds (before/after optimization)\ncargo bloat --release --crates > before.txt\n# ... make changes ...\ncargo bloat --release --crates > after.txt\ndiff before.txt after.txt\n```\n\n**Common bloat sources and fixes:**\n\n| Bloat Source | Typical Size | Fix |\n|-------------|-------------|-----|\n| `regex` (full engine) | 200-400 KB | Use `regex-lite` if you don't need Unicode |\n| `serde_json` (full) | 200-350 KB | Consider `simd-json` or `sonic-rs` if perf matters |\n| Generics monomorphization | Varies | Use `dyn Trait` at API boundaries |\n| Formatting machinery (`Display`, `Debug`) | 50-150 KB | `#[derive(Debug)]` on large enums adds up |\n| Panic message strings | 20-80 KB | `panic = \"abort\"` removes unwinding, `strip` removes strings |\n| Unused features | Varies | Disable default features: `serde = { version = \"1\", default-features = false }` |\n\n### Trimming Dependencies with cargo-udeps\n\n[`cargo-udeps`](https://github.com/est31/cargo-udeps) finds dependencies\ndeclared in `Cargo.toml` that your code doesn't actually use:\n\n```bash\n# Install (requires nightly)\ncargo install cargo-udeps\n\n# Find unused dependencies\ncargo +nightly udeps --workspace\n# Output:\n# unused dependencies:\n# `diag_tool v0.1.0`\n# └── \"tempfile\" (dev-dependency)\n#\n# `accel_diag v0.1.0`\n# └── \"once_cell\"    ← was needed before LazyLock, now dead\n```\n\nEvery unused dependency:\n- Increases compile time\n- Increases binary size\n- Adds supply chain risk\n- Adds potential license complications\n\n**Alternative: `cargo-machete`** — faster, heuristic-based approach:\n\n```bash\ncargo install cargo-machete\ncargo machete\n# Faster but may have false positives (heuristic, not compilation-based)\n```\n\n**Alternative: `cargo-shear`** — sweet spot between `cargo-udeps` and `cargo-machete`:\n\n```bash\ncargo install cargo-shear\ncargo shear --fix\n# Slower than cargo-machete but much faster than cargo-udeps\n# Much less false positives than cargo-machete\n```\n\n### Size Optimization Decision Tree\n\n```mermaid\nflowchart TD\n    START[\"Binary too large?\"] --> STRIP{\"strip = true?\"}\n    STRIP -->|\"No\"| DO_STRIP[\"Add strip = true\\n-50 to -70% size\"]\n    STRIP -->|\"Yes\"| LTO{\"LTO enabled?\"}\n    LTO -->|\"No\"| DO_LTO[\"Add lto = true\\ncodegen-units = 1\"]\n    LTO -->|\"Yes\"| BLOAT[\"Run cargo-bloat\\n--crates\"]\n    BLOAT --> BIG_DEP{\"Large dependency?\"}\n    BIG_DEP -->|\"Yes\"| REPLACE[\"Replace with lighter\\nalternative or disable\\ndefault features\"]\n    BIG_DEP -->|\"No\"| UDEPS[\"cargo-udeps\\nRemove unused deps\"]\n    UDEPS --> OPT_LEVEL{\"Need smaller?\"}\n    OPT_LEVEL -->|\"Yes\"| SIZE_OPT[\"opt-level = 's' or 'z'\"]\n\n    style DO_STRIP fill:#91e5a3,color:#000\n    style DO_LTO fill:#e3f2fd,color:#000\n    style REPLACE fill:#ffd43b,color:#000\n    style SIZE_OPT fill:#ff6b6b,color:#000\n```\n\n### 🏋️ Exercises\n\n#### 🟢 Exercise 1: Measure LTO Impact\n\nBuild a project with default release settings, then with `lto = true` + `codegen-units = 1` + `strip = true`. Compare binary size and compile time.\n\n<details>\n<summary>Solution</summary>\n\n```bash\n# Default release\ncargo build --release\nls -lh target/release/my-binary\ntime cargo build --release  # Note time\n\n# Optimized release — add to Cargo.toml:\n# [profile.release]\n# lto = true\n# codegen-units = 1\n# strip = true\n# panic = \"abort\"\n\ncargo clean\ncargo build --release\nls -lh target/release/my-binary  # Typically 30-50% smaller\ntime cargo build --release       # Typically 2-3× slower to compile\n```\n</details>\n\n#### 🟡 Exercise 2: Find Your Biggest Crate\n\nRun `cargo bloat --release --crates` on a project. Identify the largest dependency. Can you reduce it by disabling default features or switching to a lighter alternative?\n\n<details>\n<summary>Solution</summary>\n\n```bash\ncargo install cargo-bloat\ncargo bloat --release --crates\n# Output:\n#  File  .text     Size Crate\n# 12.3%  22.1%  340KiB serde_json\n#  8.7%  15.6%  240KiB regex\n\n# For regex — try regex-lite if you don't need Unicode:\n# regex-lite = \"0.1\"  # ~10× smaller than full regex\n\n# For serde — disable default features if you don't need std:\n# serde = { version = \"1\", default-features = false, features = [\"derive\"] }\n\ncargo bloat --release --crates  # Compare after changes\n```\n</details>\n\n### Key Takeaways\n\n- `lto = true` + `codegen-units = 1` + `strip = true` + `panic = \"abort\"` is the production release profile\n- Thin LTO (`lto = \"thin\"`) gives 80% of Fat LTO's benefit at a fraction of the compile cost\n- `cargo-bloat --crates` tells you exactly which dependencies are eating binary space\n- `cargo-udeps`, `cargo-machete` and `cargo-shear` find dead dependencies that waste compile time and binary size\n- Per-crate profile overrides let you optimize hot crates without slowing the whole build\n\n---\n",
+  "contentPlain": "Release Profiles and Binary Size 🟡 What you'll learn: - Release profile anatomy: LTO, codegen-units, panic strategy, strip, opt-level - Thin vs Fat vs Cross-Language LTO trade-offs - Binary size analysis with cargo-bloat - Dependency trimming with cargo-udeps, cargo-machete and cargo-shear Cross-references: Compile-Time Tools — the other half of optimization · Benchmarking — measure runtime before you optimize · Dependencies — trimming deps reduces both size and compile time The default cargo build --release is already good. But for production deployment — especially single-binary tools deployed to thousands of servers — there's a significant gap between \"good\" and \"optimized.\" This chapter covers the profile knobs and the tools to measure binary size. Release Profile Anatomy Cargo profiles control how rustc compiles your code. The defaults are conservative — designed for broad compatibility, not maximum performance: Production-optimized profile (what the project already uses): The impact of each setting: | Setting | Default → Optimized | Binary Size | Runtime Speed | Compile Time | |---------|---------------------|-------------|---------------|--------------| | lto = false → true | — | -10 to -20% | +5 to +20% | 2-5× slower | | codegen-units = 16 → 1 | — | -5 to -10% | +5 to +10% | 1.5-2× slower | | panic = \"unwind\" → \"abort\" | — | -5 to -10% | Negligible | Negligible | | strip = \"none\" → true | — | -50 to -70% | None | None | | opt-level = 3 → \"s\" | — | -10 to -30% | -5 to -10% | Similar | | opt-level = 3 → \"z\" | — | -15 to -40% | -10 to -20% | Similar | Additional profile tweaks: Per-crate profile overrides — optimize hot crates, leave others alone: LTO in Depth — Thin vs Fat vs Cross-Language Link-Time Optimization lets LLVM optimize across crate boundaries — inlining functions from serdejson into your parsing code, removing dead code from regex, etc. Without LTO, each crate is a separate optimization island. Fat LTO vs Thin LTO: | Aspect | Fat LTO (true) | Thin LTO (\"thin\") | |--------|-------------------|----------------------| | Optimization quality | Best | 95% of fat | | Compile time | Slow (all code in one module) | Moderate (parallel modules) | | Memory usage | High (all LLVM IR in memory) | Lower (streaming) | | Parallelism | None (single module) | Good (per-module) | | Recommended for | Final release builds | CI builds, development | Cross-language LTO — optimize across Rust and C boundaries: Cross-language LTO allows LLVM to inline C functions into Rust callers and vice versa. This is most impactful for FFI-heavy code where small C functions are called frequently (e.g., IPMI ioctl wrappers). Binary Size Analysis with cargo-bloat cargo-bloat answers: \"What functions and crates are taking up the most space in my binary?\" Common bloat sources and fixes: | Bloat Source | Typical Size | Fix | |-------------|-------------|-----| | regex (full engine) | 200-400 KB | Use regex-lite if you don't need Unicode | | serdejson (full) | 200-350 KB | Consider simd-json or sonic-rs if perf matters | | Generics monomorphization | Varies | Use dyn Trait at API boundaries | | Formatting machinery (Display, Debug) | 50-150 KB | #[derive(Debug)] on large enums adds up | | Panic message strings | 20-80 KB | panic = \"abort\" removes unwinding, strip removes strings | | Unused features | Varies | Disable default features: serde = { version = \"1\", default-features = false } | Trimming Dependencies with cargo-udeps cargo-udeps finds dependencies declared in Cargo.toml that your code doesn't actually use: Every unused dependency: - Increases compile time - Increases binary size - Adds supply chain risk - Adds potential license complications Alternative: cargo-machete — faster, heuristic-based approach: Alternative: cargo-shear — sweet spot between cargo-udeps and cargo-machete: Size Optimization Decision Tree 🏋️ Exercises 🟢 Exercise 1: Measure LTO Impact Build a project with default release settings, then with lto = true + codegen-units = 1 + strip = true. Compare binary size and compile time. Solution 🟡 Exercise 2: Find Your Biggest Crate Run cargo bloat --release --crates on a project. Identify the largest dependency. Can you reduce it by disabling default features or switching to a lighter alternative? Solution Key Takeaways - lto = true + codegen-units = 1 + strip = true + panic = \"abort\" is the production release profile - Thin LTO (lto = \"thin\") gives 80% of Fat LTO's benefit at a fraction of the compile cost - cargo-bloat --crates tells you exactly which dependencies are eating binary space - cargo-udeps, cargo-machete and cargo-shear find dead dependencies that waste compile time and binary size - Per-crate profile overrides let you optimize hot crates without slowing the whole build ---",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 0,
+  "externalLinks": [
+    "https://github.com/RazrFalcon/cargo-bloat",
+    "https://github.com/est31/cargo-udeps"
+  ],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "release-profiles-and-binary-size-",
+      "text": "Release Profiles and Binary Size 🟡"
+    },
+    {
+      "depth": 3,
+      "slug": "release-profile-anatomy",
+      "text": "Release Profile Anatomy"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml--cargos-built-in-defaults-what-you-get-if-you-specify-nothing",
+      "text": "Cargo.toml — Cargo's built-in defaults (what you get if you specify nothing)"
+    },
+    {
+      "depth": 1,
+      "slug": "all-of-the-above-plus",
+      "text": "All of the above, plus:"
+    },
+    {
+      "depth": 1,
+      "slug": "for-size-optimized-builds-embedded-wasm",
+      "text": "For size-optimized builds (embedded, WASM):"
+    },
+    {
+      "depth": 1,
+      "slug": "opt-level--z----------optimize-for-size-aggressively",
+      "text": "opt-level = \"z\"         # Optimize for size aggressively"
+    },
+    {
+      "depth": 1,
+      "slug": "strip--symbols--------strip-symbols-but-keep-debug-sections",
+      "text": "strip = \"symbols\"       # Strip symbols but keep debug sections"
+    },
+    {
+      "depth": 1,
+      "slug": "dev-builds-optimize-dependencies-but-not-your-code-fast-recompile",
+      "text": "Dev builds: optimize dependencies but not your code (fast recompile)"
+    },
+    {
+      "depth": 1,
+      "slug": "release-builds-override-specific-crate-optimization",
+      "text": "Release builds: override specific crate optimization"
+    },
+    {
+      "depth": 1,
+      "slug": "test-profile-match-release-behavior-for-accurate-integration-tests",
+      "text": "Test profile: match release behavior for accurate integration tests"
+    },
+    {
+      "depth": 3,
+      "slug": "lto-in-depth--thin-vs-fat-vs-cross-language",
+      "text": "LTO in Depth — Thin vs Fat vs Cross-Language"
+    },
+    {
+      "depth": 1,
+      "slug": "option-1-fat-lto-default-when-lto--true",
+      "text": "Option 1: Fat LTO (default when lto = true)"
+    },
+    {
+      "depth": 1,
+      "slug": "all-code-merged-into-one-llvm-module--maximum-optimization",
+      "text": "All code merged into one LLVM module → maximum optimization"
+    },
+    {
+      "depth": 1,
+      "slug": "slowest-compile-smallestfastest-binary",
+      "text": "Slowest compile, smallest/fastest binary"
+    },
+    {
+      "depth": 1,
+      "slug": "option-2-thin-lto",
+      "text": "Option 2: Thin LTO"
+    },
+    {
+      "depth": 1,
+      "slug": "each-crate-stays-separate-but-llvm-does-cross-module-optimization",
+      "text": "Each crate stays separate but LLVM does cross-module optimization"
+    },
+    {
+      "depth": 1,
+      "slug": "faster-compile-than-fat-lto-nearly-as-good-optimization",
+      "text": "Faster compile than fat LTO, nearly as good optimization"
+    },
+    {
+      "depth": 1,
+      "slug": "best-trade-off-for-most-projects",
+      "text": "Best trade-off for most projects"
+    },
+    {
+      "depth": 1,
+      "slug": "option-3-no-lto",
+      "text": "Option 3: No LTO"
+    },
+    {
+      "depth": 1,
+      "slug": "only-intra-crate-optimization",
+      "text": "Only intra-crate optimization"
+    },
+    {
+      "depth": 1,
+      "slug": "fastest-compile-larger-binary",
+      "text": "Fastest compile, larger binary"
+    },
+    {
+      "depth": 1,
+      "slug": "option-4-off-explicit",
+      "text": "Option 4: Off (explicit)"
+    },
+    {
+      "depth": 1,
+      "slug": "same-as-false",
+      "text": "Same as false"
+    },
+    {
+      "depth": 1,
+      "slug": "cargotoml--for-crates-using-the-cc-crate",
+      "text": "Cargo.toml — for crates using the cc crate"
+    },
+    {
+      "depth": 1,
+      "slug": "enable-linker-plugin-lto-requires-compatible-lld-or-gold-linker",
+      "text": "Enable linker-plugin LTO (requires compatible LLD or gold linker)"
+    },
+    {
+      "depth": 3,
+      "slug": "binary-size-analysis-with-cargo-bloat",
+      "text": "Binary Size Analysis with cargo-bloat"
+    },
+    {
+      "depth": 1,
+      "slug": "install",
+      "text": "Install"
+    },
+    {
+      "depth": 1,
+      "slug": "show-largest-functions",
+      "text": "Show largest functions"
+    },
+    {
+      "depth": 1,
+      "slug": "output",
+      "text": "Output:"
+    },
+    {
+      "depth": 1,
+      "slug": "file--text-----size----------crate----name",
+      "text": "File  .text     Size          Crate    Name"
+    },
+    {
+      "depth": 1,
+      "slug": "28---51--785kib--serde_json-------serde_jsondedeserializerparse_",
+      "text": "2.8%   5.1%  78.5KiB  serde_json       serde_json::de::Deserializer::parse_..."
+    },
+    {
+      "depth": 1,
+      "slug": "21---38--582kib--regex_syntax-----regex_syntaxastparseparserip",
+      "text": "2.1%   3.8%  58.2KiB  regex_syntax     regex_syntax::ast::parse::ParserI::p..."
+    },
+    {
+      "depth": 1,
+      "slug": "15---27--421kib--accel_diag---------accel_diagvendorparse_smi_output",
+      "text": "1.5%   2.7%  42.1KiB  accel_diag         accel_diag::vendor::parse_smi_output"
+    },
+    {
+      "depth": 1,
+      "slug": "",
+      "text": "..."
+    },
+    {
+      "depth": 1,
+      "slug": "show-by-crate-which-dependencies-are-biggest",
+      "text": "Show by crate (which dependencies are biggest)"
+    },
+    {
+      "depth": 1,
+      "slug": "output-1",
+      "text": "Output:"
+    },
+    {
+      "depth": 1,
+      "slug": "file--text-----size-crate",
+      "text": "File  .text     Size Crate"
+    },
+    {
+      "depth": 1,
+      "slug": "123--221--340kib-serde_json",
+      "text": "12.3%  22.1%  340KiB serde_json"
+    },
+    {
+      "depth": 1,
+      "slug": "87--156--240kib-regex",
+      "text": "8.7%  15.6%  240KiB regex"
+    },
+    {
+      "depth": 1,
+      "slug": "62--111--170kib-std",
+      "text": "6.2%  11.1%  170KiB std"
+    },
+    {
+      "depth": 1,
+      "slug": "51---92--141kib-accel_diag",
+      "text": "5.1%   9.2%  141KiB accel_diag"
+    },
+    {
+      "depth": 1,
+      "slug": "-1",
+      "text": "..."
+    },
+    {
+      "depth": 1,
+      "slug": "compare-two-builds-beforeafter-optimization",
+      "text": "Compare two builds (before/after optimization)"
+    },
+    {
+      "depth": 1,
+      "slug": "-make-changes-",
+      "text": "... make changes ..."
+    },
+    {
+      "depth": 3,
+      "slug": "trimming-dependencies-with-cargo-udeps",
+      "text": "Trimming Dependencies with cargo-udeps"
+    },
+    {
+      "depth": 1,
+      "slug": "install-requires-nightly",
+      "text": "Install (requires nightly)"
+    },
+    {
+      "depth": 1,
+      "slug": "find-unused-dependencies",
+      "text": "Find unused dependencies"
+    },
+    {
+      "depth": 1,
+      "slug": "output-2",
+      "text": "Output:"
+    },
+    {
+      "depth": 1,
+      "slug": "unused-dependencies",
+      "text": "unused dependencies:"
+    },
+    {
+      "depth": 1,
+      "slug": "diag_tool-v010",
+      "text": "diag_tool v0.1.0"
+    },
+    {
+      "depth": 1,
+      "slug": "-tempfile-dev-dependency",
+      "text": "└── \"tempfile\" (dev-dependency)"
+    },
+    {
+      "depth": 1,
+      "slug": "accel_diag-v010",
+      "text": "accel_diag v0.1.0"
+    },
+    {
+      "depth": 1,
+      "slug": "-once_cell-----was-needed-before-lazylock-now-dead",
+      "text": "└── \"once_cell\"    ← was needed before LazyLock, now dead"
+    },
+    {
+      "depth": 1,
+      "slug": "faster-but-may-have-false-positives-heuristic-not-compilation-based",
+      "text": "Faster but may have false positives (heuristic, not compilation-based)"
+    },
+    {
+      "depth": 1,
+      "slug": "slower-than-cargo-machete-but-much-faster-than-cargo-udeps",
+      "text": "Slower than cargo-machete but much faster than cargo-udeps"
+    },
+    {
+      "depth": 1,
+      "slug": "much-less-false-positives-than-cargo-machete",
+      "text": "Much less false positives than cargo-machete"
+    },
+    {
+      "depth": 3,
+      "slug": "size-optimization-decision-tree",
+      "text": "Size Optimization Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-measure-lto-impact",
+      "text": "🟢 Exercise 1: Measure LTO Impact"
+    },
+    {
+      "depth": 1,
+      "slug": "default-release",
+      "text": "Default release"
+    },
+    {
+      "depth": 1,
+      "slug": "optimized-release--add-to-cargotoml",
+      "text": "Optimized release — add to Cargo.toml:"
+    },
+    {
+      "depth": 1,
+      "slug": "profilerelease",
+      "text": "[profile.release]"
+    },
+    {
+      "depth": 1,
+      "slug": "lto--true",
+      "text": "lto = true"
+    },
+    {
+      "depth": 1,
+      "slug": "codegen-units--1",
+      "text": "codegen-units = 1"
+    },
+    {
+      "depth": 1,
+      "slug": "strip--true",
+      "text": "strip = true"
+    },
+    {
+      "depth": 1,
+      "slug": "panic--abort",
+      "text": "panic = \"abort\""
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-find-your-biggest-crate",
+      "text": "🟡 Exercise 2: Find Your Biggest Crate"
+    },
+    {
+      "depth": 1,
+      "slug": "output-3",
+      "text": "Output:"
+    },
+    {
+      "depth": 1,
+      "slug": "file--text-----size-crate-1",
+      "text": "File  .text     Size Crate"
+    },
+    {
+      "depth": 1,
+      "slug": "123--221--340kib-serde_json-1",
+      "text": "12.3%  22.1%  340KiB serde_json"
+    },
+    {
+      "depth": 1,
+      "slug": "87--156--240kib-regex-1",
+      "text": "8.7%  15.6%  240KiB regex"
+    },
+    {
+      "depth": 1,
+      "slug": "for-regex--try-regex-lite-if-you-dont-need-unicode",
+      "text": "For regex — try regex-lite if you don't need Unicode:"
+    },
+    {
+      "depth": 1,
+      "slug": "regex-lite--01---10-smaller-than-full-regex",
+      "text": "regex-lite = \"0.1\"  # ~10× smaller than full regex"
+    },
+    {
+      "depth": 1,
+      "slug": "for-serde--disable-default-features-if-you-dont-need-std",
+      "text": "For serde — disable default features if you don't need std:"
+    },
+    {
+      "depth": 1,
+      "slug": "serde---version--1-default-features--false-features--derive-",
+      "text": "serde = { version = \"1\", default-features = false, features = [\"derive\"] }"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "localLinks": [
+    "/books/engineering-book/ch08-compile-time-and-developer-tools",
+    "/books/engineering-book/ch03-benchmarking-measuring-what-matters",
+    "/books/engineering-book/ch06-dependency-management-and-supply-chain-s"
+  ],
+  "mermaidCount": 1,
+  "order": 8,
+  "partTitle": "Part III — Harden & Optimize",
+  "pathSlug": "engineering",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 4,
+  "rustBlockCount": 1,
+  "sectionHeadings": [
+    {
+      "depth": 3,
+      "slug": "release-profile-anatomy",
+      "text": "Release Profile Anatomy"
+    },
+    {
+      "depth": 3,
+      "slug": "lto-in-depth--thin-vs-fat-vs-cross-language",
+      "text": "LTO in Depth — Thin vs Fat vs Cross-Language"
+    },
+    {
+      "depth": 3,
+      "slug": "binary-size-analysis-with-cargo-bloat",
+      "text": "Binary Size Analysis with cargo-bloat"
+    },
+    {
+      "depth": 3,
+      "slug": "trimming-dependencies-with-cargo-udeps",
+      "text": "Trimming Dependencies with cargo-udeps"
+    },
+    {
+      "depth": 3,
+      "slug": "size-optimization-decision-tree",
+      "text": "Size Optimization Decision Tree"
+    },
+    {
+      "depth": 3,
+      "slug": "️-exercises",
+      "text": "🏋️ Exercises"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-1-measure-lto-impact",
+      "text": "🟢 Exercise 1: Measure LTO Impact"
+    },
+    {
+      "depth": 4,
+      "slug": "-exercise-2-find-your-biggest-crate",
+      "text": "🟡 Exercise 2: Find Your Biggest Crate"
+    },
+    {
+      "depth": 3,
+      "slug": "key-takeaways",
+      "text": "Key Takeaways"
+    }
+  ],
+  "solutionCount": 2,
+  "sourcePath": "engineering-book/src/ch07-release-profiles-and-binary-size.md",
+  "summaryLabel": "7. Release Profiles and Binary Size",
+  "title": "Release Profiles and Binary Size",
+  "titleRaw": "Release Profiles and Binary Size 🟡",
+  "totalCodeBlockCount": 30,
+  "whatYouWillLearn": [
+    "Release profile anatomy: LTO, codegen-units, panic strategy, strip, opt-level",
+    "Thin vs Fat vs Cross-Language LTO trade-offs",
+    "Binary size analysis with cargo-bloat",
+    "Dependency trimming with cargo-udeps, cargo-machete and cargo-shear"
+  ],
+  "whatYouWillPractice": [],
+  "wordCount": 790
+}

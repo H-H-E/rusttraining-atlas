@@ -1,0 +1,221 @@
+{
+  "bookSlug": "python-book",
+  "bookTitle": "Rust for Python Programmers",
+  "chapterId": "python-book:ch09-error-handling",
+  "chapterSlug": "ch09-error-handling",
+  "codeLanguages": [
+    "python",
+    "rust",
+    "text",
+    "mermaid"
+  ],
+  "content": "## Exceptions vs Result\n\n> **What you'll learn:** `Result<T, E>` vs `try`/`except`, the `?` operator for concise error propagation,\n> custom error types with `thiserror`, `anyhow` for applications, and why explicit errors prevent hidden bugs.\n>\n> **Difficulty:** 🟡 Intermediate\n\nThis is one of the biggest mindset changes for Python developers. Python uses exceptions\nfor error handling — errors can be thrown from anywhere and caught anywhere (or not at all).\nRust uses `Result<T, E>` — errors are values that must be explicitly handled.\n\n### Python Exception Handling\n```python\n# Python — exceptions can be thrown from anywhere\nimport json\n\ndef load_config(path: str) -> dict:\n    try:\n        with open(path) as f:\n            data = json.load(f)     # Can raise JSONDecodeError\n            if \"version\" not in data:\n                raise ValueError(\"Missing version field\")\n            return data\n    except FileNotFoundError:\n        print(f\"Config file not found: {path}\")\n        return {}\n    except json.JSONDecodeError as e:\n        print(f\"Invalid JSON: {e}\")\n        return {}\n    # What other exceptions can this throw?\n    # IOError? PermissionError? UnicodeDecodeError?\n    # You can't tell from the function signature!\n```\n\n### Rust Result-Based Error Handling\n```rust\n// Rust — errors are return values, visible in the function signature\nuse std::fs;\nuse serde_json::Value;\n\nfn load_config(path: &str) -> Result<Value, ConfigError> {\n    let contents = fs::read_to_string(path)    // Returns Result\n        .map_err(|e| ConfigError::FileError(e.to_string()))?;\n\n    let data: Value = serde_json::from_str(&contents)  // Returns Result\n        .map_err(|e| ConfigError::ParseError(e.to_string()))?;\n\n    if data.get(\"version\").is_none() {\n        return Err(ConfigError::MissingField(\"version\".to_string()));\n    }\n\n    Ok(data)\n}\n\n#[derive(Debug)]\nenum ConfigError {\n    FileError(String),\n    ParseError(String),\n    MissingField(String),\n}\n```\n\n### Key Differences\n\n```text\nPython:                                 Rust:\n─────────                               ─────\n- Errors are exceptions (thrown)        - Errors are values (returned)\n- Hidden control flow (stack unwinding) - Explicit control flow (? operator)\n- Can't tell what errors from signature- MUST see errors in return type\n- Uncaught exceptions crash at runtime - Unhandled Results are compile warnings\n- try/except is optional               - Handling Result is required\n- Broad except catches everything      - match arms are exhaustive\n```\n\n### The Two Result Variants\n```rust\n// Result<T, E> has exactly two variants:\nenum Result<T, E> {\n    Ok(T),    // Success — contains the value (like Python's return value)\n    Err(E),   // Failure — contains the error (like Python's raised exception)\n}\n\n// Using Result:\nfn divide(a: f64, b: f64) -> Result<f64, String> {\n    if b == 0.0 {\n        Err(\"Division by zero\".to_string())  // Like: raise ValueError(\"...\")\n    } else {\n        Ok(a / b)                             // Like: return a / b\n    }\n}\n\n// Handling Result — like try/except but explicit\nmatch divide(10.0, 0.0) {\n    Ok(result) => println!(\"Result: {result}\"),\n    Err(msg) => println!(\"Error: {msg}\"),\n}\n```\n\n***\n\n## The ? Operator\n\nThe `?` operator is Rust's equivalent of letting exceptions propagate up the call stack,\nbut it's visible and explicit.\n\n### Python — Implicit Propagation\n```python\n# Python — exceptions propagate silently up the call stack\ndef read_username() -> str:\n    with open(\"config.txt\") as f:      # FileNotFoundError propagates\n        return f.readline().strip()    # IOError propagates\n\ndef greet():\n    name = read_username()             # If this throws, greet() also throws\n    print(f\"Hello, {name}!\")           # This is skipped on error\n\n# The error propagation is INVISIBLE — you have to read the implementation\n# to know what exceptions might escape.\n```\n\n### Rust — Explicit Propagation with ?\n```rust\n// Rust — ? propagates errors, but it's visible in the code AND the signature\nuse std::fs;\nuse std::io;\n\nfn read_username() -> Result<String, io::Error> {\n    let contents = fs::read_to_string(\"config.txt\")?;  // ? = propagate on Err\n    Ok(contents.lines().next().unwrap_or(\"\").to_string())\n}\n\nfn greet() -> Result<(), io::Error> {\n    let name = read_username()?;       // ? = if Err, return Err immediately\n    println!(\"Hello, {name}!\");        // Only reached on Ok\n    Ok(())\n}\n\n// The ? says: \"if this is Err, return it from THIS function immediately.\"\n// It's like Python's exception propagation, but:\n// 1. It's visible (you see the ?)\n// 2. It's in the return type (Result<..., io::Error>)\n// 3. The compiler ensures you handle it somewhere\n```\n\n### Chaining with ?\n```python\n# Python — multiple operations that might fail\ndef process_file(path: str) -> dict:\n    with open(path) as f:                    # Might fail\n        text = f.read()                       # Might fail\n    data = json.loads(text)                   # Might fail\n    validate(data)                            # Might fail\n    return transform(data)                    # Might fail\n    # Any of these can throw — and the exception type varies!\n```\n\n```rust\n// Rust — same chain, but explicit\nfn process_file(path: &str) -> Result<Data, AppError> {\n    let text = fs::read_to_string(path)?;     // ? propagates io::Error\n    let data: Value = serde_json::from_str(&text)?;  // ? propagates serde error\n    let validated = validate(&data)?;          // ? propagates validation error\n    let result = transform(&validated)?;       // ? propagates transform error\n    Ok(result)\n}\n// Every ? is a potential early return — and they're all visible!\n```\n\n```mermaid\nflowchart TD\n    A[\"read_to_string(path)?\"] -->|Ok| B[\"serde_json::from_str?\"] \n    A -->|Err| X[\"Return Err(io::Error)\"]\n    B -->|Ok| C[\"validate(&data)?\"]\n    B -->|Err| Y[\"Return Err(serde::Error)\"]\n    C -->|Ok| D[\"transform(&validated)?\"]\n    C -->|Err| Z[\"Return Err(ValidationError)\"]\n    D -->|Ok| E[\"Ok(result) ✅\"]\n    D -->|Err| W[\"Return Err(TransformError)\"]\n    style E fill:#d4edda,stroke:#28a745\n    style X fill:#f8d7da,stroke:#dc3545\n    style Y fill:#f8d7da,stroke:#dc3545\n    style Z fill:#f8d7da,stroke:#dc3545\n    style W fill:#f8d7da,stroke:#dc3545\n```\n\n> Each `?` is an exit point — unlike Python's try/except where you can't see which line might throw without reading the docs.\n>\n> 📌 **See also**: [Ch. 15 — Migration Patterns](ch15-migration-patterns.md) covers translating Python try/except patterns to Rust in real codebases.\n\n***\n\n## Custom Error Types with thiserror\n\n```mermaid\ngraph TD\n    AE[\"AppError (enum)\"] --> NF[\"NotFound\\n{ entity, id }\"]\n    AE --> VE[\"Validation\\n{ field, message }\"]\n    AE --> IO[\"Io(std::io::Error)\\n#[from]\"]\n    AE --> JSON[\"Json(serde_json::Error)\\n#[from]\"]\n    IO2[\"std::io::Error\"] -->|\"auto-convert via From\"| IO\n    JSON2[\"serde_json::Error\"] -->|\"auto-convert via From\"| JSON\n    style AE fill:#d4edda,stroke:#28a745\n    style NF fill:#fff3cd\n    style VE fill:#fff3cd\n    style IO fill:#fff3cd\n    style JSON fill:#fff3cd\n    style IO2 fill:#f8d7da\n    style JSON2 fill:#f8d7da\n```\n\n> The `#[from]` attribute auto-generates `impl From<io::Error> for AppError`, so `?` converts library errors into your app errors automatically.\n\n### Python Custom Exceptions\n```python\n# Python — custom exception classes\nclass AppError(Exception):\n    pass\n\nclass NotFoundError(AppError):\n    def __init__(self, entity: str, id: int):\n        self.entity = entity\n        self.id = id\n        super().__init__(f\"{entity} with id {id} not found\")\n\nclass ValidationError(AppError):\n    def __init__(self, field: str, message: str):\n        self.field = field\n        super().__init__(f\"Validation error on {field}: {message}\")\n\n# Usage:\ndef find_user(user_id: int) -> dict:\n    if user_id not in users:\n        raise NotFoundError(\"User\", user_id)\n    return users[user_id]\n```\n\n### Rust Custom Errors with thiserror\n```rust\n// Rust — error enums with thiserror (most popular approach)\n// Cargo.toml: thiserror = \"2\"\n\nuse thiserror::Error;\n\n#[derive(Debug, Error)]\nenum AppError {\n    #[error(\"{entity} with id {id} not found\")]\n    NotFound { entity: String, id: i64 },\n\n    #[error(\"Validation error on {field}: {message}\")]\n    Validation { field: String, message: String },\n\n    #[error(\"IO error: {0}\")]\n    Io(#[from] std::io::Error),        // Auto-convert from io::Error\n\n    #[error(\"JSON error: {0}\")]\n    Json(#[from] serde_json::Error),   // Auto-convert from serde error\n}\n\n// Usage:\nfn find_user(user_id: i64) -> Result<User, AppError> {\n    users.get(&user_id)\n        .cloned()\n        .ok_or(AppError::NotFound {\n            entity: \"User\".to_string(),\n            id: user_id,\n        })\n}\n\n// The #[from] attribute means ? auto-converts io::Error → AppError::Io\nfn load_users(path: &str) -> Result<Vec<User>, AppError> {\n    let data = fs::read_to_string(path)?;  // io::Error → AppError::Io automatically\n    let users: Vec<User> = serde_json::from_str(&data)?;  // → AppError::Json\n    Ok(users)\n}\n```\n\n### Error Handling Quick Reference\n\n| Python | Rust | Notes |\n|--------|------|-------|\n| `raise ValueError(\"msg\")` | `return Err(AppError::Validation {...})` | Explicit return |\n| `try: ... except:` | `match result { Ok(v) => ..., Err(e) => ... }` | Exhaustive |\n| `except ValueError as e:` | `Err(AppError::Validation { .. }) =>` | Pattern match |\n| `raise ... from e` | `#[from]` attribute or `.map_err()` | Error chaining |\n| `finally:` | `Drop` trait (automatic) | Deterministic cleanup |\n| `with open(...):` | Scope-based drop (automatic) | RAII pattern |\n| Exception propagates silently | `?` propagates visibly | Always in return type |\n| `isinstance(e, ValueError)` | `matches!(e, AppError::Validation {..})` | Type checking |\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Parse Config Value</strong> (click to expand)</summary>\n\n**Challenge**: Write a function `parse_port(s: &str) -> Result<u16, String>` that:\n1. Rejects empty strings with error `\"empty input\"`\n2. Parses the string to `u16`, mapping the parse error to `\"invalid number: {original_error}\"`\n3. Rejects ports below 1024 with `\"port {n} is privileged\"`\n\nCall it with `\"\"`, `\"hello\"`, `\"80\"`, and `\"8080\"` and print the results.\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\nfn parse_port(s: &str) -> Result<u16, String> {\n    if s.is_empty() {\n        return Err(\"empty input\".to_string());\n    }\n    let port: u16 = s.parse().map_err(|e| format!(\"invalid number: {e}\"))?;\n    if port < 1024 {\n        return Err(format!(\"port {port} is privileged\"));\n    }\n    Ok(port)\n}\n\nfn main() {\n    for input in [\"\", \"hello\", \"80\", \"8080\"] {\n        match parse_port(input) {\n            Ok(port) => println!(\"✅ {input} → {port}\"),\n            Err(e) => println!(\"❌ {input:?} → {e}\"),\n        }\n    }\n}\n```\n\n**Key takeaway**: `?` with `.map_err()` is Rust's replacement for `try/except ValueError as e: raise ConfigError(...) from e`. Every error path is visible in the return type.\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Exceptions vs Result What you'll learn: Result vs try/except, the ? operator for concise error propagation, custom error types with thiserror, anyhow for applications, and why explicit errors prevent hidden bugs. Difficulty: 🟡 Intermediate This is one of the biggest mindset changes for Python developers. Python uses exceptions for error handling — errors can be thrown from anywhere and caught anywhere (or not at all). Rust uses Result — errors are values that must be explicitly handled. Python Exception Handling Rust Result-Based Error Handling Key Differences The Two Result Variants The ? Operator The ? operator is Rust's equivalent of letting exceptions propagate up the call stack, but it's visible and explicit. Python — Implicit Propagation Rust — Explicit Propagation with ? Chaining with ? Each ? is an exit point — unlike Python's try/except where you can't see which line might throw without reading the docs. 📌 See also: Ch. 15 — Migration Patterns covers translating Python try/except patterns to Rust in real codebases. Custom Error Types with thiserror The #[from] attribute auto-generates impl From for AppError, so ? converts library errors into your app errors automatically. Python Custom Exceptions Rust Custom Errors with thiserror Error Handling Quick Reference | Python | Rust | Notes | |--------|------|-------| | raise ValueError(\"msg\") | return Err(AppError::Validation {...}) | Explicit return | | try: ... except: | match result { Ok(v) => ..., Err(e) => ... } | Exhaustive | | except ValueError as e: | Err(AppError::Validation { .. }) => | Pattern match | | raise ... from e | #[from] attribute or .maperr() | Error chaining | | finally: | Drop trait (automatic) | Deterministic cleanup | | with open(...): | Scope-based drop (automatic) | RAII pattern | | Exception propagates silently | ? propagates visibly | Always in return type | | isinstance(e, ValueError) | matches!(e, AppError::Validation {..}) | Type checking | --- Exercises 🏋️ Exercise: Parse Config Value (click to expand) Challenge: Write a function parseport(s: &str) -> Result that: 1. Rejects empty strings with error \"empty input\" 2. Parses the string to u16, mapping the parse error to \"invalid number: {originalerror}\" 3. Rejects ports below 1024 with \"port {n} is privileged\" Call it with \"\", \"hello\", \"80\", and \"8080\" and print the results. 🔑 Solution Key takeaway: ? with .maperr() is Rust's replacement for try/except ValueError as e: raise ConfigError(...) from e. Every error path is visible in the return type.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 1,
+  "difficulty": "intermediate",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": true,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "exceptions-vs-result",
+      "text": "Exceptions vs Result"
+    },
+    {
+      "depth": 3,
+      "slug": "python-exception-handling",
+      "text": "Python Exception Handling"
+    },
+    {
+      "depth": 1,
+      "slug": "python--exceptions-can-be-thrown-from-anywhere",
+      "text": "Python — exceptions can be thrown from anywhere"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-result-based-error-handling",
+      "text": "Rust Result-Based Error Handling"
+    },
+    {
+      "depth": 3,
+      "slug": "key-differences",
+      "text": "Key Differences"
+    },
+    {
+      "depth": 3,
+      "slug": "the-two-result-variants",
+      "text": "The Two Result Variants"
+    },
+    {
+      "depth": 2,
+      "slug": "the--operator",
+      "text": "The ? Operator"
+    },
+    {
+      "depth": 3,
+      "slug": "python--implicit-propagation",
+      "text": "Python — Implicit Propagation"
+    },
+    {
+      "depth": 1,
+      "slug": "python--exceptions-propagate-silently-up-the-call-stack",
+      "text": "Python — exceptions propagate silently up the call stack"
+    },
+    {
+      "depth": 1,
+      "slug": "the-error-propagation-is-invisible--you-have-to-read-the-implementation",
+      "text": "The error propagation is INVISIBLE — you have to read the implementation"
+    },
+    {
+      "depth": 1,
+      "slug": "to-know-what-exceptions-might-escape",
+      "text": "to know what exceptions might escape."
+    },
+    {
+      "depth": 3,
+      "slug": "rust--explicit-propagation-with-",
+      "text": "Rust — Explicit Propagation with ?"
+    },
+    {
+      "depth": 3,
+      "slug": "chaining-with-",
+      "text": "Chaining with ?"
+    },
+    {
+      "depth": 1,
+      "slug": "python--multiple-operations-that-might-fail",
+      "text": "Python — multiple operations that might fail"
+    },
+    {
+      "depth": 2,
+      "slug": "custom-error-types-with-thiserror",
+      "text": "Custom Error Types with thiserror"
+    },
+    {
+      "depth": 3,
+      "slug": "python-custom-exceptions",
+      "text": "Python Custom Exceptions"
+    },
+    {
+      "depth": 1,
+      "slug": "python--custom-exception-classes",
+      "text": "Python — custom exception classes"
+    },
+    {
+      "depth": 1,
+      "slug": "usage",
+      "text": "Usage:"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-custom-errors-with-thiserror",
+      "text": "Rust Custom Errors with thiserror"
+    },
+    {
+      "depth": 3,
+      "slug": "error-handling-quick-reference",
+      "text": "Error Handling Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [
+    "/books/python-book/ch15-migration-patterns"
+  ],
+  "mermaidCount": 2,
+  "order": 10,
+  "partTitle": "Part II — Core Concepts",
+  "pathSlug": "python",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 2,
+  "rustBlockCount": 6,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "exceptions-vs-result",
+      "text": "Exceptions vs Result"
+    },
+    {
+      "depth": 3,
+      "slug": "python-exception-handling",
+      "text": "Python Exception Handling"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-result-based-error-handling",
+      "text": "Rust Result-Based Error Handling"
+    },
+    {
+      "depth": 3,
+      "slug": "key-differences",
+      "text": "Key Differences"
+    },
+    {
+      "depth": 3,
+      "slug": "the-two-result-variants",
+      "text": "The Two Result Variants"
+    },
+    {
+      "depth": 2,
+      "slug": "the--operator",
+      "text": "The ? Operator"
+    },
+    {
+      "depth": 3,
+      "slug": "python--implicit-propagation",
+      "text": "Python — Implicit Propagation"
+    },
+    {
+      "depth": 3,
+      "slug": "rust--explicit-propagation-with-",
+      "text": "Rust — Explicit Propagation with ?"
+    },
+    {
+      "depth": 3,
+      "slug": "chaining-with-",
+      "text": "Chaining with ?"
+    },
+    {
+      "depth": 2,
+      "slug": "custom-error-types-with-thiserror",
+      "text": "Custom Error Types with thiserror"
+    },
+    {
+      "depth": 3,
+      "slug": "python-custom-exceptions",
+      "text": "Python Custom Exceptions"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-custom-errors-with-thiserror",
+      "text": "Rust Custom Errors with thiserror"
+    },
+    {
+      "depth": 3,
+      "slug": "error-handling-quick-reference",
+      "text": "Error Handling Quick Reference"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "python-book/src/ch09-error-handling.md",
+  "summaryLabel": "9. Error Handling",
+  "title": "Exceptions vs Result",
+  "titleRaw": "Exceptions vs Result",
+  "totalCodeBlockCount": 26,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 403
+}

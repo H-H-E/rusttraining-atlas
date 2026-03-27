@@ -1,0 +1,182 @@
+{
+  "bookSlug": "rust-patterns-book",
+  "bookTitle": "Rust Patterns & Engineering How-Tos",
+  "chapterId": "rust-patterns-book:ch00-introduction",
+  "chapterSlug": "ch00-introduction",
+  "codeLanguages": [],
+  "content": "# Rust Patterns & Engineering How-Tos\n\n## Speaker Intro\n\n- Principal Firmware Architect in Microsoft SCHIE (Silicon and Cloud Hardware Infrastructure Engineering) team\n- Industry veteran with expertise in security, systems programming (firmware, operating systems, hypervisors), CPU and platform architecture, and C++ systems\n- Started programming in Rust in 2017 (@AWS EC2), and have been in love with the language ever since\n\n---\n\nA practical guide to intermediate-and-above Rust patterns that arise in real codebases. This is not a language tutorial — it assumes you can write basic Rust and want to level up. Each chapter isolates one concept, explains when and why to use it, and provides compilable examples with inline exercises.\n\n## Who This Is For\n\n- Developers who have finished *The Rust Programming Language* but struggle with \"how do I actually design this?\"\n- C++/C# engineers translating production systems into Rust\n- Anyone who has hit a wall with generics, trait bounds, or lifetime errors and wants a systematic toolkit\n\n## Prerequisites\n\nBefore starting, you should be comfortable with:\n- Ownership, borrowing, and lifetimes (basic level)\n- Enums, pattern matching, and `Option`/`Result`\n- Structs, methods, and basic traits (`Display`, `Debug`, `Clone`)\n- Cargo basics: `cargo build`, `cargo test`, `cargo run`\n\n## How to Use This Book\n\n### Difficulty Legend\n\nEach chapter is tagged with a difficulty level:\n\n| Symbol | Level | Meaning |\n|--------|-------|---------|\n| 🟢 | Fundamentals | Core concepts every Rust developer needs |\n| 🟡 | Intermediate | Patterns used in production codebases |\n| 🔴 | Advanced | Deep language mechanics — revisit as needed |\n\n### Pacing Guide\n\n| Chapters | Topic | Suggested Time | Checkpoint |\n|----------|-------|----------------|------------|\n| **Part I: Type-Level Patterns** | | | |\n| 1. Generics 🟢 | Monomorphization, const generics, `const fn` | 1–2 hours | Can explain when `dyn Trait` beats generics |\n| 2. Traits 🟡 | Associated types, GATs, blanket impls, vtables | 3–4 hours | Can design a trait with associated types |\n| 3. Newtype & Type-State 🟡 | Zero-cost safety, compile-time FSMs | 2–3 hours | Can build a type-state builder pattern |\n| 4. PhantomData 🔴 | Lifetime branding, variance, drop check | 2–3 hours | Can explain why `PhantomData<fn(T)>` differs from `PhantomData<T>` |\n| **Part II: Concurrency & Runtime** | | | |\n| 5. Channels 🟢 | `mpsc`, crossbeam, `select!`, actors | 1–2 hours | Can implement a channel-based worker pool |\n| 6. Concurrency 🟡 | Threads, rayon, Mutex, RwLock, atomics | 2–3 hours | Can pick the right sync primitive for a scenario |\n| 7. Closures 🟢 | `Fn`/`FnMut`/`FnOnce`, combinators | 1–2 hours | Can write a higher-order function that accepts closures |\n| 8. Smart Pointers 🟡 | Box, Rc, Arc, RefCell, Cow, Pin | 2–3 hours | Can explain when to use each smart pointer |\n| **Part III: Systems & Production** | | | |\n| 9. Error Handling 🟢 | thiserror, anyhow, `?` operator | 1–2 hours | Can design an error type hierarchy |\n| 10. Serialization 🟡 | serde, zero-copy, binary data | 2–3 hours | Can write a custom serde deserializer |\n| 11. Unsafe 🔴 | Superpowers, FFI, UB pitfalls, allocators | 2–3 hours | Can wrap unsafe code in a sound safe API |\n| 12. Macros 🟡 | `macro_rules!`, proc macros, `syn`/`quote` | 2–3 hours | Can write a declarative macro with `tt` munching |\n| 13. Testing 🟢 | Unit/integration/doc tests, proptest, criterion | 1–2 hours | Can set up property-based tests |\n| 14. API Design 🟡 | Module layout, ergonomic APIs, feature flags | 2–3 hours | Can apply the \"parse, don't validate\" pattern |\n| 15. Async 🔴 | Futures, Tokio, common pitfalls | 1–2 hours | Can identify async anti-patterns |\n| **Appendices** | | | |\n| Reference Card | Quick-look trait bounds, lifetimes, patterns | As needed | — |\n| Capstone Project | Type-safe task scheduler | 4–6 hours | Submit a working implementation |\n\n**Total estimated time**: 30–45 hours for thorough study with exercises.\n\n### Working Through Exercises\n\nEvery chapter ends with a hands-on exercise. For maximum learning:\n\n1. **Try it yourself first** — spend at least 15 minutes before opening the solution\n2. **Type the code** — don't copy-paste; typing builds muscle memory\n3. **Modify the solution** — add a feature, change a constraint, break something on purpose\n4. **Check cross-references** — most exercises combine patterns from multiple chapters\n\nThe capstone project (Appendix) ties together patterns from across the book into a single, production-quality system.\n\n## Table of Contents\n\n### Part I: Type-Level Patterns\n\n**[1. Generics — The Full Picture](ch01-generics-the-full-picture.md)** 🟢\nMonomorphization, code bloat trade-offs, generics vs enums vs trait objects, const generics, `const fn`.\n\n**[2. Traits In Depth](ch02-traits-in-depth.md)** 🟡\nAssociated types, GATs, blanket impls, marker traits, vtables, HRTBs, extension traits, enum dispatch.\n\n**[3. The Newtype and Type-State Patterns](ch03-the-newtype-and-type-state-patterns.md)** 🟡\nZero-cost type safety, compile-time state machines, builder patterns, config traits.\n\n**[4. PhantomData — Types That Carry No Data](ch04-phantomdata-types-that-carry-no-data.md)** 🔴\nLifetime branding, unit-of-measure pattern, drop check, variance.\n\n### Part II: Concurrency & Runtime\n\n**[5. Channels and Message Passing](ch05-channels-and-message-passing.md)** 🟢\n`std::sync::mpsc`, crossbeam, `select!`, backpressure, actor pattern.\n\n**[6. Concurrency vs Parallelism vs Threads](ch06-concurrency-vs-parallelism-vs-threads.md)** 🟡\nOS threads, scoped threads, rayon, Mutex/RwLock/Atomics, Condvar, OnceLock, lock-free patterns.\n\n**[7. Closures and Higher-Order Functions](ch07-closures-and-higher-order-functions.md)** 🟢\n`Fn`/`FnMut`/`FnOnce`, closures as parameters/return values, combinators, higher-order APIs.\n\n**[8. Smart Pointers and Interior Mutability](ch08-smart-pointers-and-interior-mutability.md)** 🟡\nBox, Rc, Arc, Weak, Cell/RefCell, Cow, Pin, ManuallyDrop.\n\n### Part III: Systems & Production\n\n**[9. Error Handling Patterns](ch09-error-handling-patterns.md)** 🟢\nthiserror vs anyhow, `#[from]`, `.context()`, `?` operator, panics.\n\n**[10. Serialization, Zero-Copy, and Binary Data](ch10-serialization-zero-copy-and-binary-data.md)** 🟡\nserde fundamentals, enum representations, zero-copy deserialization, `repr(C)`, `bytes::Bytes`.\n\n**[11. Unsafe Rust — Controlled Danger](ch11-unsafe-rust-controlled-danger.md)** 🔴\nFive superpowers, sound abstractions, FFI, UB pitfalls, arena/slab allocators.\n\n**[12. Macros — Code That Writes Code](ch12-macros-code-that-writes-code.md)** 🟡\n`macro_rules!`, when (not) to use macros, proc macros, derive macros, `syn`/`quote`.\n\n**[13. Testing and Benchmarking Patterns](ch13-testing-and-benchmarking-patterns.md)** 🟢\nUnit/integration/doc tests, proptest, criterion, mocking strategies.\n\n**[14. Crate Architecture and API Design](ch14-crate-architecture-and-api-design.md)** 🟡\nModule layout, API design checklist, ergonomic parameters, feature flags, workspaces.\n\n**[15. Async/Await Essentials](ch15-asyncawait-essentials.md)** 🔴\nFutures, Tokio quick-start, common pitfalls. (For deep async coverage, see our Async Rust Training.)\n\n### Appendices\n\n**[Summary and Reference Card](ch17-summary-and-reference-card.md)**\nPattern decision guide, trait bounds cheat sheet, lifetime elision rules, further reading.\n\n**[Capstone Project: Type-Safe Task Scheduler](ch18-capstone-project.md)**\nIntegrate generics, traits, typestate, channels, error handling, and testing into a complete system.\n\n***\n\n",
+  "contentPlain": "Rust Patterns & Engineering How-Tos Speaker Intro - Principal Firmware Architect in Microsoft SCHIE (Silicon and Cloud Hardware Infrastructure Engineering) team - Industry veteran with expertise in security, systems programming (firmware, operating systems, hypervisors), CPU and platform architecture, and C++ systems - Started programming in Rust in 2017 (@AWS EC2), and have been in love with the language ever since --- A practical guide to intermediate-and-above Rust patterns that arise in real codebases. This is not a language tutorial — it assumes you can write basic Rust and want to level up. Each chapter isolates one concept, explains when and why to use it, and provides compilable examples with inline exercises. Who This Is For - Developers who have finished The Rust Programming Language but struggle with \"how do I actually design this?\" - C++/C# engineers translating production systems into Rust - Anyone who has hit a wall with generics, trait bounds, or lifetime errors and wants a systematic toolkit Prerequisites Before starting, you should be comfortable with: - Ownership, borrowing, and lifetimes (basic level) - Enums, pattern matching, and Option/Result - Structs, methods, and basic traits (Display, Debug, Clone) - Cargo basics: cargo build, cargo test, cargo run How to Use This Book Difficulty Legend Each chapter is tagged with a difficulty level: | Symbol | Level | Meaning | |--------|-------|---------| | 🟢 | Fundamentals | Core concepts every Rust developer needs | | 🟡 | Intermediate | Patterns used in production codebases | | 🔴 | Advanced | Deep language mechanics — revisit as needed | Pacing Guide | Chapters | Topic | Suggested Time | Checkpoint | |----------|-------|----------------|------------| | Part I: Type-Level Patterns | | | | | 1. Generics 🟢 | Monomorphization, const generics, const fn | 1–2 hours | Can explain when dyn Trait beats generics | | 2. Traits 🟡 | Associated types, GATs, blanket impls, vtables | 3–4 hours | Can design a trait with associated types | | 3. Newtype & Type-State 🟡 | Zero-cost safety, compile-time FSMs | 2–3 hours | Can build a type-state builder pattern | | 4. PhantomData 🔴 | Lifetime branding, variance, drop check | 2–3 hours | Can explain why PhantomData differs from PhantomData | | Part II: Concurrency & Runtime | | | | | 5. Channels 🟢 | mpsc, crossbeam, select!, actors | 1–2 hours | Can implement a channel-based worker pool | | 6. Concurrency 🟡 | Threads, rayon, Mutex, RwLock, atomics | 2–3 hours | Can pick the right sync primitive for a scenario | | 7. Closures 🟢 | Fn/FnMut/FnOnce, combinators | 1–2 hours | Can write a higher-order function that accepts closures | | 8. Smart Pointers 🟡 | Box, Rc, Arc, RefCell, Cow, Pin | 2–3 hours | Can explain when to use each smart pointer | | Part III: Systems & Production | | | | | 9. Error Handling 🟢 | thiserror, anyhow, ? operator | 1–2 hours | Can design an error type hierarchy | | 10. Serialization 🟡 | serde, zero-copy, binary data | 2–3 hours | Can write a custom serde deserializer | | 11. Unsafe 🔴 | Superpowers, FFI, UB pitfalls, allocators | 2–3 hours | Can wrap unsafe code in a sound safe API | | 12. Macros 🟡 | macrorules!, proc macros, syn/quote | 2–3 hours | Can write a declarative macro with tt munching | | 13. Testing 🟢 | Unit/integration/doc tests, proptest, criterion | 1–2 hours | Can set up property-based tests | | 14. API Design 🟡 | Module layout, ergonomic APIs, feature flags | 2–3 hours | Can apply the \"parse, don't validate\" pattern | | 15. Async 🔴 | Futures, Tokio, common pitfalls | 1–2 hours | Can identify async anti-patterns | | Appendices | | | | | Reference Card | Quick-look trait bounds, lifetimes, patterns | As needed | — | | Capstone Project | Type-safe task scheduler | 4–6 hours | Submit a working implementation | Total estimated time: 30–45 hours for thorough study with exercises. Working Through Exercises Every chapter ends with a hands-on exercise. For maximum learning: 1. Try it yourself first — spend at least 15 minutes before opening the solution 2. Type the code — don't copy-paste; typing builds muscle memory 3. Modify the solution — add a feature, change a constraint, break something on purpose 4. Check cross-references — most exercises combine patterns from multiple chapters The capstone project (Appendix) ties together patterns from across the book into a single, production-quality system. Table of Contents Part I: Type-Level Patterns 1. Generics — The Full Picture 🟢 Monomorphization, code bloat trade-offs, generics vs enums vs trait objects, const generics, const fn. 2. Traits In Depth 🟡 Associated types, GATs, blanket impls, marker traits, vtables, HRTBs, extension traits, enum dispatch. 3. The Newtype and Type-State Patterns 🟡 Zero-cost type safety, compile-time state machines, builder patterns, config traits. 4. PhantomData — Types That Carry No Data 🔴 Lifetime branding, unit-of-measure pattern, drop check, variance. Part II: Concurrency & Runtime 5. Channels and Message Passing 🟢 std::sync::mpsc, crossbeam, select!, backpressure, actor pattern. 6. Concurrency vs Parallelism vs Threads 🟡 OS threads, scoped threads, rayon, Mutex/RwLock/Atomics, Condvar, OnceLock, lock-free patterns. 7. Closures and Higher-Order Functions 🟢 Fn/FnMut/FnOnce, closures as parameters/return values, combinators, higher-order APIs. 8. Smart Pointers and Interior Mutability 🟡 Box, Rc, Arc, Weak, Cell/RefCell, Cow, Pin, ManuallyDrop. Part III: Systems & Production 9. Error Handling Patterns 🟢 thiserror vs anyhow, #[from], .context(), ? operator, panics. 10. Serialization, Zero-Copy, and Binary Data 🟡 serde fundamentals, enum representations, zero-copy deserialization, repr(C), bytes::Bytes. 11. Unsafe Rust — Controlled Danger 🔴 Five superpowers, sound abstractions, FFI, UB pitfalls, arena/slab allocators. 12. Macros — Code That Writes Code 🟡 macrorules!, when (not) to use macros, proc macros, derive macros, syn/quote. 13. Testing and Benchmarking Patterns 🟢 Unit/integration/doc tests, proptest, criterion, mocking strategies. 14. Crate Architecture and API Design 🟡 Module layout, API design checklist, ergonomic parameters, feature flags, workspaces. 15. Async/Await Essentials 🔴 Futures, Tokio quick-start, common pitfalls. (For deep async coverage, see our Async Rust Training.) Appendices Summary and Reference Card Pattern decision guide, trait bounds cheat sheet, lifetime elision rules, further reading. Capstone Project: Type-Safe Task Scheduler Integrate generics, traits, typestate, channels, error handling, and testing into a complete system.",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "unknown",
+  "excerpt": "A practical guide to intermediate-and-above Rust patterns that arise in real codebases. This is not a language tutorial — it assumes you can write basic Rust and want to level up. Each chapter isolates one concept, expla",
+  "exerciseCount": 0,
+  "externalLinks": [],
+  "hasCode": false,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 1,
+      "slug": "rust-patterns--engineering-how-tos",
+      "text": "Rust Patterns & Engineering How-Tos"
+    },
+    {
+      "depth": 2,
+      "slug": "speaker-intro",
+      "text": "Speaker Intro"
+    },
+    {
+      "depth": 2,
+      "slug": "who-this-is-for",
+      "text": "Who This Is For"
+    },
+    {
+      "depth": 2,
+      "slug": "prerequisites",
+      "text": "Prerequisites"
+    },
+    {
+      "depth": 2,
+      "slug": "how-to-use-this-book",
+      "text": "How to Use This Book"
+    },
+    {
+      "depth": 3,
+      "slug": "difficulty-legend",
+      "text": "Difficulty Legend"
+    },
+    {
+      "depth": 3,
+      "slug": "pacing-guide",
+      "text": "Pacing Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "working-through-exercises",
+      "text": "Working Through Exercises"
+    },
+    {
+      "depth": 2,
+      "slug": "table-of-contents",
+      "text": "Table of Contents"
+    },
+    {
+      "depth": 3,
+      "slug": "part-i-type-level-patterns",
+      "text": "Part I: Type-Level Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "part-ii-concurrency--runtime",
+      "text": "Part II: Concurrency & Runtime"
+    },
+    {
+      "depth": 3,
+      "slug": "part-iii-systems--production",
+      "text": "Part III: Systems & Production"
+    },
+    {
+      "depth": 3,
+      "slug": "appendices",
+      "text": "Appendices"
+    }
+  ],
+  "localLinks": [
+    "/books/rust-patterns-book/ch01-generics-the-full-picture",
+    "/books/rust-patterns-book/ch02-traits-in-depth",
+    "/books/rust-patterns-book/ch03-the-newtype-and-type-state-patterns",
+    "/books/rust-patterns-book/ch04-phantomdata-types-that-carry-no-data",
+    "/books/rust-patterns-book/ch05-channels-and-message-passing",
+    "/books/rust-patterns-book/ch06-concurrency-vs-parallelism-vs-threads",
+    "/books/rust-patterns-book/ch07-closures-and-higher-order-functions",
+    "/books/rust-patterns-book/ch08-smart-pointers-and-interior-mutability",
+    "/books/rust-patterns-book/ch09-error-handling-patterns",
+    "/books/rust-patterns-book/ch10-serialization-zero-copy-and-binary-data",
+    "/books/rust-patterns-book/ch11-unsafe-rust-controlled-danger",
+    "/books/rust-patterns-book/ch12-macros-code-that-writes-code",
+    "/books/rust-patterns-book/ch13-testing-and-benchmarking-patterns",
+    "/books/rust-patterns-book/ch14-crate-architecture-and-api-design",
+    "/books/rust-patterns-book/ch15-asyncawait-essentials",
+    "/books/rust-patterns-book/ch17-summary-and-reference-card",
+    "/books/rust-patterns-book/ch18-capstone-project"
+  ],
+  "mermaidCount": 0,
+  "order": 1,
+  "partTitle": "Summary",
+  "pathSlug": "patterns",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 5,
+  "rustBlockCount": 0,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "speaker-intro",
+      "text": "Speaker Intro"
+    },
+    {
+      "depth": 2,
+      "slug": "who-this-is-for",
+      "text": "Who This Is For"
+    },
+    {
+      "depth": 2,
+      "slug": "prerequisites",
+      "text": "Prerequisites"
+    },
+    {
+      "depth": 2,
+      "slug": "how-to-use-this-book",
+      "text": "How to Use This Book"
+    },
+    {
+      "depth": 3,
+      "slug": "difficulty-legend",
+      "text": "Difficulty Legend"
+    },
+    {
+      "depth": 3,
+      "slug": "pacing-guide",
+      "text": "Pacing Guide"
+    },
+    {
+      "depth": 3,
+      "slug": "working-through-exercises",
+      "text": "Working Through Exercises"
+    },
+    {
+      "depth": 2,
+      "slug": "table-of-contents",
+      "text": "Table of Contents"
+    },
+    {
+      "depth": 3,
+      "slug": "part-i-type-level-patterns",
+      "text": "Part I: Type-Level Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "part-ii-concurrency--runtime",
+      "text": "Part II: Concurrency & Runtime"
+    },
+    {
+      "depth": 3,
+      "slug": "part-iii-systems--production",
+      "text": "Part III: Systems & Production"
+    },
+    {
+      "depth": 3,
+      "slug": "appendices",
+      "text": "Appendices"
+    }
+  ],
+  "solutionCount": 0,
+  "sourcePath": "rust-patterns-book/src/ch00-introduction.md",
+  "summaryLabel": "Introduction",
+  "title": "Rust Patterns & Engineering How-Tos",
+  "titleRaw": "Rust Patterns & Engineering How-Tos",
+  "totalCodeBlockCount": 0,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 1046
+}

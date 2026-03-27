@@ -1,0 +1,92 @@
+{
+  "bookSlug": "csharp-book",
+  "bookTitle": "Rust for C# Programmers",
+  "chapterId": "csharp-book:ch05-1-constructor-patterns",
+  "chapterSlug": "ch05-1-constructor-patterns",
+  "codeLanguages": [
+    "csharp",
+    "rust"
+  ],
+  "content": "## Constructor Patterns\n\n> **What you'll learn:** How to create Rust structs without traditional constructors — `new()` conventions,\n> the `Default` trait, factory methods, and the builder pattern for complex initialization.\n>\n> **Difficulty:** 🟢 Beginner\n\n### C# Constructor Patterns\n```csharp\npublic class Configuration\n{\n    public string DatabaseUrl { get; set; }\n    public int MaxConnections { get; set; }\n    public bool EnableLogging { get; set; }\n    \n    // Default constructor\n    public Configuration()\n    {\n        DatabaseUrl = \"localhost\";\n        MaxConnections = 10;\n        EnableLogging = false;\n    }\n    \n    // Parameterized constructor\n    public Configuration(string databaseUrl, int maxConnections)\n    {\n        DatabaseUrl = databaseUrl;\n        MaxConnections = maxConnections;\n        EnableLogging = false;\n    }\n    \n    // Factory method\n    public static Configuration ForProduction()\n    {\n        return new Configuration(\"prod.db.server\", 100)\n        {\n            EnableLogging = true\n        };\n    }\n}\n```\n\n### Rust Constructor Patterns\n```rust\n#[derive(Debug)]\npub struct Configuration {\n    pub database_url: String,\n    pub max_connections: u32,\n    pub enable_logging: bool,\n}\n\nimpl Configuration {\n    // Default constructor\n    pub fn new() -> Configuration {\n        Configuration {\n            database_url: \"localhost\".to_string(),\n            max_connections: 10,\n            enable_logging: false,\n        }\n    }\n    \n    // Parameterized constructor\n    pub fn with_database(database_url: String, max_connections: u32) -> Configuration {\n        Configuration {\n            database_url,\n            max_connections,\n            enable_logging: false,\n        }\n    }\n    \n    // Factory method\n    pub fn for_production() -> Configuration {\n        Configuration {\n            database_url: \"prod.db.server\".to_string(),\n            max_connections: 100,\n            enable_logging: true,\n        }\n    }\n    \n    // Builder pattern method\n    pub fn enable_logging(mut self) -> Configuration {\n        self.enable_logging = true;\n        self  // Return self for chaining\n    }\n    \n    pub fn max_connections(mut self, count: u32) -> Configuration {\n        self.max_connections = count;\n        self\n    }\n}\n\n// Default trait implementation\nimpl Default for Configuration {\n    fn default() -> Self {\n        Self::new()\n    }\n}\n\nfn main() {\n    // Different construction patterns\n    let config1 = Configuration::new();\n    let config2 = Configuration::with_database(\"localhost:5432\".to_string(), 20);\n    let config3 = Configuration::for_production();\n    \n    // Builder pattern\n    let config4 = Configuration::new()\n        .enable_logging()\n        .max_connections(50);\n    \n    // Using Default trait\n    let config5 = Configuration::default();\n    \n    println!(\"{:?}\", config4);\n}\n```\n\n### Builder Pattern Implementation\n```rust\n// More complex builder pattern\n#[derive(Debug)]\npub struct DatabaseConfig {\n    host: String,\n    port: u16,\n    username: String,\n    password: Option<String>,\n    ssl_enabled: bool,\n    timeout_seconds: u64,\n}\n\npub struct DatabaseConfigBuilder {\n    host: Option<String>,\n    port: Option<u16>,\n    username: Option<String>,\n    password: Option<String>,\n    ssl_enabled: bool,\n    timeout_seconds: u64,\n}\n\nimpl DatabaseConfigBuilder {\n    pub fn new() -> Self {\n        DatabaseConfigBuilder {\n            host: None,\n            port: None,\n            username: None,\n            password: None,\n            ssl_enabled: false,\n            timeout_seconds: 30,\n        }\n    }\n    \n    pub fn host(mut self, host: impl Into<String>) -> Self {\n        self.host = Some(host.into());\n        self\n    }\n    \n    pub fn port(mut self, port: u16) -> Self {\n        self.port = Some(port);\n        self\n    }\n    \n    pub fn username(mut self, username: impl Into<String>) -> Self {\n        self.username = Some(username.into());\n        self\n    }\n    \n    pub fn password(mut self, password: impl Into<String>) -> Self {\n        self.password = Some(password.into());\n        self\n    }\n    \n    pub fn enable_ssl(mut self) -> Self {\n        self.ssl_enabled = true;\n        self\n    }\n    \n    pub fn timeout(mut self, seconds: u64) -> Self {\n        self.timeout_seconds = seconds;\n        self\n    }\n    \n    pub fn build(self) -> Result<DatabaseConfig, String> {\n        let host = self.host.ok_or(\"Host is required\")?;\n        let port = self.port.ok_or(\"Port is required\")?;\n        let username = self.username.ok_or(\"Username is required\")?;\n        \n        Ok(DatabaseConfig {\n            host,\n            port,\n            username,\n            password: self.password,\n            ssl_enabled: self.ssl_enabled,\n            timeout_seconds: self.timeout_seconds,\n        })\n    }\n}\n\nfn main() {\n    let config = DatabaseConfigBuilder::new()\n        .host(\"localhost\")\n        .port(5432)\n        .username(\"admin\")\n        .password(\"secret123\")\n        .enable_ssl()\n        .timeout(60)\n        .build()\n        .expect(\"Failed to build config\");\n    \n    println!(\"{:?}\", config);\n}\n```\n\n---\n\n## Exercises\n\n<details>\n<summary><strong>🏋️ Exercise: Builder with Validation</strong> (click to expand)</summary>\n\nCreate an `EmailBuilder` that:\n1. Requires `to` and `subject` (builder won't compile without them — use a typestate or validate in `build()`)\n2. Has optional `body` and `cc` (Vec of addresses)\n3. `build()` returns `Result<Email, String>` — rejects empty `to` or `subject`\n4. Write tests proving invalid inputs are rejected\n\n<details>\n<summary>🔑 Solution</summary>\n\n```rust\n#[derive(Debug)]\nstruct Email {\n    to: String,\n    subject: String,\n    body: Option<String>,\n    cc: Vec<String>,\n}\n\n#[derive(Default)]\nstruct EmailBuilder {\n    to: Option<String>,\n    subject: Option<String>,\n    body: Option<String>,\n    cc: Vec<String>,\n}\n\nimpl EmailBuilder {\n    fn new() -> Self { Self::default() }\n\n    fn to(mut self, to: impl Into<String>) -> Self {\n        self.to = Some(to.into()); self\n    }\n    fn subject(mut self, subject: impl Into<String>) -> Self {\n        self.subject = Some(subject.into()); self\n    }\n    fn body(mut self, body: impl Into<String>) -> Self {\n        self.body = Some(body.into()); self\n    }\n    fn cc(mut self, addr: impl Into<String>) -> Self {\n        self.cc.push(addr.into()); self\n    }\n    fn build(self) -> Result<Email, String> {\n        let to = self.to.filter(|s| !s.is_empty())\n            .ok_or(\"'to' is required\")?;\n        let subject = self.subject.filter(|s| !s.is_empty())\n            .ok_or(\"'subject' is required\")?;\n        Ok(Email { to, subject, body: self.body, cc: self.cc })\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn valid_email() {\n        let email = EmailBuilder::new()\n            .to(\"alice@example.com\")\n            .subject(\"Hello\")\n            .build();\n        assert!(email.is_ok());\n    }\n    #[test]\n    fn missing_to_fails() {\n        let email = EmailBuilder::new().subject(\"Hello\").build();\n        assert!(email.is_err());\n    }\n}\n```\n\n</details>\n</details>\n\n***\n\n\n",
+  "contentPlain": "Constructor Patterns What you'll learn: How to create Rust structs without traditional constructors — new() conventions, the Default trait, factory methods, and the builder pattern for complex initialization. Difficulty: 🟢 Beginner C# Constructor Patterns Rust Constructor Patterns Builder Pattern Implementation --- Exercises 🏋️ Exercise: Builder with Validation (click to expand) Create an EmailBuilder that: 1. Requires to and subject (builder won't compile without them — use a typestate or validate in build()) 2. Has optional body and cc (Vec of addresses) 3. build() returns Result — rejects empty to or subject 4. Write tests proving invalid inputs are rejected 🔑 Solution",
+  "contentType": "chapter",
+  "crossBookRoutes": [],
+  "depth": 0,
+  "difficulty": "beginner",
+  "excerpt": ">",
+  "exerciseCount": 1,
+  "externalLinks": [],
+  "hasCode": true,
+  "hasMermaid": false,
+  "headings": [
+    {
+      "depth": 2,
+      "slug": "constructor-patterns",
+      "text": "Constructor Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "c-constructor-patterns",
+      "text": "C# Constructor Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-constructor-patterns",
+      "text": "Rust Constructor Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "builder-pattern-implementation",
+      "text": "Builder Pattern Implementation"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "localLinks": [],
+  "mermaidCount": 0,
+  "order": 9,
+  "partTitle": "Part I — Foundations",
+  "pathSlug": "csharp",
+  "playgroundLinks": [],
+  "readingTimeMinutes": 1,
+  "rustBlockCount": 3,
+  "sectionHeadings": [
+    {
+      "depth": 2,
+      "slug": "constructor-patterns",
+      "text": "Constructor Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "c-constructor-patterns",
+      "text": "C# Constructor Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "rust-constructor-patterns",
+      "text": "Rust Constructor Patterns"
+    },
+    {
+      "depth": 3,
+      "slug": "builder-pattern-implementation",
+      "text": "Builder Pattern Implementation"
+    },
+    {
+      "depth": 2,
+      "slug": "exercises",
+      "text": "Exercises"
+    }
+  ],
+  "solutionCount": 1,
+  "sourcePath": "csharp-book/src/ch05-1-constructor-patterns.md",
+  "summaryLabel": "Constructor Patterns",
+  "title": "Constructor Patterns",
+  "titleRaw": "Constructor Patterns",
+  "totalCodeBlockCount": 8,
+  "whatYouWillLearn": [],
+  "whatYouWillPractice": [],
+  "wordCount": 101
+}
